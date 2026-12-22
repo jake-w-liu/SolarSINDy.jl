@@ -11,7 +11,8 @@
 # text is produced only from a fresh cycle that actually shows quiet conditions. A log that has
 # been emptied, truncated, rotated away or made unreadable carries no cycle at all, and an active
 # outage sentinel reports a daemon the live layers cannot see; both reach the alert state as
-# staleness, never as quiet.
+# staleness, never as quiet. A NOAA or ground input that last read at an alert level and then
+# has no current reading keeps that level for `INPUT_HOLD`; after that the state is unknown.
 #
 # The last delivered state (level + stale flag) and a first-data marker are persisted under var/ so
 # a restart across a threat escalation still delivers the transition instead of silently
@@ -59,7 +60,7 @@ function alert_state_with_outage(state, outage)
     reasons = String[state.reasons...]
     push!(reasons, "forecast monitor outage: " *
                    something(getproperty(outage, :summary), "issuance stopped (sentinel present)"))
-    return (level = state.level, reasons = reasons, stale = true)
+    return merge(state, (reasons = reasons, stale = true))
 end
 
 """Composed alert state of the live layers plus the outage sentinel.
@@ -70,7 +71,8 @@ compose_alert_state(status, upstream_status, dbdt, outage) =
     alert_state_with_outage(compute_alert_state(status, upstream_status, dbdt), outage)
 
 # Overall alert state = max severity across the live layers, with human-readable reasons, plus a
-# `stale` flag that is true when the primary forecast feed has gone blind (see `_forecast_blind`).
+# `stale` flag that is true when the primary forecast feed has gone blind (see `_forecast_blind`)
+# and the level of each NOAA and ground input (`nothing` without a current reading).
 function compute_alert_state(status, upstream_status, dbdt)
     level = 0; reasons = String[]
     getproperty(status, :available) == true && (_SEEN_DATA[] = true)
@@ -86,8 +88,9 @@ function compute_alert_state(status, upstream_status, dbdt)
        getproperty(upstream_status, :elevated) == true
         level = max(level, 1); append!(reasons, upstream_status.reasons)
     end
+    ground = nothing
     if dbdt !== nothing && getproperty(dbdt, :available) == true
-        dl = dbdt.current_tier.level
+        dl = ground = dbdt.current_tier.level
         if dl !== nothing && dl >= 1
             # The shared integer is an application notification priority only. It does not
             # physically cross-calibrate a dB/dt threshold band with a Dst storm class.
@@ -95,7 +98,8 @@ function compute_alert_state(status, upstream_status, dbdt)
             push!(reasons, "ground dB/dt threshold band $(dbdt.current_tier.label) ($(dbdt.current_dbdt) nT/min)")
         end
     end
-    return (level = level, reasons = reasons, stale = _forecast_blind(status))
+    inputs = merge(get(something(upstream_status, (;)), :inputs, (;)), (ground = ground,))
+    return (level = level, reasons = reasons, stale = _forecast_blind(status), inputs = inputs)
 end
 
 # ---- persistent delivered-state (survives restarts) ------------------------------------
@@ -107,12 +111,31 @@ const _LAST_ALERT_STALE = Ref{Bool}(false)
 const _ALERT_STATE_LOADED = Ref{Bool}(false)
 const _ALERT_STATE_LOCK = ReentrantLock()
 
+# Inputs whose last current reading was at an alert level: name => (level, time of that reading).
+# Persisted without the time, so a restart starts a new hold.
+const _RAISED_INPUTS = Dict{Symbol,Tuple{Int,DateTime}}()
+const INPUT_HOLD = Hour(3)      # the age at which a forecast cycle also counts as stale
+_raised_levels() = Dict(name => first(entry) for (name, entry) in _RAISED_INPUTS)
+
+# Record the current readings. Returns the raised inputs that have no current reading: `held` while
+# their last level still counts, `lost` afterwards.
+function _track_inputs!(inputs, at::DateTime)
+    for (name, level) in pairs(inputs)
+        level === nothing && continue
+        level >= 1 ? (_RAISED_INPUTS[name] = (Int(level), at)) : delete!(_RAISED_INPUTS, name)
+    end
+    silent = sort!([name for name in keys(_RAISED_INPUTS) if get(inputs, name, nothing) === nothing])
+    recent = [at - last(_RAISED_INPUTS[name]) <= INPUT_HOLD for name in silent]
+    return (held = silent[recent], lost = silent[.!recent])
+end
+
 function reset_notify!()
     _LAST_ALERT_LEVEL[] = -1
     _LAST_ALERT_STALE[] = false
     _ALERT_STATE_LOADED[] = false
     _SEEN_DATA[] = false
     _SEEN_DATA_PERSISTED[] = false
+    empty!(_RAISED_INPUTS)
     return nothing
 end
 
@@ -138,6 +161,10 @@ function _load_alert_state!(state_path::AbstractString; read_fn::Function=read)
                 if lvl isa Integer
                     _LAST_ALERT_LEVEL[] = Int(lvl)
                     _LAST_ALERT_STALE[] = get(d, :stale, false) == true
+                end
+                for (name, raised) in pairs(get(d, :raised_inputs, (;)))
+                    raised isa Integer && raised >= 1 &&
+                        (_RAISED_INPUTS[Symbol(name)] = (Int(raised), now(UTC)))
                 end
                 # The marker is only ever raised, never cleared: this load can run after the first
                 # available status of the process has already set it in memory, and a state file written
@@ -171,6 +198,7 @@ function _persist_alert_state(state_path::AbstractString, level::Int, stale::Boo
         seen = _SEEN_DATA[]
         open(tmp, "w") do io
             JSON3.write(io, (level = level, stale = stale, seen_data = seen,
+                             raised_inputs = _raised_levels(),
                              updated_utc = string(now(UTC)) * "Z"))
         end
         mv(tmp, state_path; force = true)
@@ -197,16 +225,16 @@ _default_post(url, headers, body; http_post::Function=HTTP.post) =
               retries=1, status_exception=true)
 
 # Compose the operator-facing message for a delivered transition.
-function _alert_message(kind::Symbol, level::Int, reasons::Vector{String}, prev_level::Int)
+function _alert_message(kind::Symbol, level::Int, reasons::Vector{String}, prev_level::Int;
+                        cause::AbstractString="the forecast feed has stopped updating")
     joined = isempty(reasons) ? "" : join(reasons, "; ")
     if kind === :stale_onset
-        base = "Space-weather monitoring data is STALE — alert state unknown " *
-               "(the forecast feed has stopped updating)."
+        base = "Space-weather monitoring data is STALE — alert state unknown ($(cause))."
         prev_level >= 1 && (base *= " Last delivered level was L$(prev_level).")
         isempty(joined) || (base *= " Live layers: $(joined).")
         return base
     elseif kind === :stale_escalation
-        return "Space-weather alert L$(level) while the forecast feed is STALE: $(joined)"
+        return "Space-weather alert L$(level) while monitoring data is STALE: $(joined)"
     elseif kind === :restored
         return level == 0 ?
             "Space-weather monitoring restored; a fresh forecast cycle shows quiet conditions." :
@@ -226,6 +254,8 @@ and (optionally) `stale`. The transition semantics are:
 
 - first evaluation sets a baseline without firing;
 - a forecast feed going stale fires a distinct "monitoring data stale" alert, never an all-clear;
+- a raised NOAA or ground input that loses its data keeps its level for `INPUT_HOLD` and then
+  makes the state stale;
 - while stale, only a strict escalation of the live-layer level fires again;
 - a fresh cycle after staleness fires a "monitoring restored" transition;
 - otherwise the webhook fires once per level change, and the all-clear text is emitted only from a
@@ -238,13 +268,19 @@ delivery, so a transient POST failure leaves the transition retryable. Network e
 function maybe_notify!(state; url::AbstractString = get(ENV, "SWM_WEBHOOK_URL", ""),
                        now_utc::AbstractString = "",
                        state_path::AbstractString = "",
+                       reference::DateTime = now(UTC),
                        post_fn = _default_post)
     # Lazily load persisted delivered-state the first time we run against a state file, so a
     # restart compares against the last delivered level instead of re-baselining.
     _load_alert_state!(state_path)
 
-    cur_level = state.level
-    cur_stale = hasproperty(state, :stale) && getproperty(state, :stale) == true
+    raised_before = _raised_levels()
+    silent = _track_inputs!(hasproperty(state, :inputs) ? state.inputs : (;), reference)
+    forecast_stale = hasproperty(state, :stale) && getproperty(state, :stale) == true
+    cur_level = maximum((first(_RAISED_INPUTS[name]) for name in silent.held); init=state.level)
+    cur_stale = forecast_stale || !isempty(silent.lost)
+    reasons = String[state.reasons; ["last $(name) reading was at an alert level, no current data"
+                                     for name in silent.held]]
     prev_level = _LAST_ALERT_LEVEL[]
     prev_stale = _LAST_ALERT_STALE[]
 
@@ -258,9 +294,10 @@ function maybe_notify!(state; url::AbstractString = get(ENV, "SWM_WEBHOOK_URL", 
                 reason = "baseline set")
     end
 
-    # The first-data marker may have been raised without any delivered transition. Mirror it to disk
-    # now, re-writing the unchanged delivered state, so a restart into an emptied log is an outage.
-    _SEEN_DATA[] && !_SEEN_DATA_PERSISTED[] && _persist_alert_state(state_path, prev_level, prev_stale)
+    # The first-data marker and the raised inputs can change without any delivered transition. Mirror
+    # them to disk now, re-writing the unchanged delivered state, so that a restart keeps them.
+    ((_SEEN_DATA[] && !_SEEN_DATA_PERSISTED[]) || _raised_levels() != raised_before) &&
+        _persist_alert_state(state_path, prev_level, prev_stale)
 
     # Decide whether a transition should be delivered and with what message.
     kind::Symbol = :none
@@ -295,8 +332,11 @@ function maybe_notify!(state; url::AbstractString = get(ENV, "SWM_WEBHOOK_URL", 
                 reason = "no webhook configured")
     end
 
-    msg = _alert_message(kind, cur_level, state.reasons, prev_level)
-    payload = Dict("text" => msg, "level" => cur_level, "reasons" => state.reasons,
+    msg = forecast_stale || isempty(silent.lost) ?
+        _alert_message(kind, cur_level, reasons, prev_level) :
+        _alert_message(kind, cur_level, reasons, prev_level;
+                       cause="no current data from $(join(silent.lost, ", ")), last seen at an alert level")
+    payload = Dict("text" => msg, "level" => cur_level, "reasons" => reasons,
                    "stale" => cur_stale, "kind" => string(kind),
                    "previous_level" => prev_level, "time_utc" => now_utc)
     try

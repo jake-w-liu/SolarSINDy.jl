@@ -132,7 +132,7 @@ prev_state=""
 [ -f "$STATE" ] && prev_state="$(cat "$STATE" 2>/dev/null || true)"
 
 post_webhook() {
-  # $1 = text summary, $2 = kind. Best-effort; never blocks the schedule.
+  # $1 = text summary, $2 = kind. Never blocks the schedule; fails when the notice was not delivered.
   [ -n "$WEBHOOK" ] || return 0
   local text="$1" kind="$2"
   local payload
@@ -140,7 +140,7 @@ post_webhook() {
     "\"$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')\"" \
     "\"$kind\"" "\"$iso\"")
   curl -fsS -m 10 -X POST -H 'Content-Type: application/json' -d "$payload" "$WEBHOOK" \
-    >/dev/null 2>&1 || wd_log "webhook POST failed"
+    >/dev/null 2>&1 || { wd_log "webhook POST failed"; return 1; }
 }
 
 if [ -n "$problems" ]; then
@@ -165,8 +165,10 @@ if [ -n "$problems" ]; then
   fi
   if [ "$prev_state" != "$sig" ]; then
     wd_log "OUTAGE detected: $problems"
-    post_webhook "Space-weather monitor outage: $problems" "outage"
-    printf '%s' "$sig" > "$STATE" 2>/dev/null || true
+    # The state is committed only after delivery, so the next probe repeats a notice that failed.
+    if post_webhook "Space-weather monitor outage: $problems" "outage"; then
+      printf '%s' "$sig" > "$STATE" 2>/dev/null || true
+    fi
   fi
 else
   # Healthy. Clear only a watchdog-authored sentinel; leave a daemon dead-man sentinel to the daemon
@@ -187,11 +189,12 @@ else
     fi
     printf 'DAEMON_OUTAGE' > "$STATE" 2>/dev/null || true
   else
+    delivered=1
     if [ -n "$prev_state" ] && [ "$prev_state" != "OK" ]; then
       wd_log "RECOVERY: monitor + dashboard healthy"
-      post_webhook "Space-weather monitor recovered: forecast daemon and dashboard are healthy." "recovery"
+      post_webhook "Space-weather monitor recovered: forecast daemon and dashboard are healthy." "recovery" || delivered=0
     fi
-    printf 'OK' > "$STATE" 2>/dev/null || true
+    [ "$delivered" -eq 0 ] || printf 'OK' > "$STATE" 2>/dev/null || true
   fi
 fi
 

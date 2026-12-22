@@ -11,7 +11,7 @@ RUN useradd --create-home --uid 10001 swm
 WORKDIR /pkg
 
 # A named Julia package needs its source during precompilation.
-COPY Project.toml Manifest.toml ./
+COPY Project.toml Manifest.toml* ./
 COPY src ./src
 # Package loading binds the B executor source identities, even when the daemon
 # does not run that research executor. These files must precede precompilation.

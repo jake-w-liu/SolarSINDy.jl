@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/acyclic-b-platform-20261109]
+    branches: [main]
   pull_request:
 
 concurrency:

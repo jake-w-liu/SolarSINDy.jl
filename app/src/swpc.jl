@@ -263,13 +263,13 @@ end
 # Readable summary line from an alert message. Byte-safe: it splits on the first CR/LF rather than
 # slicing with a character count (`length`) or a raw byte index (`nl-1`), either of which corrupts
 # or throws on a multibyte (non-ASCII) message.
+# The whole line is kept: NOAA marks a cancellation only by the word before the keyword
+# ("CANCEL WARNING: ...").
 function _alert_summary(msg::AbstractString)
-    for kw in ("WARNING:", "ALERT:", "WATCH:", "SUMMARY:", "EXTENDED WARNING:")
-        r = findfirst(kw, msg)
-        if r !== nothing
-            rest = SubString(msg, first(r))
-            return String(strip(first(split(rest, r"[\r\n]"; limit=2))))
-        end
+    lines = split(msg, r"[\r\n]+")
+    for kw in ("WARNING:", "ALERT:", "WATCH:", "SUMMARY:")
+        i = findfirst(line -> occursin(kw, line), lines)
+        i === nothing || return String(strip(lines[i]))
     end
     return String(strip(replace(first(msg, 80), r"[\r\n]+" => " ")))
 end
@@ -430,7 +430,7 @@ end
 
 function upstream_assessment(snap; reference::DateTime=now(UTC))
     (snap === nothing || !get(snap, :available, false)) && return (available = false,)
-    reasons = String[]; elevated = false
+    reasons = String[]
     sc = get(snap, :scales, nothing)
     kp = get(snap, :kp, nothing)
     sw = get(snap, :solar_wind, Dict{Symbol,Any}())
@@ -442,21 +442,17 @@ function upstream_assessment(snap; reference::DateTime=now(UTC))
     kpf = _source_freshness(kp === nothing ? nothing : get(kp, :time_utc, nothing),
                             KP_MAX_AGE_MIN; reference=reference)
     swf = solar_wind_input_freshness(sw; reference=reference)
-    if g !== nothing && !scf.stale && g != "0"
-        elevated = true; push!(reasons, "NOAA G$g geomagnetic storm")
-    end
-    if kpv !== nothing && !kpf.stale && kpv >= 5
-        elevated = true; push!(reasons, "Kp $(kpv) (storm level)")
-    end
-    if bz !== nothing && !swf.mag.stale && bz < -10
-        elevated = true; push!(reasons, "L1 Bz $(round(bz; digits=1)) nT southward")
-    end
-    if sp !== nothing && !swf.plasma.stale && sp > 600
-        elevated = true; push!(reasons, "L1 wind $(round(Int, sp)) km/s")
-    end
-    current = (g !== nothing && !scf.stale) || (kpv !== nothing && !kpf.stale) ||
-              (bz !== nothing && !swf.mag.stale) || (sp !== nothing && !swf.plasma.stale)
-    return (available = current, elevated = elevated, reasons = reasons,
+    # Level of each input: 1 elevated, 0 quiet, `nothing` without a current reading.
+    level(value, freshness, alerting) =
+        value === nothing || freshness.stale ? nothing : Int(alerting(value))
+    inputs = (scales = level(g, scf, !=("0")), kp = level(kpv, kpf, >=(5)),
+              bz = level(bz, swf.mag, <(-10)), speed = level(sp, swf.plasma, >(600)))
+    inputs.scales === 1 && push!(reasons, "NOAA G$g geomagnetic storm")
+    inputs.kp === 1 && push!(reasons, "Kp $(kpv) (storm level)")
+    inputs.bz === 1 && push!(reasons, "L1 Bz $(round(bz; digits=1)) nT southward")
+    inputs.speed === 1 && push!(reasons, "L1 wind $(round(Int, sp)) km/s")
+    return (available = any(!isnothing, inputs), elevated = !isempty(reasons), reasons = reasons,
+            inputs = inputs,
             g_scale = g, kp = kpv, bz_gsm_nt = bz, speed_kms = sp,
             scales_age_min = scf.age_min, scales_stale = scf.stale,
             kp_age_min = kpf.age_min, kp_stale = kpf.stale,

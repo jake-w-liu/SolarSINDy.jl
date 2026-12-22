@@ -278,6 +278,8 @@ if get(ENV, "SOLARSINDY_CLI_BOOTSTRAP", "") == "1"
         delete!(ENV, key)
     end
     result == 0 || exit(result)
+    # Leave the console, so that closing the terminal window does not end the daemon.
+    ccall((:FreeConsole, "kernel32"), Cint, ())
 elseif abspath(PROGRAM_FILE) == @__FILE__
     exit(SolarSINDyCLIProcess.guarded(() -> SolarSINDyCLIProcess.main(ARGS)))
 end

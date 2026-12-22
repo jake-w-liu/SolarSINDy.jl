@@ -505,6 +505,8 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         @test _alert_summary("WARNING: G3 storm\r\nmore") == "WARNING: G3 storm"     # CRLF handled
         @test _alert_summary("WARNING: K-index of 5\nvalid") == "WARNING: K-index of 5"
         @test _alert_summary("Space weather nominal.\nsecond") == "Space weather nominal. second"  # no keyword
+        @test _alert_summary("Serial Number: 1\r\nCANCEL WARNING: Geomagnetic K-index of 4 expected\r\n") ==
+              "CANCEL WARNING: Geomagnetic K-index of 4 expected"                    # a cancellation stays one
 
         # Null message / product_id (JSON null -> nothing) must not throw MethodError.
         nullrec = JSON3.read("{\"product_id\":null,\"issue_datetime\":null,\"message\":null}")
@@ -1290,6 +1292,17 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         @test st.threat.point_min_dst_nt === -33.25
         @test st.threat.interval_lower_edge_min_dst_nt === -47.125
         @test st.latest_observation.dst_nt === -20.0
+    end
+
+    @eval @testset "target hours that are over do not set the threat level" begin
+        issue = now(UTC) - Minute(170)                      # the first target hour ended 110-170 min later
+        cycle = live_cycle_fixture(issue; served_pred=[-120.0, -45.0, -40.0, -35.0],
+                                   served_lo=-130.0, served_hi=-20.0)
+        cycle.served_pred_dst_ci05_nt = [-130.0, -48.0, -45.0, -45.0]
+        st = build_status(cycle)
+        @test st.available && st.threat.level <= 1 && st.threat.point_min_dst_nt >= -45.0
+        @test st.lead_time.forecast_horizon_hours ≈
+              (maximum(cycle.target_time_utc_dt) - now(UTC)) / Millisecond(3_600_000) atol = 0.01
     end
 
     @eval @testset "staleness gate: expired cycle suppresses live status and alerts" begin
@@ -2215,6 +2228,7 @@ for a in "$@"; do
   url="$a"
 done
 if [ "$is_post" = "1" ]; then
+  [ "${WD_TEST_WEBHOOK_OK:-1}" = "1" ] || exit 7
   printf '%s\n' "$*" >> "$WD_TEST_WEBHOOK_LOG"
   exit 0
 fi
@@ -2227,7 +2241,7 @@ esac
                 chmod(fake_curl, 0o755)
 
                 webhook_log = joinpath(dir, "webhook.log")
-                run_wd = function (mon; health, data, mtime=round(Int, time()))
+                run_wd = function (mon; health, data, mtime=round(Int, time()), webhook=true)
                     cmd = addenv(`$bash $wd`,
                         "PATH" => string(fake_bin, ":", get(ENV, "PATH", "")),
                         "SOLARSINDY_MONITOR_DIR" => mon,
@@ -2235,6 +2249,7 @@ esac
                         "SOLARSINDY_WATCHDOG_DASH_URL" => "http://127.0.0.1:65999/api/health",
                         "SWM_WEBHOOK_URL" => "http://webhook.test/post",
                         "WD_TEST_WEBHOOK_LOG" => webhook_log,
+                        "WD_TEST_WEBHOOK_OK" => webhook ? "1" : "0",
                         "WD_TEST_HEALTH_OK" => health ? "1" : "0",
                         "WD_TEST_DATA_OK" => data ? "1" : "0",
                         "WD_TEST_MTIME" => string(mtime),
@@ -2271,6 +2286,16 @@ esac
                 @test state_of(monA) == "OK"
                 @test length(webhook_lines()) == 2
                 @test occursin("\"kind\":\"recovery\"", last(webhook_lines()))
+
+                # A notice that could not be delivered is sent by the next probe.
+                monR = joinpath(dir, "monR"); fresh_log(monR)
+                wh_r = length(webhook_lines())
+                run_wd(monR; health=false, data=true, webhook=false)
+                run_wd(monR; health=false, data=true)
+                @test length(webhook_lines()) == wh_r + 1
+                run_wd(monR; health=true, data=true, webhook=false)
+                run_wd(monR; health=true, data=true)
+                @test length(webhook_lines()) == wh_r + 2 && state_of(monR) == "OK"
 
                 # --- Cycle B: functional data-route wedge (health answers, /api/forecast hangs) -----
                 monB = joinpath(dir, "monB"); fresh_log(monB)
@@ -3482,6 +3507,32 @@ esac
         @test length(calls) == 2 && calls[end].kind == "allclear"
         @test occursin("all clear", lowercase(calls[end].text))
         @test _LAST_ALERT_LEVEL[] == 0
+        reset_notify!()
+    end
+
+    @eval @testset "a raised NOAA or ground input that loses its data is not an all-clear" begin
+        reset_notify!()
+        kinds = String[]
+        post = (u, h, b) -> (push!(kinds, JSON3.read(b).kind); nothing)
+        quiet = (available=true, threat=(level=0, watch=false))
+        t0 = DateTime(2026, 1, 1)
+        function evaluate(hours; bz=nothing, sp=nothing)
+            upstream = upstream_assessment((available=true, solar_wind=Dict{Symbol,Any}(
+                :bz_gsm_nt => bz, :speed_kms => sp, :mag_time_utc => jdt(now(UTC)),
+                :plasma_time_utc => jdt(now(UTC)), :time_utc => jdt(now(UTC)))))
+            maybe_notify!(compute_alert_state(quiet, upstream, nothing); url="https://h",
+                          post_fn=post, reference=t0 + Minute(round(Int, 60hours)))
+        end
+        evaluate(0; bz=2.0, sp=400.0)                       # baseline
+        evaluate(1; bz=-14.0, sp=400.0)
+        evaluate(2; sp=400.0)                               # magnetometer silent for 1 h: level kept
+        @test kinds == ["elevated"]
+        evaluate(3; bz=1.0, sp=400.0)                       # a quiet reading is an all-clear
+        @test kinds == ["elevated", "allclear"]
+        evaluate(4; bz=-14.0); evaluate(8; sp=400.0)        # silent beyond the hold: state unknown
+        @test kinds[3:end] == ["elevated", "stale_onset"]
+        evaluate(9; bz=1.0)
+        @test kinds[end] == "restored"
         reset_notify!()
     end
 

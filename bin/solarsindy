@@ -241,7 +241,8 @@ pid_of() {
     rm -f "$file" || { err "malformed pidfile cleanup failed; preserving $file"; return 2; }
     return 1
   fi
-  if cmd="$(ps -o command= -p "$pid" 2>/dev/null)"; then :; else
+  # -ww: without it ps cuts the command line to $COLUMNS and the entry path can be missing.
+  if cmd="$(ps -ww -o command= -p "$pid" 2>/dev/null)"; then :; else
     rc=0; unix_pid_absent "$pid" || rc=$?
     [ "$rc" -eq 0 ] || { err "process query failed; preserving $file"; return 2; }
     rm -f "$file"; return 1
@@ -384,11 +385,17 @@ windows_spawn() {
   helper_native="$(cygpath -aw "$PROCESS_HELPER")" && state_native="$(cygpath -aw "$file")" &&
     root_native="$(cygpath -aw "$ROOT")" && entry_native="$(cygpath -aw "$entry")" &&
     project_native="$(cygpath -aw "$project")" || return 1
+  # nohup does not protect a native process: it ends with the terminal's console. A short-lived
+  # native launcher starts the daemon detached, and the bootstrap then leaves the console.
+  # The launcher's own output is redirected, so that the daemon does not inherit a caller's pipe.
   SOLARSINDY_CLI_BOOTSTRAP=1 SOLARSINDY_CLI_STATE="$state_native" \
   SOLARSINDY_CLI_ROOT="$root_native" SOLARSINDY_CLI_ENTRY="$entry_native" SOLARSINDY_CLI_NONCE="$token" \
-  MSYS2_ARG_CONV_EXCL='*' nohup "$JULIA" "${JULIA_START_FLAGS[@]}" --project="$project_native" \
-    -L "$helper_native" "$entry_native" >> "$log" 2>&1 &
-  disown 2>/dev/null || true
+  MSYS2_ARG_CONV_EXCL='*' "$JULIA" --startup-file=no -e '
+    log = ARGS[1]
+    cmd = Cmd(Cmd([joinpath(Sys.BINDIR, Base.julia_exename()); ARGS[2:end]]); detach=true, windows_hide=true)
+    run(pipeline(cmd; stdin=devnull, stdout=log, stderr=log, append=true); wait=false)' \
+    "$(cygpath -aw "$log")" "${JULIA_START_FLAGS[@]}" --project="$project_native" \
+    -L "$helper_native" "$entry_native" </dev/null >/dev/null 2>> "$log" || return 1
   # Pending is expected only inside this bounded startup handshake. A failed query
   # after a ready receipt remains unknown and is never classified as an exited child.
   windows_process await "$file" "$entry" || {
@@ -555,6 +562,8 @@ unix_spawn_in_gate() {
   # arguments remain positional data and are never interpolated into code.
   # Ignore HUP before exec, preserving the intended nohup semantics without an
   # assumption that every platform's external nohup preserves its own PID.
+  # Job control gives the daemon its own process group, so Ctrl-C during `start` does not reach it.
+  set -m
   (
     trap - EXIT
     trap '' HUP
@@ -582,6 +591,7 @@ exit 77
 ' "$entry" "$gate" "${BASH_ENV+x}" "${BASH_ENV:-}" "$UNIX_FD_PLATFORM" "$JULIA" "${JULIA_START_FLAGS[@]}" --project="$project" "$entry"
   ) </dev/null >> "$log" 2>&1 9>&- &
   newpid=$!
+  set +m
   if unix_write_pid "$newpid" && unix_pid_written "$file" "$newpid"; then :; else
     err "PID publication failed; cancelling and waiting the owned gated child."
     # If this write fails, the child still self-expires; it has never received allow.
@@ -831,12 +841,12 @@ _start_dashboard_locked() {
   # launchd deployment (deploy/*.dashboard.plist).
   local newpid
   if [ "$WINDOWS_PROCESS" -eq 1 ]; then
-    newpid="$(SWM_HOST="$HOST" SWM_PORT="$PORT" SOLARSINDY_LOG="$MONITOR_DIR/live_forecast_log.csv" \
+    newpid="$(SWM_HOST="$HOST" SWM_PORT="$PORT" SOLARSINDY_LOG="${SOLARSINDY_LOG:-$MONITOR_DIR/live_forecast_log.csv}" \
       JULIA_NUM_THREADS="${SOLARSINDY_JULIA_THREADS:-4}" \
       windows_spawn "$DASH_PID" "$DASH_MARK" "$ROOT/app" "$DASH_LOG")" || return 1
   else
   SWM_HOST="$HOST" SWM_PORT="$PORT" \
-  SOLARSINDY_LOG="$MONITOR_DIR/live_forecast_log.csv" \
+  SOLARSINDY_LOG="${SOLARSINDY_LOG:-$MONITOR_DIR/live_forecast_log.csv}" \
   JULIA_NUM_THREADS="${SOLARSINDY_JULIA_THREADS:-4}" \
     unix_spawn "$DASH_PID" "$DASH_MARK" "$ROOT/app" "$DASH_LOG" || return 1
   newpid="$UNIX_NEW_PID"
@@ -1036,7 +1046,7 @@ cmd_uninstall_service() {
   case "$(uname -s)" in
     Darwin)
       local org="${SOLARSINDY_ORG:-empire}" removed=0 label plist suffix org_try
-      for suffix in live-monitor dashboard watchdog; do
+      for suffix in live-monitor dashboard watchdog l1-receipt-collector; do
         for org_try in "$org" example; do
           label="com.$org_try.solarsindy.$suffix"
           plist="$HOME/Library/LaunchAgents/$label.plist"

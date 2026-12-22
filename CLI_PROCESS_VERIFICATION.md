@@ -75,7 +75,7 @@ its complete logs remain preserved; qualification of this follow-up is pending.
 | `bin/solarsindy` | OS dispatch, structured helper arguments, tri-state callers, exact Bash owner admission, native bootstrap handshake, Unix reserved/gated publication, readiness caps, stop/status |
 | `bin/cli_process_identity.jl` | Bounded TOML, clone/entrypoint bindings, exclusive publication, mutex, native PID generation handle, bootstrap, query/uptime/stop/lock |
 | `test/bash_runtime.jl` | Root-supplied shared prerequisite; actual GNU banner and Bash-version roundtrip, bounded probes, explicit override/Git discovery |
-| `test/test_cli_process.jl` | Portable inert mains, actual concurrent starts, launcher-exited discovery, identity/error controls, complete child waits/transcripts |
+| `test/test_cli_smoke.jl` | Launcher syntax, help, unknown command, stopped status and settings handling; starts no monitor or dashboard |
 | `test/runtests.jl` | One added include; existing Unix smoke remains |
 | `README.md` | Accurate prerequisites and Windows process-state/stop contract |
 

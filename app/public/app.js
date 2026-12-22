@@ -866,11 +866,13 @@ async function renderNetwork(net) {
 let _lastNotifiedLevel = null;
 function browserNotify(status) {
   if (!("Notification" in window)) return;
-  const th = (status && status.available) ? status.threat : null;
+  if (Notification.permission === "default") Notification.requestPermission().catch(() => {});
+  // An unavailable forecast is not quiet: keep the last level, so that its return is no escalation.
+  if (!status || !status.available) return;
+  const th = status.threat;
   const pointLevel = th && Number.isFinite(th.level) ? th.level : 0;
   const watchLevel = th && th.watch && Number.isFinite(th.watch_level) ? th.watch_level : pointLevel;
   const lvl = Math.max(pointLevel, watchLevel);
-  if (Notification.permission === "default") Notification.requestPermission().catch(() => {});
   if (Notification.permission === "granted" && _lastNotifiedLevel !== null && lvl > _lastNotifiedLevel) {
     try {
       const alertLabel = watchLevel > pointLevel ? th.watch_label : th.label;

@@ -1465,12 +1465,16 @@ function build_status(df::DataFrame)
                 message="Latest forecast cycle has incomplete or invalid point/interval rows.",
                 calibration=cal)
     end
-    preds = [Float64(_severity_pred(r)) for r in eachrow(cyc)]
+    # After missed cycles the newest one can contain target hours that are already over. Only the
+    # hour in progress and later hours say something about the current threat.
+    now_utc = now(UTC)
+    ahead = cyc[cyc.target_time_utc_dt .+ Hour(1) .> now_utc, :]
+    preds = [Float64(_severity_pred(r)) for r in eachrow(ahead)]
     # Watch edge on the depth-safe edge, not on the served band as issued: a candidate can report a
     # shallower center and a narrower band than the stages it replaced, and a watch assessed on that
     # band could drop a tier the previous product raised on the same physics. `_severity_ci05` takes
     # the deepest of the served edge and each predecessor's own logged edge.
-    edges = [_severity_ci05_with_source(r) for r in eachrow(cyc)]
+    edges = [_severity_ci05_with_source(r) for r in eachrow(ahead)]
     lbs = [Float64(first(e)) for e in edges]
     point_min = minimum(preds)
     interval_lower_edge_min = minimum(lbs)
@@ -1481,9 +1485,7 @@ function build_status(df::DataFrame)
     # conservative alerting edge reaches a stronger storm tier than the point forecast. This
     # does not turn any constituent marginal interval into a one-sided bound.
     watch = lvl_wc > lvl_pt
-    horizon_max = (h = filter(!isnothing,
-        [jnum(_rowget(r, :horizon_hours)) for r in eachrow(cyc)]);
-        isempty(h) ? nothing : maximum(h))
+    horizon_max = (maximum(ahead.target_time_utc_dt) - now_utc) / Millisecond(3_600_000)
     return (generated_utc=jdt(now(UTC)),
             available=true,
             stale=stale.stale, expired=false,
