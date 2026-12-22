@@ -57,6 +57,14 @@ before it was changed.
 | Launcher, Windows | The daemon ended when its terminal window was closed. | Detached start; the daemon leaves the console. |
 | Launcher, Unix | Ctrl-C during `start` reached the daemon; a narrow terminal hid the entry path from the process check. | Own process group; `ps -ww`. |
 | CDF minute reader | Expectations came from the NASA master template and rejected every distributed file. | Descriptors of the distributed files. |
+| Live Dst mixture | The equation's own forecast and the anchor state entered the ridge corrections with wind measured after the Dst hour. The corrections were fitted with the wind of that hour held fixed. | The correction inputs use a rollout with held wind. The forecasts themselves still use the newest wind. |
+| Monitor loop | A failed alarm delivery ended the cycle, a warmed state waited one poll before its first forecast, and the alarm could name a weaker crossing than the strongest one. | The cycle continues and the alarm stays due; a warmed state is evaluated at once; the strongest crossing is reported. |
+| Observation evidence | Every table update audited the whole archive several times while it held the lock of the forecast log. A staged file left by a killed process blocked later audits. | One audit before the lock, reused while the journal head is unchanged. Files are staged beside the archive folders. |
+| L1 receipt archive | A process stopped between a record and its pointer, or before the record, left an archive that no later capture accepted. The daily complete re-check could fall into the five-minute issue window. | The capture finishes or sets aside the interrupted record. The re-check runs at the first capture. |
+| Watchdog | After a failed webhook the outage file was rewritten at every probe and lost its detection time. | It is rewritten only when the set of problems changes. |
+| Rate-guard selection | The storms to be left out of the test row were given by identifiers that match no storm of the broad replay, so the row repeated the full test split. | The storms are found from their issue hours. |
+| Static stack replays | A replay rebuilt without a frozen file was written with new column names, so its digest could never match. | It is written with the recorded names and must reproduce the digest. |
+| Test suite | Two point-fit stages fail when Julia has more than one thread. | The suite then runs in a child process with one thread. |
 
 Two options were added to the archive chain. Both are off by default, and the
 default output is unchanged. They answer questions about the reported comparison.
@@ -80,6 +88,10 @@ On 5,288 scored rows the 90% interval covers 0.89 where the anchor was within 2 
 of its later value and 0.51 where it was off by 6 nT or more. Anchoring on the
 last completed hour would raise the coverage but did worse in disturbed hours of
 a one-month replay, so this is not changed here.
+
+Without the seven storms on which it was selected, the rate guard raises the mean
+error of the legacy operator on the remaining 16 storms of the broad test split:
+the mean lead RMSE goes from 15.96 to 16.62 nT.
 
 ## Archival shared replay implementation (28 October 2026)
 

@@ -137,6 +137,13 @@ was available; it does not certify a final or completed-hour index. A study
 requiring a completed target hour must apply its declared maturity/revision
 policy to the recorded clocks.
 
+Every forecast also starts from such a preliminary value, because the service
+uses the newest Dst value of the feed. In 420 feed responses saved at issue time
+between 10 October and 20 November 2026, that value differed from the later value
+for the same hour by 5.6 nT (root mean square) and was already final in 8% of
+the cases. The value of the hour before it differed by 2.8 nT and was final in
+84%. Part of the live forecast error therefore comes from the starting value.
+
 To inspect a stopped or stable collection from Julia:
 
 ```julia
@@ -151,10 +158,12 @@ intents. Immutable files and a checked hash chain preserve earlier evidence;
 an interrupted head installation can be recovered with
 `recover_observation_head!` without inventing a new original verification time.
 Unchanged refreshes retain their new fetch receipt without adding repeated
-verification events. Each audit checks the complete retained journal and its
-referenced bytes; response parsing is shared only within that operation.
-The next operation reads and validates the evidence again. Audit work grows
-with the retained history, so collection needs both disk and cycle-time monitoring.
+verification events. Each refresh audits the complete retained journal and its
+referenced bytes once, before it takes the lock of the forecast log. It reuses
+that audit until its own commit, provided that the journal head is unchanged,
+and then checks the new record. The next refresh audits all evidence again.
+Audit work grows with the retained history, so collection needs both disk and
+cycle-time monitoring.
 
 Use `--replay-recent --replay-hours=N` to build a longer predicted-versus-
 observed comparison table from the recent live feeds. The replay is causal: each
@@ -215,6 +224,15 @@ speed, IMF components, density, dynamic pressure, and derived causal coupling
 features such as southward IMF, `V Bs`, transverse IMF magnitude, IMF clock-angle
 coupling, and square-root dynamic pressure.
 
+The correction was fitted on archive rows whose baseline forecasts hold the wind
+of the issue hour for the whole forecast. The live service computes these inputs
+in the same way. The logged differences `v1_minus_persistence_nt`,
+`baseline_spread_nt`, `obrien_minus_v1_nt` and `burton_minus_v1_nt` are inputs of
+the correction and refer to the held wind. All other forecasts, including the
+members of the static stack and the logged comparator columns, use the wind
+already measured upstream for the hours that it determines. Rows issued before
+this change used the upstream wind for the correction as well.
+
 Current inertial-SINDy calibration uses a leakage-free chronological split. The fit command
 sorts replay/live-log rows by issue time into train, validation, and holdout
 sets. The ridge residual correction and the component selector are fit on the
@@ -252,7 +270,7 @@ sufficient upstream coverage use ballistically propagated L1 forcing; later
 hours use regime-aware Bz/By relaxation; causal rapid-deepening projection,
 one-hour inertia, state-conditioned inertia, and an extreme-Dst guard constrain
 known failure regimes. The fitted static regime stack combines that center with
-the frozen inertial-SINDy center, persistence, and the three physical baselines. Static
+the frozen inertial-SINDy center, persistence, and the three physical baselines. The
 static stack is then one of the ten inputs to super-learner, which is the normal served point
 forecast. The published threat level and the conservative 90% alerting edge that raises a
 watch are taken on the deepest of super-learner, static stack, and the inertial-SINDy predecessor,

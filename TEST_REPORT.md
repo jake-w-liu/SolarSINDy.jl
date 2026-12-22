@@ -6,7 +6,15 @@ Tests added, each of which fails on the code before its fix: observed Dst lags
 across a solar-wind gap; storm separation at exactly the onset level; a failed
 forced download that must keep the cache; a cancelled NOAA message; a raised
 alert input that loses its data; target hours already over; a watchdog notice
-that failed; the CDF descriptors of the distributed files.
+that failed; the CDF descriptors of the distributed files; wind that arrives
+after the Dst hour, which must change the rollout and leave the correction alone;
+an alarm whose delivery fails; a file staged by a killed process; an L1 archive
+with an unfinished record; an outage file that must keep its detection time;
+storms shared with the stress cohort; a rebuilt replay that differs from its
+pinned digest.
+
+The suite needs one Julia thread. `test/runtests.jl` starts a child process with
+one thread when it is run with more.
 
 The recomputation of the served Dst mixture in `test_live_forecast_verify.jl`
 used the logged look-ahead baselines for the frozen-tail expert. The ridge layer

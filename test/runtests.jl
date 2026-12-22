@@ -1,3 +1,10 @@
+# Several point-fit stages are defined for one Julia thread. A process that was started with more
+# runs the suite in a child process that has one.
+if Threads.nthreads() > 1
+    run(`$(Base.julia_cmd()) --threads=1 --project=$(Base.active_project()) $(@__FILE__) $ARGS`)
+    exit()
+end
+
 using Test
 using SolarSINDy
 include("test_lund_dst_2002.jl")
