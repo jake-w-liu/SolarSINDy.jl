@@ -37,18 +37,20 @@ function fixture(;big_endian=false)
     epoch_attrs = Dict{String,Any}("UNITS"=>"ms","TIME_RES"=>"1 min","VAR_TYPE"=>"support_data",
         "CATDESC"=>"Time, Centered, Number of milliseconds since the epoch (1 min)","MONOTON"=>"INCREASE",
         "FILLVAL"=>[-1e31],"VALIDMIN"=>[offset-60000],"VALIDMAX"=>[offset+240000])
-    field_attrs = Dict{String,Any}("UNITS"=>"nT (1min)","TIME_RES"=>"1 min","VAR_TYPE"=>"data",
+    field_attrs = Dict{String,Any}("UNITS"=>"nT","TIME_RES"=>"1 min","VAR_TYPE"=>"data",
         "CATDESC"=>"Magnetic field vector in GSM cartesian coordinates (1 min)","DEPEND_0"=>"Epoch",
-        "DEPEND_1"=>"cartesian","LABL_PTR_1"=>"label_bgsm",
+        "LABL_PTR_1"=>"label_bgsm",
         "FILLVAL"=>[reinterpret(Float32,UInt32(0xf2fc6f7c))],
         "VALIDMIN"=>Float32[-65534,-65534,-65534],"VALIDMAX"=>Float32[65534,65534,65534])
     point_attrs = Dict{String,Any}("UNITS"=>" ","TIME_RES"=>"1 min","VAR_TYPE"=>"support_data",
         "DEPEND_0"=>"Epoch","FILLVAL"=>Int32[-1],"VALIDMIN"=>Int32[0],"VALIDMAX"=>Int32[1500])
     # Literal bytes are independent of the adapter's metadata byte encoder.
-    field_pad = big_endian ? UInt8[0xf1,0x49,0xf2,0xca] : UInt8[0xca,0xf2,0x49,0xf1]
-    point_pad = big_endian ? UInt8[0x80,0x00,0x00,0x01] : UInt8[0x01,0x00,0x00,0x80]
+    epoch_pad = UInt8[0xc6,0x5f,0x8d,0xef,0x88,0x08,0xb0,0x24]   # -1e31, as in the daily files
+    field_pad = UInt8[0xf2,0xfc,0x6f,0x7c]
+    big_endian || (reverse!(epoch_pad); reverse!(field_pad))
+    point_pad = fill(0xff,4)
     variables = Dict(
-        "Epoch"=>FixtureVariable("Epoch",FixtureEpoch,(3,),epoch_attrs,true,0,1,zeros(UInt8,8),big_endian,
+        "Epoch"=>FixtureVariable("Epoch",FixtureEpoch,(3,),epoch_attrs,true,0,1,epoch_pad,big_endian,
             FixtureEpoch[FixtureEpoch(offset+30000),FixtureEpoch(offset+90000),FixtureEpoch(offset+150000)]),
         "BGSM"=>FixtureVariable("BGSM",Float32,(3,3),field_attrs,true,0,1,field_pad,big_endian,
             Float32[1 2 3;4 5 6;-2 0 -7]),
@@ -142,6 +144,8 @@ end
 @testset "Every selected schema rejection precedes any variable data read" begin
     mutations = [
         f -> (f.ds.variables["BGSM"].attributes["UNITS"]="nT (3sec)"),
+        f -> (f.ds.variables["BGSM"].attributes["UNITS"]="nT (1min)"),       # the master template
+        f -> (f.ds.variables["Epoch"].pad=zeros(UInt8,8)),
         f -> (f.ds.variables["BGSM"].attributes["DEPEND_0"]="Epoch3"),
         f -> (f.ds.variables["NUM_PTS"].attributes["DEPEND_0"]="Epoch3"),
         f -> (f.ds.variables["BGSM"].attributes["DEPEND_1"]="spherical"),

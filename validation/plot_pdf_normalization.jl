@@ -19,26 +19,6 @@ function _pdf_find_bytes(data::Vector{UInt8}, needle::Vector{UInt8}, start::Int=
     return nothing
 end
 
-function plotlysupply_pdf_has_volatile_metadata(path::AbstractString)
-    isfile(path) || return false
-    data = read(path)
-    markers = (
-        "/Creator (Chromium)", "/Title (jl_", "/CreationDate (D:", "/ModDate (D:",
-    )
-    all(marker -> _pdf_find_bytes(data, Vector{UInt8}(codeunits(marker))) !== nothing,
-        markers) || return false
-    title = try
-        String(copy(data[_pdf_parenthesized_value(data, "Title")]))
-    catch e
-        e isa InterruptException && rethrow()
-        return true
-    end
-    fixed_dates = all(field -> _pdf_find_bytes(
-            data, Vector{UInt8}(codeunits("/$field ($PLOTLY_PDF_FIXED_DATE)")),
-        ) !== nothing, ("CreationDate", "ModDate"))
-    return !(occursin(r"^jl_0+\.html$", title) && fixed_dates)
-end
-
 function _pdf_parenthesized_value(data::Vector{UInt8}, field::AbstractString)
     prefix = Vector{UInt8}(codeunits("/$field ("))
     prefix_start = _pdf_find_bytes(data, prefix)
@@ -65,6 +45,7 @@ end
 Replace Chromium's volatile creation/modification timestamps and temporary HTML title with
 fixed, equal-length values. Equal-length substitution preserves every PDF object and xref offset,
 so plotted content is untouched while repeated PlotlySupply exports become byte-identical.
+PlotlySupply 1.8 titles a PDF with a random `jl_*.html` name; later versions always use `index.html`.
 """
 function normalize_plotlysupply_pdf!(path::AbstractString)
     lowercase(splitext(path)[2]) == ".pdf" || throw(ArgumentError(
@@ -80,14 +61,13 @@ function normalize_plotlysupply_pdf!(path::AbstractString)
 
     title_range = _pdf_parenthesized_value(data, "Title")
     title = String(copy(data[title_range]))
-    startswith(title, "jl_") && endswith(title, ".html") || error(
-        "unexpected PlotlySupply PDF title: $title",
-    )
-    token_length = length(title) - length("jl_") - length(".html")
-    token_length >= 1 || error("unexpected PlotlySupply PDF temporary title: $title")
-    _pdf_replace_same_length!(
-        data, title_range, "jl_" * repeat("0", token_length) * ".html", "Title",
-    )
+    if title != "index.html"
+        token = match(r"^jl_(.+)\.html$", title)
+        token === nothing && error("unexpected PlotlySupply PDF title: $title")
+        _pdf_replace_same_length!(
+            data, title_range, "jl_" * repeat("0", ncodeunits(token[1])) * ".html", "Title",
+        )
+    end
 
     for field in ("CreationDate", "ModDate")
         range = _pdf_parenthesized_value(data, field)

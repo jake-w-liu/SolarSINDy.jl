@@ -6,7 +6,12 @@ const Labels = CMEGSMMinuteLabels
 const SOURCE_SHA = bytes2hex(sha256(read(@__FILE__)))
 const READER_UUID = "a9737db6-c05c-4e48-868b-6bc41491d9d9"
 const READER_VERSION = v"0.5.1"
-const MASTER_SHA = "1cd0bfaf378745ae1d3a685eb8b3bbf4878b905e2d01ce169b5c6ae90d77e347"
+# Descriptors of the distributed wi_h0_mfi v05 daily files. The NASA master template differs:
+# it gives units "nT (1min)", pads 0, -1e30 and -2147483647, and DEPEND_1 "cartesian".
+const FIELD_UNITS = "nT"
+const EPOCH_PAD = -1e31
+const FIELD_PAD = Labels.NATIVE_FILL32
+const COUNT_PAD = Int32(-1)
 const MAX_RAW_BYTES = 64*1024^2
 const BUFFER_BYTES = 1024^2
 const PHYSICAL_MINIMUM = 8*1024^3
@@ -177,11 +182,11 @@ function _metadata(api,ds)
     dims = api.dimensions(epoch)
     need(length(dims) == 1 && 0 <= only(dims) <= Labels.MAX_CHUNK_RECORDS,"one-dimensional bounded Epoch required")
     n = Int(only(dims))
-    epoch = _variable_schema(api,ds,"Epoch",api.epoch_type,(n,),true,0.0)
-    field = _variable_schema(api,ds,"BGSM",Float32,(3,n),true,Labels.NATIVE_PAD32)
-    points = _variable_schema(api,ds,"NUM_PTS",Int32,(n,),true,Int32(-2147483647))
+    epoch = _variable_schema(api,ds,"Epoch",api.epoch_type,(n,),true,EPOCH_PAD)
+    field = _variable_schema(api,ds,"BGSM",Float32,(3,n),true,FIELD_PAD)
+    points = _variable_schema(api,ds,"NUM_PTS",Int32,(n,),true,COUNT_PAD)
     for (var,name,units,var_type) in ((epoch,"Epoch","ms","support_data"),
-            (field,"BGSM","nT (1min)","data"),(points,"NUM_PTS"," ","support_data"))
+            (field,"BGSM",FIELD_UNITS,"data"),(points,"NUM_PTS"," ","support_data"))
         need(_text(api.attribute(var,"UNITS"),name*" units") == units,"units differ: "*name)
         need(_text(api.attribute(var,"TIME_RES"),name*" cadence") == "1 min","cadence differs: "*name)
         need(_text(api.attribute(var,"VAR_TYPE"),name*" type") == var_type,"variable role differs: "*name)
@@ -192,7 +197,7 @@ function _metadata(api,ds)
         need(_text(api.attribute(var,"DEPEND_0"),"DEPEND_0") == "Epoch","quality/vector Time dependency differs")
     end
     need(_text(api.attribute(field,"LABL_PTR_1"),"LABL_PTR_1") == "label_bgsm" &&
-        _text(api.attribute(field,"DEPEND_1"),"DEPEND_1") == "cartesian","GSM coordinate dependency differs")
+        api.attribute(field,"DEPEND_1") === nothing,"GSM coordinate dependency differs")
     need(_text(api.attribute(field,"CATDESC"),"BGSM description") == "Magnetic field vector in GSM cartesian coordinates (1 min)", "GSM frame description differs")
     field_fill = _numeric_attribute(api,field,"FILLVAL",Float32,[Labels.NATIVE_FILL32])
     minimum = _numeric_attribute(api,field,"VALIDMIN",Float32,fill(Float32(-65534),3))
@@ -207,11 +212,11 @@ function _metadata(api,ds)
     _static_label_variable(api,ds,"cartesian",11)
     # Only copied primitives leave this function; no dataset/lazy variable escapes.
     signature = (; logical_source="wi_h0_mfi",records=n,epoch_type="CDF_EPOCH",field_type="CDF_REAL4",point_type="CDF_INT4",
-        epoch_units="ms",field_units="nT (1min)",point_units=" ",cadence_ms=60000,centred=true,
+        epoch_units="ms",field_units=FIELD_UNITS,point_units=" ",cadence_ms=60000,centred=true,
         field_fill_bits=[string(reinterpret(UInt32,value);base=16,pad=8) for value in field_fill],field_minimum=minimum,field_maximum=maximum,
         point_fill,point_minimum,point_maximum,epoch_fill,epoch_bounds=bounds,
         label_descriptor=(name="label_bgsm",width=8,shape=(3,1)),cartesian_descriptor=(name="cartesian",width=11,shape=(3,1)),
-        sparse_modes=(api.sparse_mode(epoch),api.sparse_mode(field),api.sparse_mode(points)),master_sha256=MASTER_SHA)
+        sparse_modes=(api.sparse_mode(epoch),api.sparse_mode(field),api.sparse_mode(points)))
     (; epoch,field,points,n,signature,sha256=bytes2hex(sha256(JSON3.write(signature))))
 end
 

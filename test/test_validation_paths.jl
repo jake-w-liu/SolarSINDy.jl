@@ -1,4 +1,5 @@
 include(joinpath(@__DIR__, "..", "validation", "output_paths.jl"))
+include(joinpath(@__DIR__, "..", "validation", "plot_pdf_normalization.jl"))
 
 @testset "Validation output paths are explicit and fail-closed" begin
     package_root = normpath(joinpath(@__DIR__, ".."))
@@ -123,5 +124,21 @@ end
                 artifact; output_dir=output_dir, paper_dir=paper_dir, package_dir=package_dir,
             ) == abspath(explicit)
         end
+    end
+end
+
+@testset "PlotlySupply PDF metadata" begin
+    # The two title styles written by PlotlySupply 1.8 and by later versions.
+    pdf(title, date) = "%PDF-1.4\n<</Title ($title)\n/Creator (Chromium)\n/CreationDate (D:$date+00'00')\n" *
+                       "/ModDate (D:$date+00'00')>>\nplotted content"
+    mktempdir() do dir
+        path = joinpath(dir, "figure.pdf")
+        normalized(text) = (write(path, text); normalize_plotlysupply_pdf!(path); read(path, String))
+        for (first_title, second_title, fixed) in (("jl_a1B2c3.html", "jl_Zz9Yy8.html", "jl_000000.html"),
+                                                   ("index.html", "index.html", "index.html"))
+            a = normalized(pdf(first_title, "20261222050449"))
+            @test a == normalized(pdf(second_title, "20270101120000")) == pdf(fixed, "20000101000000")
+        end
+        @test_throws ErrorException normalized(pdf("other.html", "20261222050449"))
     end
 end
