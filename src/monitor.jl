@@ -100,6 +100,10 @@ function run_monitor(; poll_interval_min::Int=5,
     # hour, so a future crossing that reappears every poll is announced once (and
     # re-announced only on escalation). Pruned each cycle to bound memory.
     horizon_seen = Dict{DateTime,StormSeverity}()
+    # A state that was just warmed has no forecast and no alarm check yet, and an alarm whose
+    # delivery failed is still due. Both are settled on the next poll, without a new bin.
+    needs_evaluation = true
+    last_logged::Union{Nothing,DateTime} = nothing
     consecutive_failures = 0
     cycle_failures = 0
     println("Monitor started. Polling every $(poll_interval_min) min. Ctrl-C to stop.\n")
@@ -184,6 +188,7 @@ function run_monitor(; poll_interval_min::Int=5,
             cyc = try
                 _monitor_cycle!(state, swd_new, t_new, latest_idx,
                                 V, Bz, By, n_val, Pdyn;
+                                evaluate=needs_evaluation,
                                 forecast_horizon_hr=forecast_horizon_hr,
                                 alarm_config=alarm_config,
                                 history_cap=history_cap,
@@ -210,7 +215,7 @@ function run_monitor(; poll_interval_min::Int=5,
                         history_cap=history_cap, forecast_horizon_hr=forecast_horizon_hr)
                     last_alarm = nothing
                     last_horizon_alarm = nothing
-                    empty!(horizon_seen)
+                    needs_evaluation = true
                 catch e2
                     e2 isa InterruptException && rethrow()
                     @warn "Monitor re-warm after cycle failure failed; retrying next cycle" exception=(e2, catch_backtrace()) maxlog=1
@@ -232,10 +237,12 @@ function run_monitor(; poll_interval_min::Int=5,
             last_alarm_time = cyc.last_alarm_time
             last_horizon_alarm = cyc.last_horizon_alarm
             last_obs_time = cyc.last_obs_time
+            needs_evaluation = cyc.delivery_error !== nothing
+            needs_evaluation && @warn "Alarm delivery failed; retrying on the next poll" exception=cyc.delivery_error
 
-            # Log only on a new bin so the file is not filled with duplicate
+            # Log each model hour once so the file is not filled with duplicate
             # same-timestamp rows. Rotate first so the append-only log is bounded.
-            if cyc.new_bin
+            if result.t != last_logged
                 try
                     _rotate_log!(log_file, max_log_bytes)
                     open(log_file, "a") do io
@@ -244,6 +251,7 @@ function run_monitor(; poll_interval_min::Int=5,
                                 ",", round(result.dst_ci_05, digits=1),
                                 ",", round(result.dst_ci_95, digits=1))
                     end
+                    last_logged = result.t
                 catch e
                     e isa InterruptException && rethrow()
                     # Forecasting continues, but persistence failure is an
@@ -395,7 +403,12 @@ during a Dst outage the unanchored forecaster would free-run ~12× faster than w
 clock. On a new bin the forecaster re-anchors on the most recent observed Dst*, replays
 each intervening bin (a delayed anchor must not be compressed into one Euler step),
 projects the multi-hour forecast, checks alarms, prunes and updates the horizon-alarm
-dedup set. On a repeated bin the previous result/forecast/alarms are returned unchanged.
+dedup set. On a repeated bin the previous result/forecast/alarms are returned unchanged,
+unless `evaluate` is set: then the current state is forecast and checked for alarms without
+being stepped again. The loop sets it after a warm-up and after a failed alarm delivery.
+
+An alarm callback that throws does not stop the cycle. The error is returned as
+`delivery_error`, and the undelivered alarm stays due.
 
 `last_alarm_time` accepts either a bare `DateTime` (the bootstrap value before any alarm
 has been evaluated) or the [`AlarmCooldownState`](@ref) returned by [`check_alarm`](@ref);
@@ -404,12 +417,14 @@ the first new-bin advance this keyword carries an `AlarmCooldownState`, which is
 the strict-escalation cooldown bypass across cycles.
 
 Returns a named tuple `(new_bin, result, forecast, last_alarm, last_alarm_time,
-last_horizon_alarm, last_obs_time)`.
+last_horizon_alarm, last_obs_time, delivery_error)`. `last_horizon_alarm` is the strongest
+threshold crossing in the forecast, whether or not it was announced in this cycle.
 """
 function _monitor_cycle!(state::ForecastState, swd_new::SolarWindData,
                          t_new::AbstractVector{DateTime}, latest_idx::Int,
                          V::Float64, Bz::Float64, By::Float64,
                          n_val::Float64, Pdyn::Float64;
+                         evaluate::Bool=false,
                          forecast_horizon_hr::Int,
                          alarm_config::AlarmConfig,
                          history_cap::Int,
@@ -421,49 +436,85 @@ function _monitor_cycle!(state::ForecastState, swd_new::SolarWindData,
                          last_obs_time::Union{Nothing,DateTime},
                          horizon_seen::Dict{DateTime,StormSeverity})
     new_bin = last_result === nothing || t_new[latest_idx] > state.t_current
-    if !new_bin
+    if !new_bin && !evaluate
         # No new hourly bin: reuse the last forecast rather than re-integrating.
         return (; new_bin=false, result=last_result, forecast=last_forecast,
                 last_alarm=last_alarm, last_alarm_time=last_alarm_time,
-                last_horizon_alarm=last_horizon_alarm, last_obs_time=last_obs_time)
+                last_horizon_alarm=last_horizon_alarm, last_obs_time=last_obs_time,
+                delivery_error=nothing)
     end
 
-    obs_idx = findlast(i -> isfinite(swd_new.Dst_star[i]), 1:latest_idx)
-    # Re-anchor only on an observation the replay can bridge (finite V/Bz in every
-    # driver bin obs_idx:latest_idx-1) and that is not older than the state's current
-    # anchor. Otherwise (e.g. a lagging Kyoto hour before an interior driver gap that a
-    # re-warm has already moved past) continue from the current state: rewinding to a
-    # pre-gap anchor would throw on every new bin and wedge the monitor.
-    if obs_idx !== nothing &&
-       (!all(i -> isfinite(swd_new.V[i]) && isfinite(swd_new.Bz[i]), obs_idx:(latest_idx - 1)) ||
-        (last_obs_time !== nothing && t_new[obs_idx] < last_obs_time))
-        obs_idx = nothing
+    if new_bin
+        obs_idx = findlast(i -> isfinite(swd_new.Dst_star[i]), 1:latest_idx)
+        # Re-anchor only on an observation the replay can bridge (finite V/Bz in every
+        # driver bin obs_idx:latest_idx-1) and that is not older than the state's current
+        # anchor. Otherwise (e.g. a lagging Kyoto hour before an interior driver gap that a
+        # re-warm has already moved past) continue from the current state: rewinding to a
+        # pre-gap anchor would throw on every new bin and wedge the monitor.
+        if obs_idx !== nothing &&
+           (!all(i -> isfinite(swd_new.V[i]) && isfinite(swd_new.Bz[i]), obs_idx:(latest_idx - 1)) ||
+            (last_obs_time !== nothing && t_new[obs_idx] < last_obs_time))
+            obs_idx = nothing
+        end
+        obs_idx !== nothing && (last_obs_time = t_new[obs_idx])
+        result = _replay_monitor_from_anchor!(state, swd_new, t_new, obs_idx, latest_idx)
+        _cap_history!(state, history_cap)
+    else
+        result = last_result
     end
-    new_obs_time = obs_idx !== nothing ? t_new[obs_idx] : last_obs_time
-
-    result = _replay_monitor_from_anchor!(state, swd_new, t_new, obs_idx, latest_idx)
-    _cap_history!(state, history_cap)
 
     forecast = forecast_ahead(state, V, Bz, By, n_val, Pdyn, forecast_horizon_hr)
+    # A non-finite forecast is a model fault for the caller's recovery path. Checked here, so
+    # that every error caught below comes from the delivery of an alarm.
+    all(r -> isfinite(r.dst_predicted) && isfinite(r.dst_ci_05), vcat(result, forecast)) ||
+        throw(ArgumentError("the forecast is not finite"))
 
+    delivery_error = nothing
     # Only the current-observation alarm advances the cooldown clock; forecast-horizon
     # alarms have future timestamps, so letting them set last_alarm_time would push the
     # cooldown into the future and suppress the next genuine present-time alarm.
-    alarm, alarm_time = check_alarm(alarm_config, result, last_alarm_time)
+    alarm, alarm_time = try
+        check_alarm(alarm_config, result, last_alarm_time)
+    catch e
+        e isa InterruptException && rethrow()
+        delivery_error = e
+        (nothing, last_alarm_time)
+    end
+    # Evaluated again within the same hour: keep showing the alarm that was already raised.
+    !new_bin && alarm === nothing && (alarm = last_alarm)
 
     _prune_horizon_seen!(horizon_seen, result.t)
-    horizon_alarm = nothing
     for fr in forecast
-        a = maybe_fire_horizon_alarm!(alarm_config, fr, horizon_seen)
-        a === nothing && continue
-        if horizon_alarm === nothing || a.severity > horizon_alarm.severity
-            horizon_alarm = a
+        try
+            maybe_fire_horizon_alarm!(alarm_config, fr, horizon_seen)
+        catch e
+            e isa InterruptException && rethrow()
+            delivery_error = e
         end
     end
 
-    return (; new_bin=true, result=result, forecast=forecast,
-            last_alarm=alarm, last_alarm_time=alarm_time,
-            last_horizon_alarm=horizon_alarm, last_obs_time=new_obs_time)
+    return (; new_bin, result, forecast, last_alarm=alarm, last_alarm_time=alarm_time,
+            last_horizon_alarm=_strongest_crossing(alarm_config, forecast),
+            last_obs_time, delivery_error)
+end
+
+"""
+    _strongest_crossing(config, forecast)
+
+Return the most severe threshold crossing among the forecast rows as an [`Alarm`](@ref),
+the earliest one on ties, or `nothing`. It is used for display and calls no callback.
+"""
+function _strongest_crossing(config::AlarmConfig, forecast::Vector{ForecastResult})
+    strongest = nothing
+    for fr in forecast
+        severity = classify_severity(config.use_worst_case ? fr.dst_ci_05 : fr.dst_predicted,
+                                     config.thresholds)
+        if severity > (strongest === nothing ? QUIET : strongest.severity)
+            strongest = Alarm(fr.t, severity, fr.dst_predicted, fr.dst_ci_05,
+                              _alarm_message(severity, fr))
+        end
+    end
+    return strongest
 end
 
 """

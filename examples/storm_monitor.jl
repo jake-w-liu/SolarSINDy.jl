@@ -137,6 +137,10 @@ function run_inertial_sindy_monitor(; poll_interval_min::Int=5,
     last_alarm::Union{Nothing,Alarm} = nothing
     last_horizon_alarm::Union{Nothing,Alarm} = nothing
     horizon_seen = Dict{DateTime,StormSeverity}()
+    # Evaluate a freshly warmed state, and an alarm whose delivery failed, on the next poll
+    # even without a new bin (mirrors run_monitor).
+    needs_evaluation = true
+    last_logged::Union{Nothing,DateTime} = nothing
     consecutive_failures = 0
     cycle_failures = 0
 
@@ -199,6 +203,7 @@ function run_inertial_sindy_monitor(; poll_interval_min::Int=5,
             cyc = try
                 SolarSINDy._monitor_cycle!(
                     state, swd_new, t_new, latest_idx, V, Bz, By, n_val, Pdyn;
+                    evaluate=needs_evaluation,
                     forecast_horizon_hr=forecast_horizon_hr, alarm_config=alarm_config,
                     history_cap=history_cap, last_result=last_result,
                     last_forecast=last_forecast, last_alarm=last_alarm,
@@ -220,7 +225,7 @@ function run_inertial_sindy_monitor(; poll_interval_min::Int=5,
                                                    forecast_horizon_hr)
                     last_alarm = nothing
                     last_horizon_alarm = nothing
-                    empty!(horizon_seen)
+                    needs_evaluation = true
                 catch e2
                     e2 isa InterruptException && rethrow()
                     @warn "Monitor re-warm after cycle failure failed; retrying next cycle" exception=(e2, catch_backtrace()) maxlog=1
@@ -240,8 +245,10 @@ function run_inertial_sindy_monitor(; poll_interval_min::Int=5,
             last_alarm_time = cyc.last_alarm_time
             last_horizon_alarm = cyc.last_horizon_alarm
             last_obs_time = cyc.last_obs_time
+            needs_evaluation = cyc.delivery_error !== nothing
+            needs_evaluation && @warn "Alarm delivery failed; retrying on the next poll" exception=cyc.delivery_error
 
-            if cyc.new_bin
+            if cyc.result.t != last_logged
                 try
                     SolarSINDy._rotate_log!(log_file, max_log_bytes)
                     open(log_file, "a") do io
@@ -250,6 +257,7 @@ function run_inertial_sindy_monitor(; poll_interval_min::Int=5,
                                 ",", round(cyc.result.dst_ci_05, digits=1),
                                 ",", round(cyc.result.dst_ci_95, digits=1))
                     end
+                    last_logged = cyc.result.t
                 catch e
                     e isa InterruptException && rethrow()
                     @warn "Monitor log persistence failed" log_file exception=(e, catch_backtrace()) maxlog=1

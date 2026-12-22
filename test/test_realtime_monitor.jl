@@ -1097,6 +1097,48 @@ using Sockets
         @test !isempty(fired)                          # deep driving armed a real alarm
     end
 
+    @testset "a warmed state is evaluated at once and a failed alarm stays due" begin
+        # After a start in mid-hour there is no new bin for up to an hour. The state decays by
+        # 10 % per hour: -120 now, then -108 (INTENSE), -97.2 and -87.48 nT (MODERATE).
+        lib = build_minimal_library()
+        ξ = [0.0, -0.1, 0.0]
+        times = [DateTime(2026, 1, 1) + Hour(h) for h in 0:3]
+        swd = SolarWindData(collect(0.0:3.0), fill(400.0, 4), zeros(4), zeros(4), fill(5.0, 4),
+                            fill(2.0, 4), fill(NaN, 4), fill(NaN, 4))
+        sent = SolarSINDy.Alarm[]
+        calls = Ref(0)
+        cfg = default_alarm_config(callback = a -> begin
+            calls[] += 1
+            calls[] == 1 && error("webhook down")
+            push!(sent, a)
+        end)
+        state = ForecastState(times[4], -120.0, lib, ξ, repeat(ξ', 5), 1.0, ForecastResult[])
+        warmed = ForecastResult(times[4], -120.0, -120.0, -120.0, -120.0, NaN)
+        seen = Dict{DateTime,SolarSINDy.StormSeverity}()
+        poll(evaluate, forecast, alarm, alarm_time) = SolarSINDy._monitor_cycle!(
+            state, swd, times, 4, 400.0, 0.0, 0.0, 5.0, 2.0; evaluate,
+            forecast_horizon_hr = 3, alarm_config = cfg, history_cap = 2000,
+            last_result = warmed, last_forecast = forecast, last_alarm = alarm,
+            last_alarm_time = alarm_time, last_horizon_alarm = nothing,
+            last_obs_time = times[4], horizon_seen = seen)
+
+        first_poll = poll(true, ForecastResult[], nothing, DateTime(1970))
+        @test state.t_current == times[4] && isempty(state.history)      # evaluated, not stepped
+        @test [r.dst_predicted for r in first_poll.forecast] ≈ [-108.0, -97.2, -87.48]
+        @test first_poll.delivery_error isa ErrorException               # the first delivery failed
+        @test [a.time for a in sent] == times[4] .+ Hour.(1:3)           # the others were sent
+
+        retry = poll(true, first_poll.forecast, first_poll.last_alarm, first_poll.last_alarm_time)
+        @test retry.delivery_error === nothing
+        @test [a.time for a in sent] == [times[4] .+ Hour.(1:3); times[4]]   # only the lost one
+        # The panel names the strongest crossing even when its announcement is not new.
+        @test retry.last_horizon_alarm.time == times[4] + Hour(1)
+        @test retry.last_horizon_alarm.severity == INTENSE
+
+        quiet = poll(false, retry.forecast, retry.last_alarm, retry.last_alarm_time)
+        @test quiet.last_alarm === retry.last_alarm && length(sent) == 4
+    end
+
     @testset "M6: unguarded replay bridge is reachable and recoverable" begin
         # The daemon-killing exception (realtime-monitor-01): a state older than the
         # fetch window with no Dst anchor makes the replay bridge raise ArgumentError.
