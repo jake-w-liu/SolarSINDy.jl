@@ -914,10 +914,19 @@ using .SuperlearnerServingFixture
                           Bsouth_mean_3h_nt=Float64(row.Bsouth_mean_3h_nt))
                 drivers = (V=Float64(row.V_kms), Bz=Float64(row.Bz_nt), By=Float64(row.By_nt),
                            n=Float64(row.n_cm3), Pdyn=Float64(row.Pdyn_npa))
-                baselines = (persistence=Float64(row.persistence_dst_nt),
-                             burton=Float64(row.burton_dst_nt),
-                             burton_full=Float64(row.burton_full_dst_nt),
-                             obrien=Float64(row.obrien_dst_nt))
+                # The ridge layer was fitted on baselines rolled with the issue-hour driver held fixed;
+                # the logged baseline columns follow the look-ahead drivers and differ from them.
+                function held(model)
+                    star = Float64(row.anchor_dst_star_nt)
+                    for _ in 1:Int(row.model_step_hours)
+                        change = model([drivers.V], [max(-drivers.Bz, 0.0)], [star])[1]
+                        star = clamp(star + clamp(change, -200.0, 200.0), -2000.0, 50.0)
+                    end
+                    return star + 7.26 * sqrt(drivers.Pdyn) - 11.0
+                end
+                baselines = (persistence=Float64(row.persistence_dst_nt), burton=held(burton_model),
+                             burton_full=held(burton_model_full),
+                             obrien=held(obrien_mcpherron_model))
                 frozen = analog_serving_frozen_center(
                     artifacts.analog; inertial_sindy_calibration=inertial_sindy_calibration, issue_drv=drivers,
                     anchor_dst_star=Float64(row.anchor_dst_star_nt),
@@ -1079,7 +1088,7 @@ using .SuperlearnerServingFixture
                                 calibration=calibration, static_stack=Float64(good.static_stack_pred_dst_nt),
                                 static_pinned=true, latest_dst=Float64(good.latest_dst_nt),
                                 dst_times=feed.dst_times, dst_vals=feed.dst_values,
-                                recent=drivers)
+                                recent=drivers, baselines=baselines)
                     return withenv("SOLARSINDY_SUPERLEARNER_DEPLOY_DIR" => bundle_dir) do
                         reset_superlearner_serving!()
                         result = redirect_stderr(devnull) do
@@ -1100,6 +1109,13 @@ using .SuperlearnerServingFixture
                         return result
                     end
                 end
+
+                # Both ridge-corrected experts were fitted with the issue-hour driver held fixed, so the
+                # look-ahead baseline panel must not reach their corrections.
+                reference, shifted = _stage(), _stage(; baselines=map(x -> x - 20.0, baselines))
+                @test shifted.frozen_inertial_sindy == reference.frozen_inertial_sindy
+                @test shifted.t1r_analog == reference.t1r_analog
+                @test shifted.center != reference.center
 
                 produced = String[]
                 record(status) = (push!(produced, status); status)

@@ -1142,7 +1142,11 @@ function read_static_stack_error_exogenous(path::AbstractString)
     isfile(source) && !islink(source) || throw(ArgumentError(
         "static stack-M3 exogenous artifact must be a regular non-symlink file: $source",
     ))
-    df = CSV.read(IOBuffer(read(source)), DataFrame)
+    # Text columns are read as text, so that a label such as "007" keeps its hashed spelling.
+    text = (:schema_version, :package_version, :artifact_sha256, :label,
+            :base_center_sha256, :feature_name, :group_name)
+    df = CSV.read(IOBuffer(read(source)), DataFrame;
+                  types = Dict(name => String for name in text), validate = false)
     names(df) == collect(String.(_STATIC_STACK_ERROR_EXOGENOUS_CSV_COLUMNS)) ||
         throw(ArgumentError(
             "static stack-M3 exogenous artifact CSV schema is invalid",

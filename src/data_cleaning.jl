@@ -601,8 +601,8 @@ function save_storm_catalog(catalog::Vector{StormCatalogEntry}, filepath::String
         onset_idx = [e.onset_idx for e in catalog],
         end_idx = [e.end_idx for e in catalog]
     )
-    parent = dirname(filepath)
-    !isempty(parent) && mkpath(parent)
+    parent = dirname(abspath(filepath))
+    mkpath(parent)
     temporary, io = mktemp(parent; cleanup=false)
     close(io)
     try

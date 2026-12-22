@@ -635,7 +635,7 @@ _csv_rows(path::AbstractString; kwargs...) = CSV.Rows(IOBuffer(read(path)); kwar
 _csv_read(path::AbstractString, sink; kwargs...) = CSV.read(IOBuffer(read(path)), sink; kwargs...)
 
 function _atomic_csv(path::AbstractString, table)
-    parent = dirname(path)
+    parent = dirname(abspath(path))
     mkpath(parent)
     _live_require_regular_target(path)
     tmp, io = mktemp(parent; cleanup=false)
@@ -653,7 +653,7 @@ function _atomic_csv(path::AbstractString, table)
 end
 
 function _atomic_json(path::AbstractString, value)
-    parent = dirname(path)
+    parent = dirname(abspath(path))
     mkpath(parent)
     _live_require_regular_target(path)
     tmp, initial_io = mktemp(parent; cleanup=false)
@@ -1738,6 +1738,20 @@ function _advance_baselines(dst_star::Float64, drivers)
     )
 end
 
+# Baseline panel with the issue-hour driver held for every step. The ridge layers of the frozen-tail
+# and analog-tail experts were fitted on this panel, not on the look-ahead panel that is logged.
+function _held_driver_baselines(anchor_dst_star::Real, latest_dst::Real, drivers, model_steps::Int)
+    burton = burton_full = obrien = Float64(anchor_dst_star)
+    for _ in 1:model_steps
+        burton = _advance_baselines(burton, drivers).burton
+        burton_full = _advance_baselines(burton_full, drivers).burton_full
+        obrien = _advance_baselines(obrien, drivers).obrien
+    end
+    return (persistence=Float64(latest_dst), burton=_dst_from_dst_star(burton, drivers.Pdyn),
+            burton_full=_dst_from_dst_star(burton_full, drivers.Pdyn),
+            obrien=_dst_from_dst_star(obrien, drivers.Pdyn))
+end
+
 function _model_step_hours(df::DataFrame, row_idx::Int)
     existing = _optional_float(df, row_idx, :model_step_hours)
     ismissing(existing) || return max(1, round(Int, existing))
@@ -2335,15 +2349,17 @@ function _superlearner_served_center(; plasma::DataFrame, mag::DataFrame, dst_ti
             anchor_dst_star=Float64(anchor_dst_star), model_steps=Int(model_steps),
             step_driver=step_driver,
         )
+        held_baselines = _held_driver_baselines(anchor_dst_star, latest_dst, anchor_drivers,
+                                                Int(model_steps))
         t1r = superlearner_serving_t1r_center(
             artifacts; raw_reported=ensemble.raw_reported, latest_dst=Float64(latest_dst),
-            anchor_drivers=anchor_drivers, memory=memory, baselines=baselines,
+            anchor_drivers=anchor_drivers, memory=memory, baselines=held_baselines,
             model_steps=Int(model_steps), anchor_time=latest_dst_time,
         )
         frozen = analog_serving_frozen_center(
             artifacts.analog; inertial_sindy_calibration=calibration, issue_drv=anchor_drivers,
             anchor_dst_star=Float64(anchor_dst_star), latest_dst=Float64(latest_dst),
-            memory=memory, baselines=baselines, model_steps=Int(model_steps),
+            memory=memory, baselines=held_baselines, model_steps=Int(model_steps),
             anchor_time=latest_dst_time,
         )
         direct = superlearner_serving_direct_center(artifacts, design.features, Int(model_steps))
@@ -4149,8 +4165,9 @@ function _persist_issue_bytes(path::AbstractString, bytes)
         read(path) == bytes || error("issue-input evidence conflicts at $path")
         return path
     end
-    mkpath(dirname(path))
-    mktemp(dirname(path)) do temporary, io
+    parent = dirname(abspath(path))
+    mkpath(parent)
+    mktemp(parent) do temporary, io
         write(io, bytes)
         flush(io)
         close(io)
@@ -5716,7 +5733,7 @@ function write_live_comparison_report(
     current_labels = _current_served_labels(df)
     no_issued_rows = _newest_issue_time(df) === nothing
     if isempty(current_labels)
-        push!(current_labels, identity == :inertial_sindy ? "inertial_sindy" : "inertial_sindy")
+        push!(current_labels, identity == :inertial_sindy ? "inertial_sindy" : "sindy_core")
     end
     current_verified = _rows_for_served_labels(df, valid_verified, current_labels)
     headline_name = length(current_labels) == 1 ?
@@ -6014,7 +6031,7 @@ function summarize_log(log_path::String)
     println("Live forecast log: $log_path")
     identity = _operational_log_identity(df)
     current_labels = _current_served_labels(df)
-    isempty(current_labels) && push!(current_labels, identity == :inertial_sindy ? "inertial_sindy" : "inertial_sindy")
+    isempty(current_labels) && push!(current_labels, identity == :inertial_sindy ? "inertial_sindy" : "sindy_core")
     headline = length(current_labels) == 1 ?
         _served_product_name(only(current_labels)) : "Mixed served stages"
     model_specs = _standard_model_columns(df; identity=identity, served_label=headline)

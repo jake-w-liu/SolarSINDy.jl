@@ -137,17 +137,20 @@ end
 
 """
     download_omni2(output_path; url=OMNI2_URL, year_end=2025,
-                   freshness_days=OMNI2_FRESHNESS_DAYS, now_utc=now(UTC))
+                   freshness_days=OMNI2_FRESHNESS_DAYS, now_utc=now(UTC), force=false)
 
 Download the OMNI2 all-years hourly data file from NASA SPDF. An existing cache is
 reused only when it actually covers the requested `year_end`; a stale cache (raw
 archive fetched before the requested year's data was complete) is re-downloaded.
 The last valid Dst date is always printed so coverage is visible rather than silent.
+`force=true` downloads again even when the cache is fresh; the cache is replaced only
+after the new archive passes the same checks.
 """
 function download_omni2(output_path::String; url::String=OMNI2_URL,
                         year_end::Int=2025,
                         freshness_days::Int=OMNI2_FRESHNESS_DAYS,
                         now_utc::DateTime=now(UTC),
+                        force::Bool=false,
                         download_fn::Function=download)
     _require_regular_output_target(output_path)
     previous_last_valid = nothing
@@ -168,9 +171,9 @@ function download_omni2(output_path::String; url::String=OMNI2_URL,
             previous_size = filesize(output_path)
             lv_str = string(last_valid)
             cache_mtime = unix2datetime(mtime(output_path))
-            if _omni_cache_stale(last_valid, year_end, now_utc, cache_mtime;
-                                 freshness_days=freshness_days)
-                println("  OMNI2 cache is stale (last valid Dst: $(lv_str); requested through $(year_end)); re-downloading...")
+            if force || _omni_cache_stale(last_valid, year_end, now_utc, cache_mtime;
+                                          freshness_days=freshness_days)
+                println("  OMNI2 cache is $(force ? "being refreshed" : "stale") (last valid Dst: $(lv_str); requested through $(year_end)); re-downloading...")
             else
                 println("  OMNI2 file already exists: $(output_path) ($(round(filesize(output_path)/1e6, digits=1)) MB); last valid Dst: $(lv_str)")
                 return output_path
@@ -178,8 +181,8 @@ function download_omni2(output_path::String; url::String=OMNI2_URL,
         end
     end
     println("  Downloading OMNI2 hourly data from NASA SPDF...")
-    parent = dirname(output_path)
-    !isempty(parent) && mkpath(parent)
+    parent = dirname(abspath(output_path))
+    mkpath(parent)
     tmp_path, tmp_io = mktemp(parent; cleanup=false)
     close(tmp_io)
     try
@@ -301,8 +304,8 @@ function extract_omni2_columns(raw_path::String, extracted_path::String;
     isfile(raw_path) || throw(ArgumentError("OMNI2 raw archive not found: $raw_path"))
     _validate_raw_omni(raw_path)
     println("  Extracting OMNI2 columns → CSV...")
-    parent = dirname(extracted_path)
-    !isempty(parent) && mkpath(parent)
+    parent = dirname(abspath(extracted_path))
+    mkpath(parent)
     tmp_path, tmp_io = mktemp(parent; cleanup=false)
     try
         println(tmp_io, OMNI_EXTRACTED_HEADER)
@@ -433,10 +436,7 @@ function prepare_omni_data(; data_dir::String=get_data_dir(), year_start::Int=19
     mkpath(data_dir)
     raw = joinpath(data_dir, "omni_hourly_raw.dat")
     extracted = joinpath(data_dir, "omni_extracted.csv")
-    if force
-        rm(raw, force=true); rm(extracted, force=true)
-    end
-    download_omni2(raw; year_end=year_end)
+    download_omni2(raw; year_end=year_end, force=force)
     extract_omni2_columns(raw, extracted; year_end=year_end)
     df = parse_omni2(extracted; year_start=year_start, year_end=year_end)
     _clean_parsed_omni!(df)

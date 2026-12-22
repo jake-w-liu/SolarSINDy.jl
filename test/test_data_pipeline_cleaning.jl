@@ -719,6 +719,17 @@ using DataFrames
             )
             @test !ispath(truncated_target)
 
+            # A forced refresh that fails keeps the verified cache.
+            verified = joinpath(tmp, "verified_cache.dat")
+            truncated_download(nothing, verified)
+            verified_bytes = read(verified)
+            offline = (_, _) -> error("no connection")
+            @test download_omni2(verified; year_end=1964, download_fn=offline) == verified
+            @test_throws ErrorException download_omni2(
+                verified; year_end=1964, force=true, download_fn=offline,
+            )
+            @test read(verified) == verified_bytes
+
             adversarial_download = function (_, path)
                 open(path, "w") do io
                     for _ in 1:9_000

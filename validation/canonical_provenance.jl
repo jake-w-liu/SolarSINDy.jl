@@ -132,7 +132,7 @@ function _provenance_atomic_replace(source::AbstractString, target::AbstractStri
 end
 
 function _provenance_atomic_json(path::AbstractString, value)
-    parent = dirname(path)
+    parent = dirname(abspath(path))
     mkpath(parent)
     _provenance_require_regular_target(path)
     temp_path, io = mktemp(parent; cleanup=false)
@@ -673,7 +673,7 @@ function _catalog_frame_summary(frame::DataFrame)
 end
 
 function _provenance_atomic_catalog(catalog, path::AbstractString)
-    parent = dirname(path)
+    parent = dirname(abspath(path))
     mkpath(parent)
     _provenance_require_regular_target(path)
     temp_path, io = mktemp(parent; cleanup=false)
