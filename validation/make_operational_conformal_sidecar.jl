@@ -56,4 +56,4 @@ SolarSINDy.write_conformal_calibration(
 )
 SolarSINDy.read_conformal_calibration(SIDECAR)   # re-asserts invariants on reload
 println("SIDECAR_OK: ", SIDECAR)
-run(`cat $SIDECAR`)
+print(read(SIDECAR, String))

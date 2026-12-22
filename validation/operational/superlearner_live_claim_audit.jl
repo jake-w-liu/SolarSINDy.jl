@@ -458,6 +458,7 @@ function group_storm_events(targets::Vector{DateTime}, observations::Vector{Floa
 
     event_by_target = Dict{DateTime,Int}()
     event = 0
+    separated = true
     quiet_run = 0
     previous_target = nothing
     for target in sort!(collect(keys(target_observation)))
@@ -466,9 +467,11 @@ function group_storm_events(targets::Vector{DateTime}, observations::Vector{Floa
         contiguous || (quiet_run = 0)
         if observation > QUIET_SEPARATION_THRESHOLD_NT
             quiet_run += 1
+            quiet_run >= QUIET_SEPARATION_HOURS && (separated = true)
         else
             if observation <= STORM_THRESHOLD_NT
-                (event == 0 || quiet_run >= QUIET_SEPARATION_HOURS) && (event += 1)
+                separated && (event += 1)
+                separated = false
                 event_by_target[target] = event
             end
             quiet_run = 0

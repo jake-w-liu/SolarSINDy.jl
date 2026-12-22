@@ -2055,7 +2055,7 @@ function audit_historical_sindy_core_live_log!(state::AuditState;
               "unexpected historical model versions: $(join(versions, ", "))")
     end
     served_versions = String.(collect(skipmissing(df.sub_hourly_model_version)))
-    if all(!startswith(v, "inertial_sindy") for v in served_versions)
+    if all(!startswith(v, "inertial-sindy") for v in served_versions)
         pass!(state, "historical live inertial-SINDy exclusion",
               "no archived row is labeled as a inertial-SINDy served pipeline")
     else

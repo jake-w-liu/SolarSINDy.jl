@@ -60,12 +60,12 @@ function migrate_inertial_sindy_live_log!()
     end
 
     versions = sort(unique(String.(collect(skipmissing(hot.model_version)))))
-    all(==("inertial_sindy"), versions) || error(
+    all(==("sindy_core"), versions) || error(
         "refusing to archive a hot log containing nonhistorical versions: $(join(versions, ", "))",
     )
     if "sub_hourly_model_version" in names(hot)
         served = String.(collect(skipmissing(hot.sub_hourly_model_version)))
-        any(startswith.(served, "inertial_sindy")) && error(
+        any(startswith.(served, "inertial-sindy")) && error(
             "refusing to archive a log that already contains inertial-SINDy served rows",
         )
     end

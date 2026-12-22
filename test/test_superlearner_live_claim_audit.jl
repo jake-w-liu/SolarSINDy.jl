@@ -295,6 +295,11 @@ end
     gapped = SuperlearnerLiveClaimAudit.group_storm_events(gapped_targets, gapped_observations)
     @test gapped[gapped_targets[1]] == 1
     @test gapped[gapped_targets[end]] == 1
+
+    # A storm that passes through -40 nT after the quiet interval is still a new event.
+    onset = vcat(observations[1:end-1], -40.0, -70.0)
+    gradual = SuperlearnerLiveClaimAudit.group_storm_events(collect(base:Hour(1):(base + Hour(74))), onset)
+    @test gradual[base + Hour(74)] == 2
 end
 
 @testset "super-learner claim inference is deterministic and persisted" begin
