@@ -229,7 +229,9 @@ function run_static_stack_residual_development(; rebuild::Bool=false)
             isequal(built, frozen) ||
                 error("rebuilt static stack residual replay content changed")
         else
-            CSV.write(STATIC_STACK_RESIDUAL_TABLE, built)   # an existing frozen file keeps the bytes that its digest pins
+            _write_static_stack_replay(
+                STATIC_STACK_RESIDUAL_TABLE, built, STATIC_STACK_RESIDUAL_REPLAY_SHA256,
+            )
         end
         built
     else

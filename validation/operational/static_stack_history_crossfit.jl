@@ -268,6 +268,7 @@ function _static_stack_history_fit_artifact(core, anchors, driver_at,
         lead_one = rows[rows.model_step_hours .== 1, :]
         nrow(lead_one) == 1 || error("static stack-M1 anchor lacks one lead-one row")
         row = lead_one[1, :]
+        # The stored rate is 0 where the hours before the issue lacked wind data, as in the frozen fit.
         drivers = _static_stack_history_causal_drivers(
             driver_at, issue, row.dst_delta_1h_nt,
         )

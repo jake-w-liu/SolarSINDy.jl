@@ -7,6 +7,7 @@ using Dates
 const BROAD_REPLAY_SCRIPT = normpath(joinpath(@__DIR__, "..", "validation", "operational",
                                               "operational_broad_replay.jl"))
 include(BROAD_REPLAY_SCRIPT)
+include(joinpath(dirname(BROAD_REPLAY_SCRIPT), "inertial_sindy_rate_guard_selection.jl"))
 
 isdefined(Main, :LocalArtifactGate) ||
     Base.include(Main, normpath(joinpath(@__DIR__, "local_artifact_gate.jl")))
@@ -86,6 +87,14 @@ using Main.LocalArtifactGate: local_artifact_available
         broken.target_utc[1] = broken.issue_utc[1]
         @test_throws ErrorException _validate_broad_rows(broken)
     end
+end
+
+@testset "storms shared with the stress cohort are found from the issue hours" begin
+    hour = DateTime(2024, 5, 10, 12)
+    broad = DataFrame(storm_id=[7, 7, 8, 9], issue_utc=[hour, hour + Hour(1), hour + Hour(1), hour + Hour(9)])
+    severe = DataFrame(issue_utc=[hour + Hour(1), hour + Hour(2)])
+    @test _stress_cohort_storm_ids(broad, severe) == Set([7, 8])
+    @test_throws ErrorException _stress_cohort_storm_ids(broad, DataFrame(issue_utc=[hour + Day(9)]))
 end
 
 @testset "Operational forecast-layer oracles (_operational_forecast)" begin

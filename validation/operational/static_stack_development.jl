@@ -11,7 +11,8 @@ using Dates
 using SHA
 using Statistics
 
-include(joinpath(@__DIR__, "inertial_sindy_served_holdout.jl"))
+isdefined(@__MODULE__, :_inertial_issue_dst_rate) ||
+    include(joinpath(@__DIR__, "inertial_sindy_served_holdout.jl"))
 
 const STATIC_STACK_DEVELOPMENT_DIR = joinpath(OPERATIONAL_OUTPUT_DIR, "static_stack_development")
 const STATIC_STACK_DEVELOPMENT_TABLE = joinpath(STATIC_STACK_DEVELOPMENT_DIR, "static_stack_development_replay.csv")
@@ -56,6 +57,30 @@ _static_stack_file_sha256(path::AbstractString) = open(path, "r") do io
     bytes2hex(sha256(io))
 end
 
+# The pinned digests cover the release-era spelling of a replay. Where no frozen file exists, the
+# rebuilt replay is therefore written under those names and has to reproduce the pinned bytes.
+function _write_static_stack_replay(path::AbstractString, table::DataFrame, pinned_sha256::AbstractString)
+    recorded = Dict(
+        String(canonical) => String(legacy)
+        for (legacy, canonical) in SolarSINDy._STATIC_STACK_FROZEN_COLUMN_NAMES
+        if legacy !== :v2_2_stack_pred_dst_nt          # the live log's name for the same column
+    )
+    replay = rename(name -> get(recorded, name, name), table)
+    if "v2_2_stack_label" in names(replay)
+        replay.v2_2_stack_label = replace.(
+            replay.v2_2_stack_label, r"^static_stack" => SolarSINDy._STATIC_STACK_FROZEN_LABEL_PATTERN,
+        )
+    end
+    rebuilt = path * ".rebuilt"
+    CSV.write(rebuilt, replay)
+    digest = _static_stack_file_sha256(rebuilt)
+    digest == pinned_sha256 || error(
+        "$rebuilt does not reproduce the frozen replay: SHA-256 $digest, pinned $pinned_sha256",
+    )
+    mv(rebuilt, path)
+    return nothing
+end
+
 function _static_stack_required_source_columns(calibration::InertialSindyCalibration)
     columns = Symbol[
         :issue_time_utc, :target_time_utc, :model_step_hours, :operational_split,
@@ -95,6 +120,7 @@ function _static_stack_hourly_served_centers(row, core::OperationalCore,
     )
     latest = Float64(row.latest_dst_nt)
     anchor = pressure_correct_dst([latest], [drivers.Pdyn])[1]
+    # The frozen fit used this stored rate, which is 0 where the hours before the issue lacked wind data.
     rate = Float64(row.dst_delta_1h_nt)
     future = k -> get(driver_lookup, issue + Hour(k - 1), nothing)
     raw, served = _operational_forecast(
@@ -216,7 +242,9 @@ function run_static_stack_development(; rebuild::Bool=false)
             isequal(built, frozen) ||
                 error("rebuilt static stack development replay content changed")
         else
-            CSV.write(STATIC_STACK_DEVELOPMENT_TABLE, built)   # an existing frozen file keeps the bytes that its digest pins
+            _write_static_stack_replay(
+                STATIC_STACK_DEVELOPMENT_TABLE, built, STATIC_STACK_DEVELOPMENT_REPLAY_SHA256,
+            )
         end
         built
     else

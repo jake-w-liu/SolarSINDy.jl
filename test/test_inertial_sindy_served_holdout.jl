@@ -137,4 +137,24 @@ include(SERVED_HOLDOUT_SCRIPT)
 
 end
 
+include(joinpath(dirname(SERVED_HOLDOUT_SCRIPT), "static_stack_development.jl"))
+
+@testset "a replay built without a frozen file must reproduce the pinned bytes" begin
+    table = DataFrame(
+        issue_time_utc=[DateTime(2010, 1, 1, 1)], served_inertial_sindy_dst_nt=[4.25],
+        frozen_inertial_sindy_dst_nt=[4.5], static_stack_pred_dst_nt=[-1.5],
+        static_stack_label=["static_stack_primary_fit3"], obrien_dst_nt=[2.0],
+    )
+    recorded = "issue_time_utc,served_v2_1_dst_nt,frozen_v2_1_dst_nt,v2_2_pred_dst_nt,v2_2_stack_label,obrien_dst_nt\n" *
+               "2010-01-01T01:00:00.0,4.25,4.5,-1.5,operational_v2_2_primary_fit3,2.0\n"
+    mktempdir() do dir
+        path = joinpath(dir, "replay.csv")
+        @test_throws ErrorException _write_static_stack_replay(path, table, bytes2hex(sha256("other")))
+        @test !isfile(path)
+        _write_static_stack_replay(path, table, bytes2hex(sha256(recorded)))
+        @test read(path, String) == recorded
+        @test SolarSINDy.canonicalize_static_stack_frozen_table!(CSV.read(path, DataFrame)) == table
+    end
+end
+
 end

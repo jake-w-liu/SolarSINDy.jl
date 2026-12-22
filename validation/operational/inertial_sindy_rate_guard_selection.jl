@@ -18,7 +18,14 @@ const RATE_GUARD_CANDIDATES_CSV = joinpath(OPERATIONAL_OUTPUT_DIR, "inertial_sin
 const RATE_GUARD_SPLITS_CSV = joinpath(OPERATIONAL_OUTPUT_DIR, "inertial_sindy_rate_guard_split_metrics.csv")
 const RATE_GUARD_REPORT = joinpath(OPERATIONAL_OUTPUT_DIR, "inertial_sindy_rate_guard_report.md")
 const RATE_GUARD_BIAS_LIMIT_NT = 10.0
-const RATE_GUARD_RECENT_SEVERE_IDS = Set([699, 710, 717, 719, 739])
+
+# Catalog storms of the broad replay that share an issue hour with the seven-storm stress cohort.
+function _stress_cohort_storm_ids(broad::DataFrame, severe::DataFrame)
+    stress_hours = Set(severe.issue_utc)
+    ids = Set(Int(id) for (id, hour) in zip(broad.storm_id, broad.issue_utc) if hour in stress_hours)
+    isempty(ids) && error("the broad replay shares no storm with the stress cohort")
+    return ids
+end
 
 _guard_raw_column(df::DataFrame) =
     "inertial_sindy_pre_rate_guard" in names(df) ? :inertial_sindy_pre_rate_guard : :inertial_sindy
@@ -85,8 +92,8 @@ function _candidate_passes(candidate, train_base, validation_base, severe_base)
 end
 
 function select_inertial_sindy_rate_guard(broad::DataFrame, severe::DataFrame)
-    required_broad = [:storm, :storm_id, :storm_split, :lead, :obs, :persistence, :rate]
-    required_severe = [:storm, :lead, :obs, :persistence, :rate]
+    required_broad = [:storm, :storm_id, :storm_split, :issue_utc, :lead, :obs, :persistence, :rate]
+    required_severe = [:storm, :issue_utc, :lead, :obs, :persistence, :rate]
     all(String(c) in names(broad) for c in required_broad) || error("broad replay schema drift")
     all(String(c) in names(severe) for c in required_severe) || error("severe replay schema drift")
     String(_guard_raw_column(broad)) in names(broad) || error("broad replay omits raw inertial-SINDy center")
@@ -178,7 +185,7 @@ function select_inertial_sindy_rate_guard(broad::DataFrame, severe::DataFrame)
         severe, selected.factor, selected.max_drop_nt,
         selected.extreme_max_drop_nt, selected.extreme_rate_nt_per_h,
     )
-    nonoverlap = test_mask .& .!in.(Int.(broad.storm_id), Ref(RATE_GUARD_RECENT_SEVERE_IDS))
+    nonoverlap = test_mask .& .!in.(Int.(broad.storm_id), Ref(_stress_cohort_storm_ids(broad, severe)))
     split_rows = NamedTuple[]
     for (cohort, df, raw, guarded, mask) in (
         ("broad_train", broad, raw_broad, selected_broad, train_mask),
@@ -212,7 +219,7 @@ function write_rate_guard_report(path::AbstractString, selected, splits::DataFra
                 count(candidates.passes_development_gates), nrow(candidates),
                 selected.factor, selected.max_drop_nt, selected.extreme_max_drop_nt,
                 selected.extreme_rate_nt_per_h)
-        println(io, "The broad test split is scored only after selection. The seven-storm stress cohort is a development gate and overlaps part of the recent broad test period; the non-overlap test row is therefore reported separately.\n")
+        println(io, "The broad test split is scored only after selection. The seven-storm stress cohort is a development gate and overlaps part of the recent broad test period; the non-overlap test row leaves out every catalog storm that shares an issue hour with it.\n")
         println(io, "| cohort | rows | storms | deep n | mean lead RMSE raw | mean lead RMSE guarded | deep bias raw | deep bias guarded | deep RMSE raw | deep RMSE guarded |")
         println(io, "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for r in eachrow(splits)
