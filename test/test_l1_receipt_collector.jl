@@ -342,8 +342,20 @@ end
                 root; sources=(source,),
             )
             @test isfile(joinpath(root, second_record.record_relative_path))
-            @test_throws ErrorException _l1_capture_at(
+            # A capture that stopped before the pointer moved leaves the same state. The next
+            # capture moves the pointer to the verified record and continues the chain.
+            third_record = _l1_capture_at(
                 root, source, response, DateTime(2022, 3, 1, 0, 2), 250,
+            )
+            @test third_record.sequence == 3
+            @test third_record.previous_record_sha256 == second_record.record_sha256
+            _l1_test_latest!(
+                root, source, first_record.sequence,
+                first_record.record_relative_path, first_record.record_sha256,
+            )
+            # A pointer that is two records behind is no interrupted capture.
+            @test_throws ErrorException _l1_capture_at(
+                root, source, response, DateTime(2022, 3, 1, 0, 3), 260,
             )
         end
 
@@ -406,6 +418,14 @@ end
             @test_throws ErrorException L1C.verify_l1_receipts(
                 root; sources=(source,),
             )
+            # The next capture keeps the body, outside the audited folders.
+            _l1_capture_at(
+                root, source, response, DateTime(2022, 3, 4, 0, 1), 610,
+            )
+            @test read(joinpath(root, "interrupted", orphan_sha * ".raw")) == UInt8[0x00]
+            @test only(L1C.verify_l1_receipts(
+                root; sources=(source,),
+            )).records == 2
         end
     end
 

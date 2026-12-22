@@ -152,6 +152,18 @@ end
         end
     end
 
+    @testset "polls audit the stored archive until the first one succeeds" begin
+        audits = Bool[]
+        poll = PIC._polling_input_capture((storage; verify_existing) -> begin
+            push!(audits, verify_existing)
+            length(audits) == 1 && error("synthetic failure of the first poll")
+            storage
+        end)
+        @test_throws ErrorException poll("archive")
+        @test poll("archive") == poll("archive") == "archive"
+        @test audits == [true, true, false]
+    end
+
     @testset "explicit scheduler preserves the registered issue clock" begin
         mktempdir() do root
             calls = Symbol[]
@@ -177,9 +189,14 @@ end
                 DateTime(2026, 8, 12, 0, 25, 1),
                 _pic_dst_body("2026-08-12T00:00:00", -11.0),
             )
+            memo_age = PICL1.L1_VERIFY_MEMO_MAX_AGE_SEC[]
+            memo_ages = Float64[]
             scheduled = PIC.run_static_stack_research_capture_scheduler!(
                 root, issue;
-                wall_clock=() -> issue + Second(1),
+                wall_clock=() -> begin
+                    push!(memo_ages, PICL1.L1_VERIFY_MEMO_MAX_AGE_SEC[])
+                    issue + Second(1)
+                end,
                 monotonic_clock=() -> 20_000,
                 input_capture! = storage ->
                     error("polled after issue became due"),
@@ -187,6 +204,9 @@ end
                 max_iterations=1,
             )
             @test scheduled.iterations == 1
+            # No complete re-read of the archive may fall into an issue window.
+            @test all(==(Inf), memo_ages)
+            @test PICL1.L1_VERIFY_MEMO_MAX_AGE_SEC[] == memo_age
             @test scheduled.next_issue_time_utc ==
                   "2026-08-12T01:00:00.000Z"
             @test !ispath(joinpath(root, PIC._PENDING_ISSUE_RELATIVE))
@@ -673,6 +693,7 @@ end
                 _pic_capture_l1!(
                     root, DateTime(2026, 8, 12, 3, 29), "2026-08-12T03:28:00Z",
                 )
+                PICL1._l1_clear_verify_memo!()  # as in a process without an audit
                 PICL1._l1_reset_read_counts!()
                 first = _pic_issue!(root, DateTime(2026, 8, 12, 3, 30))
                 first_raw = PICL1._l1_read_count(:raw) +

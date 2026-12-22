@@ -905,10 +905,15 @@ function capture_static_stack_dst_receipt!(root::AbstractString;
     end
 end
 
-"Capture one L1 and one Kyoto-Dst polling cycle; never called on module load."
+"""
+Capture one L1 and one Kyoto-Dst polling cycle; never called on module load.
+`verify_existing=false` skips the complete audit of the stored L1 archive.
+"""
 function capture_static_stack_prospective_inputs!(root::AbstractString;
+        verify_existing::Bool=true,
         l1_capture!::Function=storage -> L1.capture_l1_receipts!(
             storage; http_get=HTTP.get, ephemeris_http_get=HTTP.get,
+            verify_existing=verify_existing,
         ),
         dst_capture!::Function=storage -> capture_static_stack_dst_receipt!(
             storage; http_get=HTTP.get,
@@ -923,6 +928,16 @@ function capture_static_stack_prospective_inputs!(root::AbstractString;
     end
     dst_result = dst_capture!(storage)
     return (l1=l1_result, dst=dst_result)
+end
+
+"Input capture for a polling loop: the stored L1 archive is audited until the first poll succeeds."
+function _polling_input_capture(capture!::Function=capture_static_stack_prospective_inputs!)
+    audit = true
+    return function (storage)
+        result = capture!(storage; verify_existing=audit)
+        audit = false
+        return result
+    end
 end
 
 function _issue_token(issue_time_utc::DateTime)
@@ -2426,13 +2441,29 @@ Run the explicit prospective input/issue scheduler.
 The first issue is supplied as an exact UTC half-hour. Input polling stops for
 `input_blackout_sec` before each issue, the immutable issue is written before
 post-issue polling resumes, and a missed five-minute commitment window fails
-closed. The scheduler is never started by package or deployment code.
+closed. The first poll audits the stored L1 archive. Later polls and issues
+verify only new records, because re-reading a long archive does not fit into
+the commitment window; run `verify_l1_receipts` separately for a complete audit.
+The scheduler is never started by package or deployment code.
 """
 function run_static_stack_research_capture_scheduler!(root::AbstractString,
+        first_issue_time_utc::DateTime; options...)
+    memo_age = L1.L1_VERIFY_MEMO_MAX_AGE_SEC[]
+    L1.L1_VERIFY_MEMO_MAX_AGE_SEC[] = Inf
+    try
+        return _run_research_capture_scheduler!(
+            root, first_issue_time_utc; options...,
+        )
+    finally
+        L1.L1_VERIFY_MEMO_MAX_AGE_SEC[] = memo_age
+    end
+end
+
+function _run_research_capture_scheduler!(root::AbstractString,
         first_issue_time_utc::DateTime;
         wall_clock::Function=() -> now(UTC),
         monotonic_clock::Function=time_ns,
-        input_capture!::Function=capture_static_stack_prospective_inputs!,
+        input_capture!::Function=_polling_input_capture(),
         sleeper::Function=sleep,
         poll_interval_sec::Real=60.0,
         input_blackout_sec::Integer=300,

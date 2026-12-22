@@ -267,7 +267,9 @@ function _l1_atomic_file(writer::Function,
     !replace && ispath(target) && throw(ArgumentError(
         "static stack L1 immutable target already exists: $target",
     ))
-    temporary, io = mktemp(parent; cleanup=false)
+    # Stage in the archive root: a process killed here leaves the staged file behind, and the audited
+    # folders may hold evidence only.
+    temporary, io = mktemp(root; cleanup=false)
     try
         writer(io)
         _l1_durable_flush(io)
@@ -1343,19 +1345,83 @@ function _l1_commit_record!(root::AbstractString, source,
     record = merge(base_record, (record_sha256=record_sha256,))
     ispath(path) && error("static stack L1 receipt record identity collision: $path")
     _l1_atomic_text(root, relative, JSON3.write(record))
-    _l1_atomic_text(
+    _l1_write_latest!(root, source, record.sequence, relative, record_sha256)
+    return merge(record, (record_relative_path=relative,))
+end
+
+function _l1_write_latest!(root::AbstractString, source, sequence::Integer,
+                               relative::AbstractString,
+                               record_sha256::AbstractString)
+    return _l1_atomic_text(
         root,
         _l1_latest_relative(source.name),
         JSON3.write((
             schema_version=L1_RECEIPT_SCHEMA_VERSION,
             source_name=String(source.name),
-            sequence=record.sequence,
-            record_relative_path=relative,
-            record_sha256=record_sha256,
+            sequence=Int(sequence),
+            record_relative_path=String(relative),
+            record_sha256=String(record_sha256),
         )),
         replace=true,
     )
-    return merge(record, (record_relative_path=relative,))
+end
+
+"""
+Finish a capture that stopped after its record was written and before the latest pointer moved. The
+pointer moves only to a complete record that directly follows the chain head and names it as its
+predecessor. Every other leftover stays in place and fails the checks that follow.
+"""
+function _l1_finish_interrupted_record!(root::AbstractString, source)
+    head = _l1_read_latest(root, source.name)
+    relative = _l1_record_relative(source.name, head.sequence + 1)
+    path = _l1_resolve_relative(root, relative, "next record path")
+    isfile(path) && !islink(path) || return nothing
+    try
+        checksum = String(JSON3.read(read(path, String)).record_sha256)
+        walk = _l1_walk_source(
+            root, source,
+            (sequence=head.sequence + 1, record_relative_path=relative,
+             record_sha256=checksum);
+            head_only=false, stop_sequence=head.sequence,
+        )
+        walk.shas == [checksum] &&
+            walk.current.record_relative_path == head.record_relative_path &&
+            walk.current.record_sha256 == head.record_sha256 || return nothing
+        head.sequence == 0 || only(walk.receipts) >= _l1_verify_source(
+            root, source; require_nonempty=true, head_only=true,
+        ).latest_receipt_completed_utc || return nothing
+        _l1_write_latest!(root, source, head.sequence + 1, relative, checksum)
+        @warn "Finished an interrupted L1 capture" source=source.name sequence=head.sequence + 1
+    catch error
+        error isa InterruptException && rethrow()
+    end
+    return nothing
+end
+
+"""
+Move raw bodies that no record refers to into `interrupted/`. They remain when a capture stops after
+storing a response and before writing its record. `verified` holds the complete audit of every
+configured source; an archive with other sources is left unchanged.
+"""
+function _l1_set_aside_unrecorded_raw!(root::AbstractString, verified)
+    records = _l1_resolve_relative(root, "records", "records directory")
+    isdir(records) || return nothing
+    issubset(readdir(records), [entry.source_name for entry in verified]) ||
+        return nothing
+    referenced = reduce(
+        union!, (entry.raw_relative_paths for entry in verified);
+        init=Set{String}(),
+    )
+    for relative in _l1_tree_files(root, "raw"; allow_missing=true)
+        relative in referenced && continue
+        folder = _l1_mkpath_relative(root, "interrupted", "interrupted folder")
+        Base.Filesystem.rename(
+            _l1_resolve_relative(root, relative, "raw object path"),
+            joinpath(folder, basename(relative)),
+        )
+        @warn "Set aside an L1 response without a receipt record" file=basename(relative)
+    end
+    return nothing
 end
 
 function _l1_install_record!(root::AbstractString, source,
@@ -1498,15 +1564,22 @@ function capture_l1_receipts!(root::AbstractString;
     _l1_reject_reused_source_urls(validated_sources)
     storage = _l1_validate_root(root; create=true)
     return _l1_with_lock(storage; timeout_sec=lock_timeout_sec) do
+        for source in validated_sources
+            _l1_finish_interrupted_record!(storage, source)
+        end
         _l1_reject_existing_source_url_reuse(
             storage, validated_sources,
         )
         if verify_existing
-            for source in validated_sources
+            verified = map(validated_sources) do source
+                # Forgetting the memo first makes this a complete audit, and storing it lets the
+                # next issue step verify only the records that follow.
+                _l1_memo_forget!(storage, source)
                 _l1_verify_source(
-                    storage, source; require_nonempty=false,
+                    storage, source; require_nonempty=false, memo=true,
                 )
             end
+            _l1_set_aside_unrecorded_raw!(storage, verified)
         end
         ephemeris_capture = ephemeris_http_get === nothing ? nothing :
                             _l1_capture_ephemeris(
@@ -1791,7 +1864,10 @@ _l1_read_count(kind::Symbol) = get(_L1_READ_COUNTS, kind, 0)
 # verification is younger than L1_VERIFY_MEMO_MAX_AGE_SEC[] (default 24 h);
 # otherwise the whole chain is verified again. Incremental verifications keep the
 # original full-verification time, so a full re-check happens at least once per
-# maximum age. Public verifiers default to full verification without the memo.
+# maximum age. The prospective scheduler lifts the maximum age while it runs,
+# because re-reading a long archive does not fit into an issue window; run
+# `verify_l1_receipts` separately for a complete audit. Public verifiers default
+# to full verification without the memo.
 const L1_VERIFY_MEMO_MAX_AGE_SEC = Ref(24.0 * 3600.0)
 const _L1_VERIFY_MEMO = Dict{Tuple{String,String,String},Any}()
 const _L1_VERIFY_MEMO_LOCK = ReentrantLock()
