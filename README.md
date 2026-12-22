@@ -225,7 +225,7 @@ out = operational_inertial_sindy_predict(calop, core_point, core_ci05, core_ci95
 ## Development
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/test/runtests.jl      # test suite
+julia --project=SolarSINDy.jl -e 'using Pkg; Pkg.test()'         # test suite
 julia --project=SolarSINDy.jl/docs -e 'include("SolarSINDy.jl/docs/make.jl")'  # docs
 ```
 
@@ -236,7 +236,9 @@ julia --project=SolarSINDy.jl/docs -e 'include("SolarSINDy.jl/docs/make.jl")'  #
 - Research scripts live under `validation/` (`real_data_discovery.jl`,
   `generate_ensemble_draws.jl`, `run_validation.jl`, …). The package app has its
   own environment (`app/Project.toml`) and tests (`app/test/runtests.jl`).
-- `Manifest.toml` is committed for reproducible runs.
+- The root `Manifest.toml` is generated locally and is not tracked; `app/` and `docs/`
+  track theirs. The seeded ensemble tables of the published paper reproduce exactly on
+  Julia 1.12.6. Julia 1.13 draws different random permutations from the same seed.
 
 ## Repository map
 

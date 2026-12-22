@@ -1,5 +1,27 @@
 # Receipt-report integration test plan
 
+## Audit of 22 December 2026
+
+Tests added, each of which fails on the code before its fix: observed Dst lags
+across a solar-wind gap; storm separation at exactly the onset level; a failed
+forced download that must keep the cache; a cancelled NOAA message; a raised
+alert input that loses its data; target hours already over; a watchdog notice
+that failed; the CDF descriptors of the distributed files.
+
+The recomputation of the served Dst mixture in `test_live_forecast_verify.jl`
+used the logged look-ahead baselines for the frozen-tail expert. The ridge layer
+was fitted on baselines with the issue-hour driver held fixed
+(`build_inertial_sindy_calibration_table`), so the expectation was wrong. It now
+rolls these baselines independently of the forecaster.
+
+The two archive options have small checks: replaced safeguard constants must
+reach the operator, the advanced file must move the wind by one row and leave Dst
+in place, and one more wind hour must be admitted.
+
+The rolling-origin chain of the Dst mixture was run again on Linux with Julia
+1.12.6 at commit 87916f0, before these changes. All archived aggregate tables
+are reproduced; the largest numerical difference is 2e-6 nT.
+
 ## Current essential-suite verification (18 November 2026)
 
 Historical certificate, frozen-source and fixed-count requirements below are

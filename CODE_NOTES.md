@@ -36,6 +36,51 @@ wrapper admission, not the repository rules. Lightweight syntax and dashboard
 checks can run without that blanket gate. Existing large-experiment resource
 admission remains scoped to those runners.
 
+## Audit of 22 December 2026
+
+A fresh audit covered the core package, the operational validation chain, the
+live forecaster, the launcher and the dashboard. Each defect below was reproduced
+before it was changed.
+
+| Area | Defect | Change |
+|---|---|---|
+| Archive replay of the Dst mixture | An issue whose preceding hour had no solar wind got a one-hour Dst change of zero, although Dst was observed. The live forecaster uses the observed value. | `add_observed_dst_lags!` supplies the observed Dst 1, 3 and 6 h earlier. 288 of 139,245 issues change; one expert changes by up to 91 nT. |
+| Live Dst mixture | The ridge corrections of two experts received baselines rolled with look-ahead drivers. They were fitted on baselines rolled with the issue-hour driver. | `_held_driver_baselines` forms the fitted panel. The logged baseline columns are unchanged. |
+| Rolling-origin folds | A change in three expert source files did not invalidate cached folds. | Their hashes are part of the fold signature. |
+| Live claim audit | A storm onset at exactly -40 nT merged two storms. | An explicit separation flag. |
+| OMNI preparation | `force=true` deleted the cached archive before the new download was verified. | The cache is replaced only after the new archive passes its checks. |
+| Output paths | A bare file name failed because its folder is empty. | `dirname(abspath(path))`. |
+| Alerts | A NOAA or ground input at an alert level that lost its data counted as quiet and could trigger an all-clear. | Its level is kept for 3 h; then the state is unknown. |
+| Alerts | A cancelled NOAA warning was shown as a warning. | The whole line is kept. |
+| Dashboard | Target hours already over still counted toward the current threat. | Only the hour in progress and later hours count. |
+| Watchdog | A failed webhook marked the outage as reported. | The state is stored after delivery. |
+| Launcher, Windows | The daemon ended when its terminal window was closed. | Detached start; the daemon leaves the console. |
+| Launcher, Unix | Ctrl-C during `start` reached the daemon; a narrow terminal hid the entry path from the process check. | Own process group; `ps -ww`. |
+| CDF minute reader | Expectations came from the NASA master template and rejected every distributed file. | Descriptors of the distributed files. |
+
+Two options were added to the archive chain. Both are off by default, and the
+default output is unchanged. They answer questions about the reported comparison.
+
+- `SOLARSINDY_SAFEGUARDS_CSV` replaces the safeguard constants of the legacy
+  operator in the base table. The deployed constants were selected on seven storms
+  of March 2023 to January 2025, which lie inside the evaluation period.
+  `early_storm_safeguards.jl` selects them by the same rule on 170 storms from
+  February 1967 to August 2018.
+- `SOLARSINDY_ARCHIVE_WIND_LEAD_H=1` admits the wind of the Dst hour a forecast
+  starts from. That hour is complete when its mean Dst is, but the archive chain
+  admits it only while it is still in transit from L1. The input is a copy of the
+  OMNI file written by `advance_archive_wind.jl`.
+
+The deployed coefficients of the Dst mixture were fitted before the first
+correction. They are unchanged: a new fit and its deployment need a separate decision.
+
+The live forecaster anchors on the newest Dst value, which is a provisional
+estimate of the hour in progress. The mixture was fitted on settled hourly means.
+On 5,288 scored rows the 90% interval covers 0.89 where the anchor was within 2 nT
+of its later value and 0.51 where it was off by 6 nT or more. Anchoring on the
+last completed hour would raise the coverage but did worse in disturbed hours of
+a one-month replay, so this is not changed here.
+
 ## Archival shared replay implementation (28 October 2026)
 
 The new source_bound_archival_replay module connects separately reverified
