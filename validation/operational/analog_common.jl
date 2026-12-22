@@ -486,6 +486,25 @@ end
 Base.length(a::AnalogAnchors) = length(a.issue)
 
 """
+    analog_check_wind_lead(table_path; lead) -> nothing
+
+Stop when the manifest beside the base table names another wind hour than this run
+replays. A table without the entry was built by the published run, with lead 0.
+"""
+function analog_check_wind_lead(table_path::AbstractString; lead::Integer=WIND_LEAD_H)
+    manifest = joinpath(dirname(abspath(table_path)), "analog_base_manifest.csv")
+    built = 0.0
+    if isfile(manifest)
+        rows = CSV.read(manifest, DataFrame)
+        entry = findall((rows.entry_type .== "label") .& (rows.name .== "wind_lead_h"))
+        isempty(entry) || (built = Float64(rows.count[only(entry)]))
+    end
+    built == lead || error("the base table $table_path was built with SOLARSINDY_ARCHIVE_WIND_LEAD_H=$(Int(built)), " *
+                           "but this run uses $lead")
+    return nothing
+end
+
+"""
     analog_read_base_table(; path, partitions) -> DataFrame
 
 Read the base table, keeping only the requested partitions. Every column is
@@ -495,6 +514,7 @@ feature columns feed the inertial-SINDy ridge correction.
 function analog_read_base_table(; path::AbstractString=ANALOG_BASE_TABLE,
                              partitions=("DEV",))
     isfile(path) || error("analog ensemble base table is missing: $path (run analog_base_table.jl)")
+    analog_check_wind_lead(path)
     table = CSV.read(path, DataFrame;
                      types=Dict("issue_time_utc" => DateTime,
                                 "target_time_utc" => DateTime))

@@ -1,9 +1,11 @@
-# Several point-fit stages are defined for one Julia thread. A process that was started with more
-# runs the suite in a child process that has one.
+# Several point-fit stages are defined for one Julia thread and one linear-algebra thread. A
+# process that was started with more Julia threads runs the suite in a child process that has one.
 if Threads.nthreads() > 1
     run(`$(Base.julia_cmd()) --threads=1 --project=$(Base.active_project()) $(@__FILE__) $ARGS`)
     exit()
 end
+using LinearAlgebra
+BLAS.set_num_threads(1)
 
 using Test
 using SolarSINDy
@@ -16,7 +18,6 @@ include("completed_source_dbdt/runtests.jl")
 include("completed_label_events/runtests.jl")
 include("matched_gbm_primitives/runtests.jl")
 include("completed_refit_artifacts/runtests.jl")
-using LinearAlgebra
 using Statistics
 using Random
 using CSV

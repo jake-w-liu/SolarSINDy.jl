@@ -465,6 +465,16 @@ end
     @test !any(store.fallback)
 end
 
+@testset "a base table built for another wind hour is refused" begin
+    table = joinpath(mktempdir(), "analog_base_table.csv")
+    @test analog_check_wind_lead(table; lead=0) === nothing          # no entry: the published run
+    @test_throws ErrorException analog_check_wind_lead(table; lead=1)
+    CSV.write(joinpath(dirname(table), "analog_base_manifest.csv"),
+              DataFrame(entry_type=["rows", "label"], name=["base_table", "wind_lead_h"], count=[5.0, 1.0], value=["", ""]))
+    @test analog_check_wind_lead(table; lead=1) === nothing
+    @test_throws ErrorException analog_check_wind_lead(table; lead=0)
+end
+
 @testset "a --years subset never fits a later fold on a truncated history (V06-02)" begin
     issues = vcat([hourly(DateTime(y, 12, 20, 0), DateTime(y, 12, 31, 23)) for y in 2012:2015]...,
                   hourly(DateTime(2016, 1, 1, 0), DateTime(2016, 1, 5, 23)))
