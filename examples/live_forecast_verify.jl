@@ -4404,11 +4404,6 @@ function issue_forecast(cfg::LiveVerifyConfig;
     # rather than observed solar wind (silent before).
     n_steps_driver_fallback = 0
     step_time = latest_dst_time + Hour(1)
-    # One-hour baseline panel of this anchor, captured on the first rollout step. The analog ensemble error
-    # layer's innovation history is defined at a one-hour model step, and its correction features read
-    # the baseline panel, so the one-hour center has to see one-hour baselines rather than the row's
-    # target-step panel.
-    step1_baselines = nothing
     while step_time <= target_time
         step_driver = _subhourly_driver_with_status(
             plasma, mag, step_time, recent, latest_common_sw,
@@ -4431,14 +4426,6 @@ function issue_forecast(cfg::LiveVerifyConfig;
         burton_full_star = baselines.burton_full
         baselines = _advance_baselines(obrien_star, drivers)
         obrien_star = baselines.obrien
-        if step1_baselines === nothing
-            step1_baselines = (
-                persistence=latest_dst,
-                burton=_dst_from_dst_star(burton_star, drivers.Pdyn),
-                burton_full=_dst_from_dst_star(burton_full_star, drivers.Pdyn),
-                obrien=_dst_from_dst_star(obrien_star, drivers.Pdyn),
-            )
-        end
         step_time += Hour(1)
     end
 
@@ -4475,12 +4462,19 @@ function issue_forecast(cfg::LiveVerifyConfig;
         "tail relaxation rate taken from the freshest available Dst pair.",
         latest_dst_time
     )
+    # The ridge correction was fitted on differences between rollouts that hold the anchor-hour driver
+    # for every step, so its features use the same rollouts here. A look-ahead rollout already contains
+    # the newly arrived wind, and the correction would subtract part of that signal again.
+    held_core_star = forecast_ahead(
+        _fork_forecast_state(state, latest_dst_time, anchor_dst_star), anchor_drivers.V,
+        anchor_drivers.Bz, anchor_drivers.By, anchor_drivers.n, anchor_drivers.Pdyn, model_steps,
+    )[model_steps].dst_predicted
     features = _inertial_sindy_features(
         latest_dst,
         anchor_drivers;
         memory=memory_features,
-        baselines=baseline_predictions,
-        sindy_core_pred_dst=sindy_core_pred_dst,
+        baselines=_held_driver_baselines(anchor_dst_star, latest_dst, anchor_drivers, model_steps),
+        sindy_core_pred_dst=_dst_from_dst_star(held_core_star, anchor_drivers.Pdyn),
         model_steps=model_steps,
     )
     selected = _select_model_prediction(
@@ -5016,11 +5010,13 @@ function verify_pending!(cfg::LiveVerifyConfig; dst_times=nothing, dst_vals=noth
             receipt_ref=receipt)
         dst_receipt = receipt[]
     end
+    # The evidence audit reads the whole retained journal, so it runs once and outside the log lock.
+    evidence_root = LiveObservationEvidence.evidence_root(cfg.log_path)
+    audited = dst_receipt === nothing ? nothing :
+        LiveObservationEvidence.recover_observation_head!(evidence_root)
     verified = _with_forecast_log_lock(cfg.log_path) do
         _recover_append_transaction!(cfg.log_path)
         previous_state = _valid_live_state(cfg.log_path)
-        evidence_root = LiveObservationEvidence.evidence_root(cfg.log_path)
-        dst_receipt === nothing || LiveObservationEvidence.recover_observation_head!(evidence_root)
         df = _csv_read(cfg.log_path, DataFrame)
         n = 0
         changed_rows = Int[]
@@ -5044,10 +5040,10 @@ function verify_pending!(cfg::LiveVerifyConfig; dst_times=nothing, dst_vals=noth
         if n > 0
             intent = dst_receipt === nothing ? nothing :
                 LiveObservationEvidence.prepare_verification!(evidence_root, dst_receipt, evidence_entries;
-                    log_path=cfg.log_path, verification_started_utc=now(UTC))
+                    log_path=cfg.log_path, verification_started_utc=now(UTC), audited)
             _persist_observation_table!(cfg, df, previous_state, changed_rows, intent)
             intent === nothing || LiveObservationEvidence.commit_verification!(evidence_root, intent;
-                log_path=cfg.log_path, verification_completed_utc=now(UTC))
+                log_path=cfg.log_path, verification_completed_utc=now(UTC), audited)
         end
         n
     end
@@ -5067,12 +5063,15 @@ function refresh_observations!(cfg::LiveVerifyConfig; dst_times=nothing, dst_val
         dst_receipt = receipt[]
     end
     dst_map = _dst_lookup(dst_times, dst_vals)
+    # One audit per refresh, outside the log lock (see verify_pending!).
+    evidence_root = LiveObservationEvidence.evidence_root(cfg.log_path)
+    audited = dst_receipt === nothing ? nothing :
+        LiveObservationEvidence.recover_observation_head!(evidence_root)
     updated, changed = _with_forecast_log_lock(cfg.log_path) do
         _recover_append_transaction!(cfg.log_path)
         previous_state = _valid_live_state(cfg.log_path)
-        evidence_root = LiveObservationEvidence.evidence_root(cfg.log_path)
         evidence_state = dst_receipt === nothing ? nothing :
-            LiveObservationEvidence.recover_observation_head!(evidence_root)
+            LiveObservationEvidence.current_observation_evidence(evidence_root, audited)
         df = _csv_read(cfg.log_path, DataFrame)
         u = 0; c = 0
         changed_rows = Int[]
@@ -5106,12 +5105,12 @@ function refresh_observations!(cfg::LiveVerifyConfig; dst_times=nothing, dst_val
         end
         intent = isempty(evidence_entries) ? nothing :
             LiveObservationEvidence.prepare_verification!(evidence_root, dst_receipt, evidence_entries;
-                log_path=cfg.log_path, verification_started_utc=now(UTC))
+                log_path=cfg.log_path, verification_started_utc=now(UTC), audited=evidence_state)
         if u > 0
             _persist_observation_table!(cfg, df, previous_state, changed_rows, intent; revised=c > 0)
         end
         intent === nothing || LiveObservationEvidence.commit_verification!(evidence_root, intent;
-            log_path=cfg.log_path, verification_completed_utc=now(UTC))
+            log_path=cfg.log_path, verification_completed_utc=now(UTC), audited=evidence_state)
         (u, c)
     end
     println(
@@ -5193,10 +5192,10 @@ function wait_for_observation(cfg::LiveVerifyConfig, forecast; fetch_fn=HTTP.get
             # Score-and-write under the shared log lock, and re-locate the row by its identity key
             # rather than the stored positional index (a concurrent writer may have rewritten the
             # log, so the index can be stale — mis-scoring the wrong row).
+            audited = LiveObservationEvidence.recover_observation_head!(evidence_root)
             scored = _with_forecast_log_lock(cfg.log_path) do
                 _recover_append_transaction!(cfg.log_path)
                 previous_state = _valid_live_state(cfg.log_path)
-                LiveObservationEvidence.recover_observation_head!(evidence_root)
                 df = _csv_read(cfg.log_path, DataFrame)
                 ridx = _locate_forecast_row(df, forecast.issue_time, target,
                                             forecast.model_version)
@@ -5209,12 +5208,12 @@ function wait_for_observation(cfg::LiveVerifyConfig, forecast; fetch_fn=HTTP.get
                 entry = (;binding=LiveObservationEvidence.forecast_binding(df[ridx, :]),
                     previous_observation=_optional_float(df, ridx, :observation_dst_nt), observation=observed)
                 intent = LiveObservationEvidence.prepare_verification!(evidence_root, receipt[], [entry];
-                    log_path=cfg.log_path, verification_started_utc=now(UTC))
+                    log_path=cfg.log_path, verification_started_utc=now(UTC), audited)
                 r = _score_row!(df, ridx, observed)
                 in_ci = df[ridx, :observed_in_90ci]
                 _persist_observation_table!(cfg, df, previous_state, [ridx], intent)
                 LiveObservationEvidence.commit_verification!(evidence_root, intent;
-                    log_path=cfg.log_path, verification_completed_utc=now(UTC))
+                    log_path=cfg.log_path, verification_completed_utc=now(UTC), audited)
                 (; observed_dst=r.observed_dst, residual=r.residual, in_ci)
             end
             println("Observed target Dst arrived: $target = $(scored.observed_dst) nT")

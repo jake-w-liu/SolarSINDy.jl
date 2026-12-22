@@ -567,7 +567,7 @@ using .SuperlearnerServingFixture
         dst_times = collect((latest_dst_time - Hour(24)):Hour(1):latest_dst_time)
         dst_values = collect(range(-30.0, -78.0; length=length(dst_times)))
 
-        function _issue_row(dir::AbstractString, name::AbstractString)
+        function _issue_row(dir::AbstractString, name::AbstractString; mag_feed=mag)
             cfg = LiveVerifyConfig(;
                 model=:inertial_sindy,
                 horizon_hours=6,
@@ -576,7 +576,7 @@ using .SuperlearnerServingFixture
             )
             inputs = prepare_issue_inputs(
                 cfg; issue_time,
-                plasma_fn=() -> plasma, mag_fn=() -> mag,
+                plasma_fn=() -> plasma, mag_fn=() -> mag_feed,
                 dst_fn=() -> (dst_times, dst_values),
             )
             redirect_stdout(devnull) do
@@ -623,6 +623,23 @@ using .SuperlearnerServingFixture
                 # The served band is shifted onto the served center, so the center stays inside it.
                 @test row.served_pred_dst_ci05_nt <= row.served_pred_dst_nt <=
                       row.served_pred_dst_ci95_nt
+            end
+        end
+
+        @testset "wind that arrives after the Dst hour changes the rollout, not the correction" begin
+            # The correction was fitted with the issue-hour wind held. When it was given the newer
+            # wind, it subtracted most of an arriving storm signal again.
+            mktempdir() do dir
+                shock = copy(mag)
+                shock.bz_gsm[shock.time_tag .> latest_dst_time] .= -25.0
+                before, after = withenv("SOLARSINDY_SUPERLEARNER_DEPLOY_DIR" => absent_superlearner) do
+                    reset_static_stack!(); reset_superlearner_serving!()
+                    _issue_row(dir, "steady"), _issue_row(dir, "shock"; mag_feed=shock)
+                end
+                change(column) = Float64(after[column]) - Float64(before[column])
+                @test change(:sindy_core_pred_dst_nt) < -20.0
+                @test change(:inertial_sindy_correction_dst_nt) == 0.0
+                @test change(:inertial_sindy_pred_dst_nt) ≈ change(:sindy_core_pred_dst_nt) atol=1e-9
             end
         end
 

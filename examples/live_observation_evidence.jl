@@ -6,7 +6,7 @@ include(joinpath(@__DIR__,"live_log_lock.jl"))
 export evidence_root, capture_response!, capture_transport_failure!, load_receipt,
        bind_observation, forecast_binding, prepare_verification!, commit_verification!,
        verify_observation_evidence, latest_forecast_evidence, publish_immutable,
-       recover_observation_head!, record_verification_failure!
+       recover_observation_head!, record_verification_failure!, current_observation_evidence
 
 const SOURCE_URL="https://services.swpc.noaa.gov/products/kyoto-dst.json"
 const SCHEMA="live_dst_observation_evidence_v1"
@@ -64,14 +64,19 @@ function _path(root,relative)
     return _regular_path(path)
 end
 
-"Atomically publish bytes without replacing any existing file, even in a race."
-function publish_immutable(path::AbstractString,bytes::Vector{UInt8};before_publish::Function=()->nothing)
+"""
+Atomically publish bytes without replacing any existing file, even in a race. The bytes are staged
+in `staging`, a folder on the same volume. The evidence store stages in its root, because a process
+killed here leaves the staged file behind and an audited folder must hold evidence only.
+"""
+function publish_immutable(path::AbstractString,bytes::Vector{UInt8};before_publish::Function=()->nothing,
+        staging::AbstractString=dirname(abspath(String(path))))
     target=_regular_path(path);mkpath(dirname(target))
     if ispath(target)
         isfile(target) && read(target)==bytes || throw(ArgumentError("immutable evidence conflicts at $target"))
         return target
     end
-    mktemp(dirname(target)) do staged,io
+    mktemp(staging) do staged,io
         write(io,bytes);_flush_file(io);close(io)
         before_publish()
         try
@@ -88,7 +93,7 @@ end
 function _store(root,kind,value)
     bytes=_bytes(value);digest=_sha(bytes)
     relative=_relative(kind,digest*".json")
-    publish_immutable(_path(root,relative),bytes)
+    publish_immutable(_path(root,relative),bytes;staging=root)
     return (;relative_path=relative,sha256=digest)
 end
 function _read(root,ref)
@@ -128,7 +133,7 @@ function capture_response!(root,response;request_started_utc::DateTime,
     status=Int(response.status);100<=status<=599 || throw(ArgumentError("invalid observation HTTP status"))
     body=response.body isa AbstractString ? Vector{UInt8}(codeunits(response.body)) : Vector{UInt8}(response.body)
     digest=_sha(body);relative=_relative("raw",digest*".body")
-    publish_immutable(_path(storage,relative),body)
+    publish_immutable(_path(storage,relative),body;staging=storage)
     clocks=_clock_fields(request_started_utc,receipt_completed_utc,monotonic_started_ns,monotonic_completed_ns)
     headers=hasproperty(response,:headers) ? [(name=String(first(p)),value=String(last(p))) for p in response.headers] : NamedTuple[]
     record=(schema_version=SCHEMA,source_url=SOURCE_URL,product_id="kyoto-dst",
@@ -193,7 +198,7 @@ function _observation_source(root,reference)
         throw(ArgumentError("observation response is not valid JSON"))
     end
     rows isa AbstractVector || throw(ArgumentError("observation response is not an array"))
-    by_target=Dict{DateTime,Vector{NamedTuple{(:value,:row_sha256),Tuple{Float64,String}}}}()
+    by_target=Dict{DateTime,Vector{NamedTuple{(:value,:row),Tuple{Float64,Any}}}}()
     for row in rows
         row isa AbstractDict || continue
         tag=get(row,:time_tag,nothing);tag isa AbstractString || continue
@@ -202,8 +207,7 @@ function _observation_source(root,reference)
         (raw===nothing || raw isa Bool || !(raw isa Real || raw isa AbstractString)) && continue
         parsed_value=tryparse(Float64,string(raw))
         parsed_value===nothing || !isfinite(parsed_value) || abs(parsed_value)>9000 ? continue : nothing
-        matches=get!(()->NamedTuple{(:value,:row_sha256),Tuple{Float64,String}}[],by_target,parsed)
-        push!(matches,(value=parsed_value,row_sha256=_sha(_bytes(row))))
+        push!(get!(valtype(by_target),by_target,parsed),(value=parsed_value,row=row))
     end
     return (;record,by_target)
 end
@@ -227,7 +231,7 @@ function _bind_observation(source,target::DateTime,value::Real)
     end
     return (;target_tag_utc=_utc(target),target_nominal_end_utc=_utc(finish),
         receipt_precedes_nominal_end=_time(record.receipt_completed_utc)<finish,
-        provider_value=Float64(value),provider_row_sha256=first(matches).row_sha256,
+        provider_value=Float64(value),provider_row_sha256=_sha(_bytes(first(matches).row)),
         duplicate_equal_rows=length(matches),receipt_completed_utc=String(record.receipt_completed_utc))
 end
 bind_observation(root,reference,target::DateTime,value::Real)=
@@ -275,10 +279,11 @@ function _find_row(table,binding)
     length(matches)==1 || throw(ArgumentError("forecast identity is missing, changed or duplicated in log"))
     return only(matches)
 end
-function prepare_verification!(root,receipt,entries;log_path::AbstractString,verification_started_utc::DateTime)
+function prepare_verification!(root,receipt,entries;log_path::AbstractString,
+        verification_started_utc::DateTime,audited=nothing)
     storage=_root(root);source=_observation_source(storage,receipt)
     verification_started_utc>=_time(source.record.receipt_completed_utc) || throw(ArgumentError("verification starts before receipt"))
-    state=verify_observation_evidence(storage)
+    state=current_observation_evidence(storage,audited)
     state.verification_completed_utc===nothing || verification_started_utc>=_time(state.verification_completed_utc) ||
         throw(ArgumentError("verification decision predates current journal head"))
     before=_table_snapshot(log_path);prepared=NamedTuple[];keys=Set{String}()
@@ -443,15 +448,29 @@ function verify_observation_evidence(root;require_complete=false)
         _verify_unlocked(storage;require_complete)
     end
 end
+"""
+State of the evidence store. An audit made earlier in the same operation stands while the journal
+head is unchanged; otherwise the complete store is audited again.
+"""
+function current_observation_evidence(root,audited)
+    storage=_root(root)
+    return _with_journal_lock(()->_state_at_head(storage,audited),storage)
+end
+function _state_at_head(root,audited)
+    audited===nothing && return _verify_unlocked(root)
+    head=_head(root)
+    unchanged=head.sequence==audited.sequence && head.sha256==audited.sha256
+    return unchanged ? audited : _verify_unlocked(root)
+end
 latest_forecast_evidence(state,binding)=get(state.latest_by_forecast,_binding_key(binding),nothing)
 
 function commit_verification!(root,intent_ref;log_path::AbstractString,
-        verification_completed_utc::DateTime,crash_hook::Function=stage->nothing)
+        verification_completed_utc::DateTime,crash_hook::Function=stage->nothing,audited=nothing)
     storage=_root(root)
     _with_journal_lock(storage) do
-        state=_verify_unlocked(storage)
+        state=_state_at_head(storage,audited)
         String(intent_ref.sha256) in state.committed_intents && throw(ArgumentError("verification intent was already committed"))
-        any(f->f.intent.sha256==intent_ref.sha256,state.failed_attempts) && throw(ArgumentError("a failed attempt cannot become a committed verification"))
+        isfile(_path(storage,_relative("resolutions",String(intent_ref.sha256)*".json"))) && throw(ArgumentError("a failed attempt cannot become a committed verification"))
         intent=_read(storage,intent_ref)
         abspath(String(log_path))==String(intent.log_path) || throw(ArgumentError("verification log path differs"))
         source=_observation_source(storage,intent.receipt)
@@ -477,12 +496,13 @@ function commit_verification!(root,intent_ref;log_path::AbstractString,
             log_after_sha256=actual.sha256,events)
         object=_store(storage,"commits",record)
         relative=_journal_relative(sequence)
-        publish_immutable(_path(storage,relative),_bytes(record))
+        publish_immutable(_path(storage,relative),_bytes(record);staging=storage)
         crash_hook(:after_journal_record)
         _write_head(storage,sequence,object.sha256)
         crash_hook(:after_journal_head)
-        _verify_unlocked(storage)
-        return (;relative_path=relative,sha256=object.sha256)
+        reference=(;relative_path=relative,sha256=object.sha256)
+        audited===nothing ? _verify_unlocked(storage) : _read(storage,reference)
+        return reference
     end
 end
 
@@ -511,7 +531,7 @@ function record_verification_failure!(root,intent_ref,error;log_path::AbstractSt
             log_state_at_failure=regular ? "captured_hash_only_commit_status_unknown" : "missing_or_nonregular",
             log_sha256_at_failure=digest,original_verification_completed_utc=nothing)
         reference=_store(storage,"failures",failure)
-        publish_immutable(resolution_path,_bytes(reference))
+        publish_immutable(resolution_path,_bytes(reference);staging=storage)
         _verify_unlocked(storage)
         return reference
     end

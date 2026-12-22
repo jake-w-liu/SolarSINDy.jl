@@ -227,6 +227,20 @@ end
         @test E.verify_observation_evidence(root;require_complete=true).sequence==1
         @test !ispath(joinpath(root,"journal.lock"))
     end
+    # Files are staged beside the archive folders, so one that a killed process leaves behind is
+    # not taken for a stored record.
+    mktempdir(realpath(tempdir())) do tmp
+        root=joinpath(tmp,"evidence");log=joinpath(tmp,"live.csv")
+        table=fixture_log(log);receipt=capture(root)
+        staged=String[]
+        E.publish_immutable(joinpath(root,"intents","x.json"),Vector{UInt8}("{}");staging=root,
+            before_publish=()->append!(staged,filter(name->isfile(joinpath(root,name)),readdir(root))))
+        rm(joinpath(root,"intents","x.json"))
+        @test length(staged)==1
+        write(joinpath(root,only(staged)),"half a record")
+        prepare(root,receipt,table,log)
+        @test E.verify_observation_evidence(root).sequence==0
+    end
 end
 
 @testset "Invalid clocks preserve bytes but cannot bind observations" begin
