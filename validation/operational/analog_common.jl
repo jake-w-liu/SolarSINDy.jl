@@ -366,7 +366,7 @@ function analog_member_step_raw!(out::AbstractMatrix{Float64}, lib, ξ0, anchor_
         "member-step matrix must have $(ANALOG_STEP_COUNT) step columns",
     ))
     isempty(members) && throw(ArgumentError("a analog ensemble rollout needs at least one member"))
-    kΔ = floor(Int, _transit_hours(issue_drv.V))
+    kΔ = floor(Int, _known_wind_hours(issue_drv.V))
     for (m, member) in enumerate(members)
         last_known = issue_drv
         filter = init_assimilation(lib, ξ0, Int[], anchor_dst_star)
@@ -1220,7 +1220,8 @@ function analog_run_analog_stage!(ctx::AnalogContext, folds, weight_set::Symbol;
             issue = anchors.issue[i]
             future = k -> get(lookup, issue + Hour(k - 1), nothing)
             members = [
-                analog_member(drv, lookup, archive_times[neighbours[j, m]]; direct=direct)
+                analog_member(drv, lookup, archive_times[neighbours[j, m]];
+                              direct=direct, issue_driver_lag_h=1 - WIND_LEAD_H)
                 for m in 1:kmax
             ]
             out = Matrix{Float64}(undef, kmax, ANALOG_STEP_COUNT)

@@ -441,6 +441,9 @@ end
 # identical values. Mirrors _live_operational_memory_features: memory is neutral (0) unless
 # the Dst history at t-1h and t-3h is present. Falls back to the row-offset (neutral
 # for a lone row) computation when the frame has no usable time axis.
+# A frame may carry the observed earlier values as `dst_lag_1h_nt`, `dst_lag_3h_nt` and
+# `dst_lag_6h_nt` (NaN when absent). An archive table needs them: it has no row for an hour
+# without solar wind, although Dst was observed in that hour.
 function _add_memory_features!(df::DataFrame, latest::Vector{Float64}, bz::Vector{Float64})
     vbsouth = Float64.(df.VBsouth_mvm)
     bsouth = Float64.(df.Bsouth_nt)
@@ -463,16 +466,20 @@ function _add_memory_features!(df::DataFrame, latest::Vector{Float64}, bz::Vecto
         get!(idx_at, anchor_times[i], i)   # first occurrence per anchor time
     end
     at(v, t) = (j = get(idx_at, t, nothing); j === nothing ? NaN : v[j])
+    function dst_lag(h)
+        name = "dst_lag_$(h)h_nt"
+        name in names(df) && return Float64.(coalesce.(df[!, name], NaN))
+        return Float64[at(latest, t - Hour(h)) for t in anchor_times]
+    end
+    lag1, lag3, lag6 = dst_lag(1), dst_lag(3), dst_lag(6)
     n = nrow(df)
     dst_d1 = zeros(n); dst_d3 = zeros(n); dst_d6 = zeros(n)
     bz_d1 = zeros(n); vb_d1 = zeros(n)
     vb_error = zeros(n); vb_m6 = zeros(n); bs_error = zeros(n); bs_m6 = zeros(n)
     for i in 1:n
         t = anchor_times[i]
-        l1 = at(latest, t - Hour(1))
-        l3 = at(latest, t - Hour(3))
+        l1, l3, l6 = lag1[i], lag3[i], lag6[i]
         (isfinite(latest[i]) && isfinite(l1) && isfinite(l3)) || continue  # neutral memory
-        l6 = at(latest, t - Hour(6))
         dst_d1[i] = latest[i] - l1
         dst_d3[i] = latest[i] - l3
         dst_d6[i] = isfinite(l6) ? latest[i] - l6 : 0.0

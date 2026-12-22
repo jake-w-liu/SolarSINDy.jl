@@ -302,4 +302,16 @@ end
     @test _analog_selftest_partitions()
 end
 
+include(joinpath(@__DIR__, "..", "validation", "operational", "advance_archive_wind.jl"))
+
+@testset "archive wind advanced to the completed hour" begin
+    rows = [split("2020,1,0,1,2,3,4,5,6,-7,8,9,10", ','), split("2020,1,1,11,12,13,14,15,16,-17,18,19,20", ',')]
+    @test advance_wind(rows) == [split("2020,1,0,11,12,13,14,15,16,-7,8,9,10", ','),
+                                 split("2020,1,1,999.9,999.9,9999999.,999.9,9999.,99.99,-17,18,19,20", ',')]
+    # 1.5e6 km at 400 km/s take 1.04 h: hour t+1 is known only with the lead, hour t+2 never.
+    @test floor(Int, _known_wind_hours(400.0; lead=0)) == 1
+    @test floor(Int, _known_wind_hours(400.0; lead=1)) == 2
+    @test floor(Int, _known_wind_hours(800.0; lead=1)) == 1
+end
+
 end # module

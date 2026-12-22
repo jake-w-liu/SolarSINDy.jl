@@ -2657,6 +2657,9 @@ Eras the Amendment A3 operational serve rule is decided on. E1 is scored and
 persisted with `decides = false`: the fixed static stack was fitted on
 2010–2017, so on 2014–2017 it is partly in-sample and a comparison there is
 biased in its favour. That bias is a reason to disclose E1, not to serve on it.
+E2 is not free of selection either: the safeguard constants of the legacy operator
+were chosen with seven storms of 2023–2025 among the development cases.
+`early_storm_safeguards.jl` provides constants chosen without them.
 """
 const SUPERLEARNER_SERVE_RULE_ERAS = (:ALL, :E2)
 
@@ -3389,7 +3392,8 @@ function run_superlearner_learn(; years=SUPERLEARNER_FOLD_YEARS, eras=SUPERLEARN
         item="data_boundary", scope="-", status="DISCLOSED",
         value="rolling-origin evidence only; the 2020-2025 partition was already scored " *
               "once by the analog ensemble confirmatory run, so no untouched multi-year window " *
-              "remains (research plan section 1)",
+              "remains (research plan section 1); the safeguard constants of the legacy operator " *
+              "were also selected with seven storms of 2023-2025",
     ))
     CSV.write(joinpath(outdir, "superlearner_decision.csv"), DataFrame(decision_rows))
 

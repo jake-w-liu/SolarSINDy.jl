@@ -33,6 +33,17 @@ const STRICT_CAUSAL = parse(Bool, get(ENV, "LA_STRICT", "true"))
 const L1_DIST_KM = 1.5e6                  # Sun-Earth L1 standoff from Earth (km)
 _transit_hours(V) = (isfinite(V) && V > 0) ? L1_DIST_KM / V / 3600.0 : 0.0   # Δ = L1->Earth transit time [h]
 
+# Wind hours that the archive runs may use beyond the start of the Dst hour t they start from.
+#   0 (default): hours up to t-1, plus the hours still in transit from L1. This is the published run.
+#   1: hour t as well. It is complete when the mean Dst of hour t is.
+# With 1 the OMNI file must carry the wind of hour t+1 in row t, so that every feature moves by one
+# hour; `advance_archive_wind.jl` writes such a file.
+const WIND_LEAD_H = parse(Int, get(ENV, "SOLARSINDY_ARCHIVE_WIND_LEAD_H", "0"))
+WIND_LEAD_H in (0, 1) || error("SOLARSINDY_ARCHIVE_WIND_LEAD_H must be 0 or 1")
+
+"Hours after the start of the anchor hour whose wind has been measured when the forecast is issued."
+_known_wind_hours(V; lead=WIND_LEAD_H) = _transit_hours(V) + lead
+
 "Per-storm-year time->driver lookup (ffilled), for the actual at-Earth driver at issue+k hours."
 function _driver_lookup(yr::Int)
     # Causal cleaning: forward-fill short gaps (no post-gap/future value) so the

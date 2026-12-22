@@ -86,7 +86,7 @@ function _analog_forecast(lib, ξ0, anchor_dst_star, issue_drv, future, latest_d
         "analog ensemble forecast needs at least one tail-continuation member",
     ))
     rate_effective = isfinite(rate) ? Float64(rate) : 0.0
-    kΔ = floor(Int, _transit_hours(issue_drv.V))
+    kΔ = floor(Int, _known_wind_hours(issue_drv.V))
     member_pred = Vector{Float64}(undef, length(tail_members))
     for (m, member) in enumerate(tail_members)
         last_known = issue_drv

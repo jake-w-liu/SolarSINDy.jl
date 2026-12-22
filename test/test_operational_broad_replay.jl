@@ -143,6 +143,18 @@ end
               _operational_forecast(lib, ξ0, anchor, slow, _ -> nothing, state, cal, h, 0.0)
     end
 
+    # The replay's explicit safeguard constants must reproduce the live forecaster's own chain, and
+    # each constant must be the one that acts.
+    grid = [(c, l, h, r) for c in (-300.0, -120.0, -45.0, -10.0, 20.0), l in (-260.0, -240.0, -90.0, -30.0, -12.0),
+            h in (1, 2, 3, 6), r in (-80.0, -60.0, -20.0, -10.0, 0.0, 12.0)]
+    @test all(_apply_legacy_safeguards(c, l, h, r, LEGACY_SAFEGUARDS) ==
+              _apply_inertial_sindy_safeguards(c, l, h, r) for (c, l, h, r) in grid)
+    other = merge(LEGACY_SAFEGUARDS, (max_drop_nt=30.0, extreme_max_h=0.0))
+    @test _apply_legacy_safeguards(-60.0, -50.0, 6, -20.0, LEGACY_SAFEGUARDS) == -95.0   # -50 - 0.375*6*20
+    @test _apply_legacy_safeguards(-60.0, -50.0, 6, -20.0, other) == -90.0               # capped 30 nT lower
+    @test _apply_legacy_safeguards(-250.0, -245.0, 2, 0.0, LEGACY_SAFEGUARDS) == -245.0
+    @test _apply_legacy_safeguards(-250.0, -245.0, 2, 0.0, other) == -250.0
+
     # Every causally filled replay tuple must preserve the exact proton-only
     # dynamic-pressure identity. V, density, and the source Pdyn column can have
     # different missingness, so pressure may not be forward-filled independently.

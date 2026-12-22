@@ -541,7 +541,7 @@ function _analog_run_sindy_removal!(ctx::AnalogContext, fold::AnalogFold, spec)
         issue = anchors.issue[i]
         future = kk -> get(lookup, issue + Hour(kk - 1), nothing)
         members = [analog_member(drv, lookup, archive_times[neighbours[j, m]];
-                                     direct=direct) for m in 1:k]
+                                 direct=direct, issue_driver_lag_h=1 - WIND_LEAD_H) for m in 1:k]
         raw = Matrix{Float64}(undef, k, ANALOG_STEP_COUNT)
         scratch = (burton=Matrix{Float64}(undef, k, ANALOG_STEP_COUNT),
                    burton_full=Matrix{Float64}(undef, k, ANALOG_STEP_COUNT),
@@ -730,7 +730,8 @@ and a test hands in a deliberately non-causal member to prove the check fails.
 """
 function _analog_tail_invariance(ctx::AnalogContext, fold::AnalogFold, spec, sample::Int;
                               member = (drv, lookup, issue, origin) ->
-                                  analog_member(drv, lookup, origin; direct=spec.direct))
+                                  analog_member(drv, lookup, origin; direct=spec.direct,
+                                                issue_driver_lag_h=1 - WIND_LEAD_H))
     anchors = ctx.anchors
     weight_set, k, direct = spec.weight_set, spec.k, spec.direct
     archive = [i for i in fold.train if ctx.ok[i] && ctx.origin_ok[i]]
@@ -749,7 +750,7 @@ function _analog_tail_invariance(ctx::AnalogContext, fold::AnalogFold, spec, sam
     for (j, i) in enumerate(sampled)
         drv = anchors.drv[i]
         issue = anchors.issue[i]
-        admitted = floor(Int, _transit_hours(drv.V))
+        admitted = floor(Int, _known_wind_hours(drv.V))
         # First record the L1 window does not admit: future(kk) reads issue+kk-1.
         horizon = issue + Hour(admitted)
         mutated = copy(ctx.lookup)

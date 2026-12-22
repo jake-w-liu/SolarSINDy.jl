@@ -257,7 +257,8 @@ function _analog_datetimes(times)
 end
 
 """
-    analog_member_driver(query_issue_drv, analog_frame_lookup, s, k; direct = false) -> NamedTuple
+    analog_member_driver(query_issue_drv, analog_frame_lookup, s, k;
+                         direct = false, issue_driver_lag_h = 1) -> NamedTuple
 
 Driver tuple `(V, Bz, By, n, Pdyn)` that the analog origin at issue time `s` prescribes for rollout
 step `k` of a query whose issue driver is `query_issue_drv`. Speed and log-density are continued as
@@ -270,10 +271,11 @@ from the continued values through the package's proton-only identity so the pres
 Dst reconstruction stays consistent with them.
 
 With `direct = true` the speed and density are taken as absolute analog values, the preregistered
-T1a ablation.
+T1a ablation. `issue_driver_lag_h` is the age of the query's issue driver in hours: the increments
+start from the analog record of the same age.
 """
 function analog_member_driver(query_issue_drv, analog_frame_lookup, s::DateTime, k::Integer;
-                           direct::Bool = false)
+                           direct::Bool = false, issue_driver_lag_h::Integer = 1)
     k >= 1 || throw(ArgumentError("rollout step k must be positive, got $k"))
     step = _analog_record(analog_frame_lookup, s + Hour(k - 1))
     step === nothing && throw(ArgumentError(
@@ -282,9 +284,9 @@ function analog_member_driver(query_issue_drv, analog_frame_lookup, s::DateTime,
     V, n = if direct
         step.V, step.n
     else
-        origin = _analog_record(analog_frame_lookup, s - Hour(1))
+        origin = _analog_record(analog_frame_lookup, s - Hour(issue_driver_lag_h))
         origin === nothing && throw(ArgumentError(
-            "analog origin $s has no issue driver record $(s - Hour(1))",
+            "analog origin $s has no issue driver record $(s - Hour(issue_driver_lag_h))",
         ))
         (
             Float64(query_issue_drv.V) + (step.V - origin.V),
@@ -298,15 +300,18 @@ function analog_member_driver(query_issue_drv, analog_frame_lookup, s::DateTime,
 end
 
 """
-    analog_member(query_issue_drv, analog_frame_lookup, s; direct = false) -> Function
+    analog_member(query_issue_drv, analog_frame_lookup, s;
+                  direct = false, issue_driver_lag_h = 1) -> Function
 
 Wrap [`analog_member_driver`](@ref) as an ensemble member for the analog ensemble kernel: the returned callable
 takes `(k, last_known, kΔ)` and supplies the analog continuation for rollout step `k`. The
 L1-admitted steps `k ≤ kΔ` never reach the member, so the continuation is asked only for the hours
 that the served inertial-SINDy tail would have relaxed.
 """
-function analog_member(query_issue_drv, analog_frame_lookup, s::DateTime; direct::Bool = false)
+function analog_member(query_issue_drv, analog_frame_lookup, s::DateTime; direct::Bool = false,
+                       issue_driver_lag_h::Integer = 1)
     return (k, last_known, kΔ) -> analog_member_driver(
-        query_issue_drv, analog_frame_lookup, s, k; direct = direct,
+        query_issue_drv, analog_frame_lookup, s, k;
+        direct = direct, issue_driver_lag_h = issue_driver_lag_h,
     )
 end

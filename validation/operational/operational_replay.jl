@@ -39,7 +39,7 @@ the arrival-hour record tagged it+k-1 (the row covering at-Earth interval [it+k-
 admitted only when that whole hour is L1-measured by issue time: the issue-time transit gate
 (k ≤ kΔ, enforced by the caller) AND the admitted record's own speed (k ≤ transit(fut.V)) guard
 against intra-hour acceleration (a shock arriving into slow wind). Otherwise the last known driver
-persists (freeze), exactly as for a missing in-window record.
+persists (freeze), exactly as for a missing in-window record. `WIND_LEAD_H` widens both limits.
 
 This is the single admission code path shared by the served inertial-SINDy tail (`_operational_forecast`) and the
 analog-ensemble kernel, so a candidate tail can differ from the product only after the
@@ -47,7 +47,7 @@ L1-known window ends.
 """
 @inline function _operational_admitted_driver(future, k::Int, kΔ::Int, last_known)
     fut = future(k)
-    return (fut !== nothing && k <= _transit_hours(fut.V)) ? fut : last_known
+    return (fut !== nothing && k <= _known_wind_hours(fut.V)) ? fut : last_known
 end
 
 """
@@ -63,15 +63,58 @@ held. `tau = Inf` reproduces the frozen-tail ablation.
             n = last_known.n, Pdyn = last_known.Pdyn)
 end
 
+"""
+    LEGACY_SAFEGUARDS
+
+Tuned constants of the legacy operator, in the order in which they act: the recovery constant of
+the magnetic tail, the rate projection, the one-hour and state blends, and the rule that keeps the
+latest Dst in an extreme storm. The deployed values were selected with seven storms of 2023--2025
+among the development cases. `early_storm_safeguards.jl` selects a set from storms before 2019.
+"""
+const LEGACY_SAFEGUARDS = (
+    r0_nt_per_h=R0_INERTIAL,
+    factor=OPERATIONAL_RATE_PROJECTION_FACTOR,
+    max_drop_nt=OPERATIONAL_RATE_PROJECTION_MAX_DROP_NT,
+    extreme_max_drop_nt=OPERATIONAL_RATE_PROJECTION_EXTREME_MAX_DROP_NT,
+    extreme_rate_nt_per_h=OPERATIONAL_RATE_PROJECTION_EXTREME_RATE_NT_PER_H,
+    one_hour_weight=OPERATIONAL_ONE_HOUR_INERTIA_WEIGHT,
+    h1_quiet_weight=OPERATIONAL_STATE_INERTIA_H1_QUIET_WEIGHT,
+    h1_deepening_weight=OPERATIONAL_STATE_INERTIA_H1_DEEPENING_WEIGHT,
+    h2_quiet_weight=OPERATIONAL_STATE_INERTIA_H2_QUIET_WEIGHT,
+    h3_quiet_weight=OPERATIONAL_STATE_INERTIA_H3_QUIET_WEIGHT,
+    extreme_dst_nt=EXTREME_INERTIA_DST_NT,
+    extreme_max_h=Float64(EXTREME_INERTIA_MAX_H),
+)
+
+"Apply the safeguards of the legacy operator with the constants `s` (see `LEGACY_SAFEGUARDS`)."
+function _apply_legacy_safeguards(center::Real, latest::Real, h::Int, rate::Real, s)
+    _extreme_inertia_guard(latest, h; threshold=s.extreme_dst_nt, max_h=Int(s.extreme_max_h)) &&
+        return clamp(Float64(latest), -2000.0, 50.0)
+    point = _rapid_deepening_projection_guard(
+        clamp(Float64(center), -2000.0, 50.0), latest, h, rate;
+        factor=s.factor, max_drop=s.max_drop_nt,
+        extreme_max_drop=s.extreme_max_drop_nt, extreme_rate=s.extreme_rate_nt_per_h,
+    )
+    point = _one_hour_inertia_blend(point, latest, h; weight=s.one_hour_weight)
+    point = _state_inertia_blend(
+        point, latest, h, rate;
+        h1_quiet_weight=s.h1_quiet_weight, h1_deepening_weight=s.h1_deepening_weight,
+        h2_quiet_weight=s.h2_quiet_weight, h3_quiet_weight=s.h3_quiet_weight,
+    )
+    return clamp(point, -2000.0, 50.0)
+end
+
 "h-step operational forecast: A for k≤⌊Δ⌋, then REGIME-AWARE B relaxation of the last L1-known driver (τ longer
-when actively deepening). `rate` = recent dDst/dt at issue. force_frozen keeps the issue-time driver fixed."
+when actively deepening). `rate` = recent dDst/dt at issue. force_frozen keeps the issue-time driver fixed.
+`safeguards` replaces the deployed constants (see `LEGACY_SAFEGUARDS`)."
 function _operational_forecast(lib, ξ0, anchor_dst_star, issue_drv, future, latest_dst, cal, h::Int, rate;
                       tau0 = TAU0_INERTIAL, r0 = R0_INERTIAL, force_frozen::Bool = false,
                       calibration_features = nothing, apply_rate_guard::Bool = true,
                       apply_one_hour_inertia::Bool = true,
-                      apply_state_inertia::Bool = true)
+                      apply_state_inertia::Bool = true, safeguards = nothing)
     rate_effective = isfinite(rate) ? Float64(rate) : 0.0
-    Δ  = force_frozen ? 0.0 : _transit_hours(issue_drv.V)
+    safeguards === nothing || (r0 = safeguards.r0_nt_per_h)
+    Δ  = force_frozen ? 0.0 : _known_wind_hours(issue_drv.V)
     kΔ = floor(Int, Δ)
     tau = force_frozen ? Inf : min(
         TAU_MAX,
@@ -107,7 +150,9 @@ function _operational_forecast(lib, ξ0, anchor_dst_star, issue_drv, future, lat
     )
     corr = SolarSINDy.operational_inertial_sindy_correction(cal, feats)
     corrected = clamp(pred_dst + corr, -2000.0, 50.0)
-    if !force_frozen
+    if !force_frozen && safeguards !== nothing
+        corrected = _apply_legacy_safeguards(pred_dst + corr, latest_dst, h, rate_effective, safeguards)
+    elseif !force_frozen
         corrected = _apply_inertial_sindy_safeguards(
             pred_dst + corr,
             latest_dst,
@@ -266,7 +311,7 @@ end
 function replay_operational_storm(storm, current_core, current_cal,
                          historical_core, historical_cal, lookup;
                          r0=R0_INERTIAL, replay_inputs=nothing,
-                         apply_rate_guard::Bool=true)
+                         apply_rate_guard::Bool=true, safeguards=nothing)
     yr = year(storm.t1)
     plasma, mag, dst_times, dst_vals = replay_inputs === nothing ?
         _omni_replay_inputs(OMNI, yr - 1, yr) : replay_inputs
@@ -317,7 +362,7 @@ function replay_operational_storm(storm, current_core, current_cal,
                 issue_drv, future, latest, current_cal, h, rate; r0=r0,
                 calibration_features=r, apply_rate_guard=false,
                 apply_one_hour_inertia=false,
-                apply_state_inertia=false,
+                apply_state_inertia=false, safeguards=safeguards,
             )
             inertial_sindy_pre_one_hour_inertia = apply_rate_guard ? _rapid_deepening_projection_guard(
                 inertial_sindy_pre_rate_guard, latest, h, rate,

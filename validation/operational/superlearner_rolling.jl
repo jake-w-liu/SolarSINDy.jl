@@ -917,6 +917,9 @@ function superlearner_fold_signature(ctx::AnalogContext, plan::SuperlearnerPlan,
         "code_sha256" => ctx.code_sha,
         "rolling_sha256" => _analog_sha256_file(joinpath(@__DIR__, "superlearner_rolling.jl")),
         "contract_sha256" => _analog_sha256_file(joinpath(@__DIR__, "superlearner_contract.jl")),
+        # The analog correction, the climatology timescale and the shared forecast helpers.
+        "expert_sources_sha256" => [_analog_sha256_file(joinpath(@__DIR__, name)) for name in
+            ("analog_t1r.jl", "analog_confirmatory.jl", "operational_replay.jl")],
         "cells" => ctx.cells_source,
     )
     return _analog_sha256_text(JSON3.write(payload))

@@ -22,6 +22,9 @@
 #   julia --project=. validation/operational/analog_base_table.jl
 #   julia --project=. validation/operational/analog_base_table.jl --rebuild
 #   julia --project=. validation/operational/analog_base_table.jl --self-test
+#
+# SOLARSINDY_SAFEGUARDS_CSV names a file from early_storm_safeguards.jl. The legacy operator then
+# uses those constants instead of the deployed ones, for a sensitivity run of the whole chain.
 
 using SolarSINDy
 using CSV
@@ -237,7 +240,8 @@ end
     analog_frame_driver_lookup(frame) -> Dict{DateTime,NamedTuple}
 
 Issue-time driver lookup built from the hourly frame. A record enters the lookup
-only when every driver channel is finite, matching `_driver_lookup_range`.
+only when every driver channel is finite, matching `_driver_lookup_range`. The keys are the
+hours of the wind itself, so they undo the advance that `WIND_LEAD_H` puts into the frame.
 """
 function analog_frame_driver_lookup(frame::DataFrame)
     lookup = Dict{DateTime,NamedTuple{(:V, :Bz, :By, :n, :Pdyn),NTuple{5,Float64}}}()
@@ -247,7 +251,7 @@ function analog_frame_driver_lookup(frame::DataFrame)
             n=frame.n[i], Pdyn=frame.Pdyn[i],
         )
         all(isfinite, values(driver)) || continue
-        lookup[frame.time_utc[i]] = driver
+        lookup[frame.time_utc[i] + Hour(WIND_LEAD_H)] = driver
     end
     return lookup
 end
@@ -281,6 +285,28 @@ end
 # ---------------------------------------------------------------------------
 
 """
+    add_observed_dst_lags!(table, frame) -> table
+
+Add the Dst observed 1, 3 and 6 h before each issue. The calibration table has no
+row for an hour without solar wind, so it cannot supply these values itself.
+"""
+function add_observed_dst_lags!(table::DataFrame, frame::DataFrame)
+    dst_at = Dict(zip(frame.time_utc, Float64.(frame.Dst)))
+    issues = DateTime.(table.issue_time_utc)
+    for h in (1, 3, 6)
+        table[!, Symbol("dst_lag_$(h)h_nt")] = [get(dst_at, t - Hour(h), NaN) for t in issues]
+    end
+    return table
+end
+
+"Safeguard constants named by SOLARSINDY_SAFEGUARDS_CSV, or `nothing` for the deployed ones."
+function analog_base_safeguards(path::AbstractString=get(ENV, "SOLARSINDY_SAFEGUARDS_CSV", ""))
+    isempty(strip(path)) && return nothing
+    row = only(eachrow(CSV.read(String(strip(path)), DataFrame)))
+    return NamedTuple{keys(LEGACY_SAFEGUARDS)}(Float64(row[k]) for k in keys(LEGACY_SAFEGUARDS))
+end
+
+"""
     build_analog_base_table(; year_start, year_end, horizons, stack_path)
 
 Build the 2010--2025 base table and the hourly driver frame. Returns
@@ -293,6 +319,10 @@ function build_analog_base_table(; year_start::Int=ANALOG_BASE_YEAR_START,
                                horizons::Vector{Int}=copy(ANALOG_BASE_HORIZONS),
                                stack_path::AbstractString=ANALOG_STATIC_STACK_PATH)
     started = time()
+    occursin("wind_lead_1h", basename(OMNI)) == (WIND_LEAD_H == 1) || error(
+        "SOLARSINDY_ARCHIVE_WIND_LEAD_H=$WIND_LEAD_H does not fit the OMNI file $(basename(OMNI))",
+    )
+    safeguards = analog_base_safeguards()
     core = load_operational_core(OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION)
     calibration = read_inertial_sindy_calibration(
         operational_calibration_artifacts(OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION).point_csv,
@@ -308,7 +338,7 @@ function build_analog_base_table(; year_start::Int=ANALOG_BASE_YEAR_START,
     frame_started = time()
     frame = analog_hourly_frame(year_start, year_end)
     lookup = analog_frame_driver_lookup(frame)
-    lookup == _driver_lookup_range(year_start, year_end) || error(
+    lookup == Dict(t + Hour(WIND_LEAD_H) => d for (t, d) in _driver_lookup_range(year_start, year_end)) || error(
         "hourly frame driver lookup differs from the replay driver lookup",
     )
     frame_seconds = time() - frame_started
@@ -319,7 +349,7 @@ function build_analog_base_table(; year_start::Int=ANALOG_BASE_YEAR_START,
     scored = let raw_table = AnalogCalibrationSource.build_inertial_sindy_calibration_table(
             OMNI; year_start=year_start, year_end=year_end, horizons=horizons,
         )
-        score_inertial_sindy(raw_table, calibration)
+        score_inertial_sindy(add_observed_dst_lags!(raw_table, frame), calibration)
     end
     calibration_seconds = time() - table_started
 
@@ -347,7 +377,7 @@ function build_analog_base_table(; year_start::Int=ANALOG_BASE_YEAR_START,
         future = k -> get(lookup, issue + Hour(k - 1), nothing)
         raw_i, served_i = _operational_forecast(
             core.library, core.coefficients, anchor, drivers, future, latest,
-            calibration, step, rate; calibration_features=row,
+            calibration, step, rate; calibration_features=row, safeguards=safeguards,
         )
         _, frozen_check = _operational_forecast(
             core.library, core.coefficients, anchor, drivers, future, latest,
@@ -428,6 +458,8 @@ function build_analog_base_table(; year_start::Int=ANALOG_BASE_YEAR_START,
         generation_seconds=time() - started,
         calibration_label=calibration.label,
         stack_label=stack.label,
+        safeguards=safeguards === nothing ? "deployed" :
+            join(("$k=$v" for (k, v) in pairs(safeguards)), ";"),
     )
     return (; table, frame, stats)
 end
@@ -483,7 +515,10 @@ end
 Join the rebuilt base table with the archived static stack development replay on
 `(issue, target, step)` and return the joined row count together with the
 maximum absolute difference of every shared numeric column. Every archived row
-must be reproduced. The rebuilt table is a documented superset: rows whose
+must be reproduced, except where the table has no issue 1 h or 3 h earlier because
+the solar wind was missing. The archived replay set the Dst changes of those rows to
+zero although Dst was observed; they are counted in `gap_rows` and not compared.
+The rebuilt table is a documented superset: rows whose
 target lies beyond the archived final year, and rows of the anchors that the
 purged inertial-SINDy calibration split discarded at its two split boundaries, have no
 archived counterpart, so each unmatched rebuilt row must either carry a target
@@ -520,16 +555,19 @@ function analog_base_oracle_join(; table_path::AbstractString=ANALOG_BASE_TABLE,
         on=[:issue_time_utc, :target_time_utc, :model_step_hours],
         renamecols="" => "_oracle",
     )
+    issues = Set(rebuilt.issue_time_utc)
+    follows_gap = [!(t - Hour(1) in issues && t - Hour(3) in issues) for t in joined.issue_time_utc]
+    compared = joined[.!follows_gap, :]
     differences = NamedTuple[]
     for column in ANALOG_ORACLE_SHARED_COLUMNS
-        left = Float64.(joined[!, column])
-        right = Float64.(joined[!, Symbol(column, "_oracle")])
+        left = Float64.(compared[!, column])
+        right = Float64.(compared[!, Symbol(column, "_oracle")])
         push!(differences, (
             column=String(column),
-            max_abs_difference=nrow(joined) == 0 ? NaN : maximum(abs.(left .- right)),
+            max_abs_difference=nrow(compared) == 0 ? NaN : maximum(abs.(left .- right)),
         ))
     end
-    max_difference = nrow(joined) == 0 ? NaN :
+    max_difference = nrow(compared) == 0 ? NaN :
         maximum(entry.max_abs_difference for entry in differences)
     archived_keys = Set(zip(
         oracle.issue_time_utc, oracle.target_time_utc, oracle.model_step_hours,
@@ -553,6 +591,7 @@ function analog_base_oracle_join(; table_path::AbstractString=ANALOG_BASE_TABLE,
     )
     return (
         joined_rows=nrow(joined),
+        gap_rows=count(follows_gap),
         rebuilt_rows=nrow(rebuilt),
         oracle_rows=nrow(oracle),
         extra_rows=length(unmatched),
@@ -624,11 +663,14 @@ function _analog_manifest_rows(table::DataFrame, frame::DataFrame, stats, oracle
     end
     push_entry("label", "inertial_sindy_calibration", NaN, stats.calibration_label)
     push_entry("label", "static_stack", NaN, stats.stack_label)
+    push_entry("label", "legacy_safeguards", NaN, stats.safeguards)
+    push_entry("label", "wind_lead_h", WIND_LEAD_H, "")
     push_entry(
         "identity", "frozen_inertial_sindy_max_abs_nt", stats.frozen_identity_max_abs_nt, "",
     )
     if oracle !== nothing
         push_entry("identity", "oracle_joined_rows", oracle.joined_rows, "")
+        push_entry("identity", "oracle_gap_rows", oracle.gap_rows, "")
         push_entry("identity", "oracle_rebuilt_rows", oracle.rebuilt_rows, "")
         push_entry("identity", "oracle_archived_rows", oracle.oracle_rows, "")
         push_entry("identity", "oracle_extra_rows", oracle.extra_rows, "")

@@ -259,6 +259,11 @@ end
     # L1-admitted steps, which never reach a member.
     @test member(2, frozen, 0) == analog_member_driver(query, lookup, s, 2)
     @test member(2, query, 1) == analog_member_driver(query, lookup, s, 2)
+    # A query driver from the hour of the origin itself takes its increments from that hour.
+    from_issue_hour = analog_member(query, lookup, s; issue_driver_lag_h = 0)(2, frozen, 0)
+    @test from_issue_hour.V ≈ query.V + lookup[s + Hour(1)].V - lookup[s].V atol = 1e-9
+    @test from_issue_hour.n ≈ query.n * lookup[s + Hour(1)].n / lookup[s].n rtol = 1e-12
+    @test from_issue_hour.Bz == lookup[s + Hour(1)].Bz
     @test analog_member(query, lookup, s; direct = true)(1, frozen, 0) ==
           analog_member_driver(query, lookup, s, 1; direct = true)
 end

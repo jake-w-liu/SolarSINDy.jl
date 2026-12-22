@@ -69,6 +69,16 @@ end
         s4 = anchor(df, 4)               # t-1h=3 is absent (gap) ⇒ neutral memory
         @test all(s4.dst_delta_1h_nt .== 0.0)
         @test all(s4.dst_delta_3h_nt .== 0.0)
+        # The same gap with the observed Dst of the missing hour: hour 3 was -30, hour 1 was -10.
+        known = memtable([0, 1, 2, 4, 5])
+        hour = [Dates.value(DateTime(t) - DateTime(2024, 1, 1)) ÷ 3_600_000 for t in known.issue_time_utc]
+        for h in (1, 3, 6)
+            known[!, "dst_lag_$(h)h_nt"] = [k >= h ? -10.0 * (k - h) : NaN for k in hour]
+        end
+        SolarSINDy.add_inertial_sindy_features!(known)
+        @test all(anchor(known, 4).dst_delta_1h_nt .== -10.0)
+        @test all(anchor(known, 4).dst_delta_3h_nt .== -30.0)
+        @test all(anchor(known, 1).dst_delta_1h_nt .== 0.0)   # no Dst 3 h earlier ⇒ still neutral
     end
 
     @testset "no time axis ⇒ neutral single-row features (serving frame)" begin
