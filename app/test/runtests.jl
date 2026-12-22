@@ -2291,6 +2291,12 @@ esac
                 monR = joinpath(dir, "monR"); fresh_log(monR)
                 wh_r = length(webhook_lines())
                 run_wd(monR; health=false, data=true, webhook=false)
+                # While the same outage lasts, the sentinel keeps the time of its first detection.
+                first_seen = replace(read(sentinel_of(monR), String),
+                                     r"Detected UTC: .*" => "Detected UTC: 2026-07-15T12:00:00Z")
+                write(sentinel_of(monR), first_seen)
+                run_wd(monR; health=false, data=true, webhook=false)
+                @test read(sentinel_of(monR), String) == first_seen
                 run_wd(monR; health=false, data=true)
                 @test length(webhook_lines()) == wh_r + 1
                 run_wd(monR; health=true, data=true, webhook=false)

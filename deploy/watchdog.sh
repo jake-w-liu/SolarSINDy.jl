@@ -151,13 +151,13 @@ if [ -n "$problems" ]; then
   # daemon-authored dead-man sentinel; create one when absent, and refresh a watchdog-authored
   # one when the problem set changed (else it keeps reporting resolved causes). Written via
   # temp+mv so the dashboard never reads a half-written sentinel.
-  if [ ! -f "$SENTINEL" ] || { [ "$prev_state" != "$sig" ] &&
-       grep -q "Source: external watchdog" "$SENTINEL" 2>/dev/null; }; then
+  if [ ! -f "$SENTINEL" ] || { grep -q "Source: external watchdog" "$SENTINEL" 2>/dev/null &&
+       ! grep -qxF "Problem kinds: $kinds" "$SENTINEL" 2>/dev/null; }; then
     {
       printf '# LIVE FORECAST MONITOR OUTAGE\n\n'
       printf 'Source: external watchdog\n'
       printf 'Detected UTC: %s\n' "$iso"
-      printf 'Summary: %s\n\n' "$problems"
+      printf 'Summary: %s\nProblem kinds: %s\n\n' "$problems" "$kinds"
       printf 'The out-of-process watchdog detected that the live forecast monitor or its dashboard '
       printf 'is not healthy. This sentinel persists until the watchdog observes recovery.\n'
     } > "$SENTINEL.tmp" 2>/dev/null && mv -f "$SENTINEL.tmp" "$SENTINEL" 2>/dev/null \
