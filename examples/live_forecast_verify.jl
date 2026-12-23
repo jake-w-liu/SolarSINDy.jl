@@ -6076,31 +6076,34 @@ function summarize_log(log_path::String)
     return nothing
 end
 
+# `invokelatest` keeps Julia from compiling all modes before the first line of the chosen one runs, which took
+# three to four minutes for every call, also for --help and --summary.
 function main(args=ARGS)
     cfg = _parse_args(args)
     if cfg.mode == :issue
-        issue_forecast(cfg)
+        Base.invokelatest(issue_forecast, cfg)
     elseif cfg.mode == :verify_pending
-        verify_pending!(cfg)
+        Base.invokelatest(verify_pending!, cfg)
     elseif cfg.mode == :refresh_observations
-        refresh_observations!(cfg)
+        Base.invokelatest(refresh_observations!, cfg)
     elseif cfg.mode == :backfill_baselines
-        backfill_baselines!(cfg.log_path)
+        Base.invokelatest(backfill_baselines!, cfg.log_path)
     elseif cfg.mode == :replay_recent
-        run_replay_recent(cfg)
+        Base.invokelatest(run_replay_recent, cfg)
     elseif cfg.mode == :replay_omni
-        run_replay_omni(cfg)
+        Base.invokelatest(run_replay_omni, cfg)
     elseif cfg.mode == :fit_inertial_sindy_calibration
-        fit_inertial_sindy_calibration!(cfg)
+        Base.invokelatest(fit_inertial_sindy_calibration!, cfg)
     elseif cfg.mode == :wait
-        forecast = issue_forecast(cfg)
-        wait_for_observation(cfg, forecast)
+        forecast = Base.invokelatest(issue_forecast, cfg)
+        Base.invokelatest(wait_for_observation, cfg, forecast)
     elseif cfg.mode == :campaign
-        run_campaign(cfg)
+        Base.invokelatest(run_campaign, cfg)
     elseif cfg.mode == :summary
-        summarize_log(cfg.log_path)
+        Base.invokelatest(summarize_log, cfg.log_path)
     elseif cfg.mode == :comparison_report
-        write_live_comparison_report(
+        Base.invokelatest(
+            write_live_comparison_report,
             cfg.log_path,
             cfg.report_path;
             empty_identity=(cfg.model == :inertial_sindy ? :inertial_sindy : nothing),
