@@ -170,7 +170,7 @@ function token_fingerprint(token)
         limits=Tuple(getfield(token.limits,key) for key in fieldnames(Limits)),own=token.own,
         plan=token.plan,records=token.records,mode=token.mode,
         new_model_fitting=token.new_model_fitting,scientific_verdict=token.scientific_verdict)
-    bytes2hex(sha256(JSON3.write(payload)))
+    bytes2hex(sha256(Vector{UInt8}(JSON3.write(payload))))
 end
 
 function semantics_check(t,c,a,runtime,closure,s,plan,receipts,support,records)

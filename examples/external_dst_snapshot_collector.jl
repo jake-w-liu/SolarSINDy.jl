@@ -124,7 +124,7 @@ function _parse_http_last_modified(headers)
     return missing
 end
 
-_sha256_hex(text::AbstractString) = bytes2hex(sha256(codeunits(String(text))))
+_sha256_hex(text::AbstractString) = bytes2hex(sha256(Vector{UInt8}(text)))
 
 function _external_file_sha256_hex(path::AbstractString)
     return open(path, "r") do io

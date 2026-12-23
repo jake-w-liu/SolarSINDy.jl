@@ -17,10 +17,8 @@ metadata semantics, historical availability, scientific results or source
 access permission. Those require independent review of the original metadata
 and the experiment's admission protocol before magnetic values are read.
 
-The separate Wind metadata workflow runs on candidate/main pushes and can be
-triggered manually after registration. Its transport fixtures are also included
-in the complete Julia package tests. The original 18-job CI is unchanged.
-
+The transport fixtures run in the package tests
+(`test/cme_wind_metadata_tests.jl`).
 
 Each fixed resource runs in its own Python worker. The owner gives the request
 45 seconds, then kills and reaps a blocked worker, allowing a separate 5-second

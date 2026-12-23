@@ -12,28 +12,41 @@ function verify_collector_source(path,expected_sha)
     return expected_sha
 end
 
-function transport_failure(exception)
+# A frozen producer may pin HTTP 1, while this package uses HTTP 2. Their error types differ.
+const CONNECTION_ERRORS=Union{(getfield(HTTP,name) for name in
+    (:ConnectError,:RequestError,:DNSError,:TLSHandshakeError,:TLSTransportError) if isdefined(HTTP,name))...}
+const HTTP2=isdefined(HTTP,:HostResolvers)
+# HTTP 1 reports an expired connection attempt by an error type of ConcurrentUtilities.
+const TIMEOUT_ERRORS=HTTP2 ? HTTP.TimeoutError : Union{HTTP.TimeoutError,HTTP.Connections.ConcurrentUtilities.TimeoutException}
+
+function transport_failure(exception,start=0)
     # Inspect causes only after a typed HTTP acquisition boundary. Raw local
     # file errors remain fatal; bounded captured causes retain that boundary.
-    for depth in 0:32
+    for depth in start:32
         exception isa InterruptException && return false
-        exception isa HTTP.TimeoutError && return true
+        exception isa TIMEOUT_ERRORS && return true
         exception isa Union{Base.IOError,EOFError,Sockets.DNSError} && return true
-        if exception isa Union{HTTP.ConnectError,HTTP.DNSError,HTTP.TLSHandshakeError,HTTP.TLSTransportError}
+        if exception isa CONNECTION_ERRORS
             depth<32 || return false
-            exception=exception.cause
-        elseif exception isa HTTP.HostResolvers.OpError
+            exception=HTTP2 ? exception.cause : exception.error
+        elseif HTTP2 && exception isa HTTP.HostResolvers.OpError
             depth<32 || return false
             exception=exception.err
-        elseif exception isa HTTP.HostResolvers.LookupError
+        elseif HTTP2 && exception isa HTTP.HostResolvers.LookupError
             return true
         elseif exception isa CapturedException
             depth<32 || return false
             exception=exception.ex
+        elseif exception isa TaskFailedException
+            depth<32 || return false
+            exception=exception.task.exception
+        elseif exception isa CompositeException
+            # HTTP 1 writes and reads in two tasks. Each failed task needs a transport cause.
+            return depth<32 && !isempty(exception) && all(cause->transport_failure(cause,depth+1),exception)
         else
             # HTTP 2 classifies its Reseau socket/TLS causes. This rejects
             # ArgumentError, ordinary ErrorException and unknown exceptions.
-            return exception isa Exception && HTTP.isrecoverable(exception)
+            return HTTP2 && exception isa Exception && HTTP.isrecoverable(exception)
         end
     end
     false
@@ -42,8 +55,7 @@ end
 "Only known transport failures or exact producer transient-status errors may retry."
 function recoverable_acquisition(error)
     error isa InterruptException && return false
-    error isa Union{HTTP.TimeoutError,HTTP.ConnectError,HTTP.DNSError,HTTP.TLSHandshakeError,HTTP.TLSTransportError} &&
-        return transport_failure(error)
+    error isa Union{HTTP.TimeoutError,CONNECTION_ERRORS} && return transport_failure(error)
     return error isa ErrorException && occursin(r"^DONKI HTTP status (408|425|429|5[0-9]{2})$",error.msg)
 end
 

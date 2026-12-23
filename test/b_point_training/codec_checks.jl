@@ -1,13 +1,8 @@
 plain(x::JSON3.Object)=Dict{String,Any}(String(k)=>plain(v) for (k,v) in pairs(x))
 plain(x::JSON3.Array)=[plain(v) for v in x]
 plain(x)=x
-function codec_checks(root,result)
-    a=result.admission;stage=result.stage.directory
-    laws=ntuple(2) do i
-        path=joinpath(stage,"laws","beta-$((5,20)[i])")
-        T.D.load_model(path;expected_manifest_sha256=T._sha(read(joinpath(path,"MANIFEST.json"))))
-    end
-    basis=joinpath(stage,"basis");proof=P._verify_basis(a.view,laws,basis;expected_manifest_sha256=T._sha(read(joinpath(basis,"manifest.json"))),expected_sources=P.source_identity(),chunk_hours=7)
+function codec_checks(root,result,proof)
+    a=result.admission;stage=result.stage.directory;laws=proof.laws
     panel=P._read_verified_panel(proof,a.view,1,1);context=B.BInitialPointFits._export_context(a,panel)
     bundle=joinpath(stage,"models","setting-1");pin=T._sha(read(joinpath(bundle,"manifest.json")))
     genuine=P.load_point_bundle(bundle;expected_manifest_sha256=pin,expected_sources=P.source_identity(),expected_binding=context)

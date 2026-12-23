@@ -36,8 +36,12 @@
 #   JULIA                        julia launcher (default: ~/.juliaup/bin/julia, else `julia`)
 #   SOLARSINDY_JULIA_PKGIMAGES    CLI package-image mode: yes/no/existing; no uses source/JIT loading
 #   SOLARSINDY_JULIA_COMPILED_MODULES  CLI module-cache mode: yes/no/existing/strict
+#   SOLARSINDY_LOG               forecast log the dashboard reads (default: the one in the state dir)
 #   LIVE_MONITOR_INTERVAL_SEC    forecast cadence (default 3600)
 #   LIVE_MONITOR_PHASE_SAMPLING  1 alternates UTC issue minutes 05/55 by hour parity
+#   LIVE_MONITOR_MAX_CYCLES      stop the monitor after this many cycles (default 0: run on)
+#   LIVE_MONITOR_DEADMAN_CYCLES  incomplete cycles in a row before the outage alarm (default 6)
+#   LIVE_MONITOR_MAX_LOG_ROWS    rows kept in the live log (default 50000; older ones are archived)
 #   SOLARSINDY_ENV_FILE          override the config file path (default <clone>/solarsindy.env);
 #                                a value pointing at a missing file warns and loads no config
 set -euo pipefail

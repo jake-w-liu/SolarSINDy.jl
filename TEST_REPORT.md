@@ -11,10 +11,18 @@ after the Dst hour, which must change the rollout and leave the correction alone
 an alarm whose delivery fails; a file staged by a killed process; an L1 archive
 with an unfinished record; an outage file that must keep its detection time;
 storms shared with the stress cohort; a rebuilt replay that differs from its
-pinned digest.
+pinned digest; a package or library folder below a linked folder; a CME request
+whose read and write tasks both failed.
 
 The suite needs one Julia thread. `test/runtests.jl` starts a child process with
 one thread when it is run with more.
+
+`test/b_point_training/runtests.jl` was the slowest file of the suite. Its CPU time
+fell from 49 to 11 minutes with Julia 1.12.6, and it still makes the same 1,896 checks.
+Most of the time was compilation, whose cause is given in `CODE_NOTES.md`. The test
+also verified the 1,024-hour stage from its raw input three times. One such replay now
+serves the checks of the fit entry and of the artifact codec. The checks that need an
+unused replay run first.
 
 The recomputation of the served Dst mixture in `test_live_forecast_verify.jl`
 used the logged look-ahead baselines for the frozen-tail expert. The ridge layer

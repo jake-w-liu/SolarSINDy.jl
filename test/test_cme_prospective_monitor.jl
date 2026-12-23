@@ -27,6 +27,13 @@ captured_cause(exception)=CapturedException(exception,backtrace())
     for exception in (EOFError(),HTTP.TimeoutError("request",1_000_000_000),SystemError("connect",Int32(111)))
         @test NEW.recoverable_acquisition(HTTP.ConnectError(URL,captured_cause(exception)))
     end
+    # HTTP 1 reports a connection that ends after the request through its failed read and write tasks.
+    failed(exception)=try wait(@async throw(exception)) catch error;error end
+    tasks(exceptions...)=CompositeException(collect(failed.(exceptions)))
+    @test NEW.recoverable_acquisition(HTTP.ConnectError(URL,tasks(EOFError(),io)))
+    @test !NEW.recoverable_acquisition(HTTP.ConnectError(URL,tasks(EOFError(),ErrorException("malformed response"))))
+    @test !NEW.recoverable_acquisition(HTTP.ConnectError(URL,CompositeException()))
+    @test !NEW.recoverable_acquisition(tasks(io))
 end
 
 @testset "Unknown failures, local I/O and interruptions remain fatal" begin

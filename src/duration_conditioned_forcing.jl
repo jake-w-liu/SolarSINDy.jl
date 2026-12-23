@@ -117,21 +117,23 @@ function _marks(values)
 end
 
 """Immutable, source-bound hazard counts and first-S marks; unsupported states stay explicit."""
-struct DurationModel
-    beta::Int
-    boundary::DateTime
-    cutoff::DateTime
-    edges::Union{Nothing,NTuple{3,Float64}}
-    risks::Cells
-    flips::Cells
-    global_risks::NTuple{2,Int}
-    global_flips::NTuple{2,Int}
-    marks::Union{Nothing,NTuple{4,Float64}}
-    mark_counts::NTuple{4,Int}
-    training_prefix_sha256::String
-    source_sha256::String
-    source_signature::String
-    model_id::String
+mutable struct DurationModel
+    # All fields are constant. The struct is mutable so that Julia passes it by reference:
+    # copying its 490 counts inline made some callers take minutes to compile.
+    const beta::Int
+    const boundary::DateTime
+    const cutoff::DateTime
+    const edges::Union{Nothing,NTuple{3,Float64}}
+    const risks::Cells
+    const flips::Cells
+    const global_risks::NTuple{2,Int}
+    const global_flips::NTuple{2,Int}
+    const marks::Union{Nothing,NTuple{4,Float64}}
+    const mark_counts::NTuple{4,Int}
+    const training_prefix_sha256::String
+    const source_sha256::String
+    const source_signature::String
+    const model_id::String
 end
 function _data(m::DurationModel)
     (;schema="duration_forcing_research_v1",availability_kind="assumed_completed_hour",

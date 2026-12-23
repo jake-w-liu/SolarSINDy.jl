@@ -93,6 +93,22 @@ end
 
 include("publication_tests.jl")
 include("authority_tests.jl")
+@testset "Package or library folder below a linked parent" begin
+    identity=F.source_identity()
+    mktempdir() do temporary
+        for (index,library) in enumerate((SolarSINDy,SolarSINDy.EvoTrees))
+            origin=Base.pkgorigins[Base.PkgId(library)];path=origin.path;folder=pkgdir(library)
+            alias=joinpath(temporary,"alias$index");symlink(dirname(folder),alias;dir_target=true)
+            try
+                origin.path=joinpath(alias,relpath(path,dirname(folder)))
+                @test pkgdir(library)==joinpath(alias,basename(folder))
+                @test F.source_identity()==identity
+            finally
+                origin.path=path;rm(alias)
+            end
+        end
+    end
+end
 function run_scope(temporary)
     results=run_generated_fit_tests(realpath(temporary))
     run_publication_tests(results)

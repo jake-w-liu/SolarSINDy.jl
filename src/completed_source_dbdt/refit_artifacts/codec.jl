@@ -17,7 +17,7 @@ const MAX_ID_BYTES = 512
 
 fail(message) = throw(ArgumentError(message))
 require(condition::Bool, message) = condition || fail(message)
-digest(bytes::Union{AbstractVector{UInt8},AbstractString}) = bytes2hex(sha256(bytes))
+digest(bytes::Union{AbstractVector{UInt8},AbstractString}) = bytes2hex(sha256(Vector{UInt8}(bytes)))
 
 function bounded_string(value; limit=MAX_STRING_BYTES, nonempty=false)
     require(value isa AbstractString, "expected a string")

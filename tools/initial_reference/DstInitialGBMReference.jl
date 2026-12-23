@@ -19,7 +19,7 @@ function _get(x,k)
     getproperty(x,Symbol(k))
 end
 # Keep reference row identities independent of caller display bindings.
-_hash(x)=bytes2hex(sha256(repr(x;context=:module=>@__MODULE__)))
+_hash(x)=bytes2hex(sha256(Vector{UInt8}(repr(x;context=:module=>@__MODULE__))))
 function verify_source_identity()
     _require(bytes2hex(sha256(read(@__FILE__)))==LOADED_SHA256,"loadedsource/disk mismatch: reference adapter")
     ("DstInitialGBMReference.jl"=>LOADED_SHA256,)

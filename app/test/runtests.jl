@@ -1,7 +1,6 @@
-# Tests for the operational app. Run with the research environment (has Test + JSON3 + HTTP):
-#   julia --startup-file=no --project=../SolarSINDy.jl runtests.jl
-# or from the project root:
-#   julia --startup-file=no --project=SolarSINDy.jl app/test/runtests.jl
+# Tests for the operational app. Run with the research environment (has Test + JSON3 + HTTP)
+# from the package root:
+#   julia --startup-file=no --project=. app/test/runtests.jl
 #
 # The headline dB/dt contract is fail-closed serving plus offline replay/export equivalence:
 # the API withholds the time-reference-mismatched forecast, while an explicitly requested replay

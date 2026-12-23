@@ -23,13 +23,18 @@ It uses an explicit fixed recipe and synthetic dates. The bounded synthetic
 experiment interface also exercises the initial-fit, validation, final-fit and
 publication control flow. Those checks demonstrate implemented numerical and
 library behavior. They do not establish empirical forecast skill, qualify an
-actual archive fit or authorize deployment.
+actual archive fit or authorize deployment. The model and its fitting rules are
+fixed in `docs/INTERVAL_MEAN_ADAPTER_CONTRACT.md`, whose SHA-256 every bundle records.
 
 The input reader requires the caller's expected raw-file digest. Streams can
 resume only from a checkpoint with a matching recipe and consumed input prefix.
-Bundle loading requires the expected manifest digest and implementation source
-map. `source_identity()` verifies all eight loaded implementation files against
-their current disk bytes. Bundle directories must be new.
+Bundle loading requires the expected manifest digest and the digests of the seven
+implementation files that a bundle records. Pass
+`DstIntervalArtifacts.verify_source_identity()` as `expected_sources`; it checks
+these files against their current disk bytes and returns their digests.
+`source_identity()` verifies all eight loaded implementation files. Its result
+also contains the experiment driver, so `load_bundle` does not accept it. Bundle
+directories must be new.
 
 For longer research panels, `export_fit_input` accepts a producer callback whose
 sink receives nonempty affine chunks of at most 4096 rows, with at most 500000
@@ -90,12 +95,10 @@ SolarSINDy.IntervalMeanForecaster.run_synthetic_experiment
 SolarSINDy.IntervalMeanForecaster.source_identity
 ```
 
-The fixed independent Gaussian/replay oracles retain their original tolerances.
-Uncached and optimized source fixtures are also compared on each tested runtime
-and platform. That checks before/after bit preservation within the platform;
-it does not promise universal bit identity across BLAS implementations,
-architectures or operating systems. Native Windows, Linux and macOS
-qualification remains a recorded release gate.
+The package tests compare the interval moments, the observation update and the
+gain fit with closed-form values at rounding-level tolerances. They also check
+that a stream gives the same rows for different chunk sizes and after a restart
+from a checkpoint.
 
 ## Implementation module references
 

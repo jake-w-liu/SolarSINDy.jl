@@ -61,7 +61,10 @@ const predict_rows = DstIntervalTraining.predict_rows
 const select_setting = DstIntervalTraining.select_setting
 """Save a source-bound model and checkpoint in a new bundle directory with explicit provenance."""
 const save_bundle = DstIntervalArtifacts.save_bundle
-"""Load a bundle only with its expected manifest digest and expected implementation sources."""
+"""
+Load a bundle only with its expected manifest digest and expected implementation sources.
+`expected_sources` must equal `DstIntervalArtifacts.verify_source_identity()`.
+"""
 const load_bundle = DstIntervalArtifacts.load_bundle
 """Run the bounded synthetic initial-fit/validation/refit/bundle control flow for both latencies."""
 const run_synthetic_experiment = DstIntervalExperiment.run_synthetic_experiment
@@ -70,7 +73,9 @@ const run_synthetic_experiment = DstIntervalExperiment.run_synthetic_experiment
     source_identity()
 
 Verify loaded bytes against disk and return the exact eight implementation
-filename/SHA256 pairs. Bundle identities include these implementation digests.
+filename/SHA256 pairs. A bundle records the first seven of them, because the
+experiment driver takes no part in saving or loading. `load_bundle` therefore
+expects `DstIntervalArtifacts.verify_source_identity()`, which returns these seven.
 """
 source_identity() = DstIntervalExperiment.verify_source_identity()
 

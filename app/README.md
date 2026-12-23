@@ -64,7 +64,7 @@ compatibility with older clients.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | complete-cycle health (`ok`, `no_log`, `stale`, or `incomplete`), log age, and server time |
+| `GET /api/health` | complete-cycle health (`ok`, `no_log`, `unreadable`, `stale` or `incomplete`; an active outage overrides these with `outage`), log age, and server time |
 | `GET /api/status` | Dst threat level, lead time, calibration summary, SWPC upstream snapshot |
 | `GET /api/forecast` | latest forecast cycle: per-horizon point + 90% target band |
 | `GET /api/history?hours=72` | recent scored forecasts (observed vs predicted) |

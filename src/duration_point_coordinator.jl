@@ -121,6 +121,12 @@ function _join(design::DesignRow,row,v,delay)
     design isa BTrainingDesignRow ? BTrainingRow(design,row.target) : BForecastRow(design,row.target)
 end
 const _NO_PROBE=(args...)->nothing
+# Both functions are held by an abstract type, so that the coordinator is compiled
+# once and not again for every pair of functions.
+struct _Callbacks
+    sink::Function
+    probe::Function
+end
 _same_event(a,b)=a isa _ChunkMessage&&b isa _ChunkMessage ? a.producer==b.producer&&a.rows===b.rows : a===b
 function _contains_event(sequence,message,last=length(sequence))
     for i in 1:last;_same_event(sequence[i],message)&&return true;end
@@ -181,6 +187,7 @@ function _coordinate_issue_streams(v::PointInputView,laws,sink::Function;delay_h
     delay=_int(delay_hours,0,1);chunk=_int(chunk_hours,1,MAX_CHUNK)
     _need(Threads.nthreads()==1,"B coordinator requires one Julia thread")
     _need(v.evidence_mode==:synthetic_only||probe===_NO_PROBE,"B actual producer probe substitution forbidden")
+    calls=_Callbacks(sink,probe)
     _with_joint_design_scope(v,laws,(;delay_hours=delay,mask=training_mask,fold_id),(;mask=forecast_union_mask,validation_start,validation_end)) do scope
         events=Channel{_Message}(9);acks=[Channel{Int}(1) for _ in 1:9];cancelling=Ref(false)
         offered=fill!(Vector{Union{Nothing,_Message}}(undef,9),nothing)
@@ -195,12 +202,12 @@ function _coordinate_issue_streams(v::PointInputView,laws,sink::Function;delay_h
                 try
                     out=Stream.stream_basis(v.input;delay_hours=delay,taus=recipe.taus,sigma=recipe.sigma,chunk_hours=chunk,
                         issue_sink=p->begin
-                            replacement=probe(:before_issue,physical,p)
+                            replacement=calls.probe(:before_issue,physical,p)
                             message_payload=replacement isa NamedTuple ? replacement : p
                             _need(message_payload isa NamedTuple,"B synthetic probe payload differs")
                             _offer_event!(events,offered,_IssueMessage(physical,message_payload));ack=take!(acks[physical])
                             _need(ack==p.index,"B acknowledgment epoch differs")
-                            probe(:after_ack,physical,p)
+                            calls.probe(:after_ack,physical,p)
                         end,
                         sink=rows->_offer_event!(events,offered,_ChunkMessage(physical,rows)))
                     _offer_event!(events,offered,_DoneMessage(physical,out));out
@@ -227,7 +234,7 @@ function _coordinate_issue_streams(v::PointInputView,laws,sink::Function;delay_h
                     _need(!seen[physical]&&p.index==expected[physical]==epoch&&p.issue==Adapter._shift(v.input.time[epoch],1),"B duplicate/wrong-origin barrier message")
                     payloads[physical]=p;seen[physical]=true;expected[physical]+=1
                     if all(seen)
-                        probe(:barrier_ready,0,epoch)
+                        calls.probe(:barrier_ready,0,epoch)
                         for recipe_index in 1:9;_barrier_payload(scope,payloads[recipe_index],recipe_index,epoch);end
                         current=scope.advance(payloads[1].issue);_count!(scope.state,:wind_advances)
                         if training_mask[epoch]||forecast_union_mask[epoch]
@@ -238,7 +245,7 @@ function _coordinate_issue_streams(v::PointInputView,laws,sink::Function;delay_h
                                 pending[recipe_index][epoch]=designs
                                 _count!(scope.state,:affine_recipe_groups,p.a_model_available ? 1 : 0)
                             end
-                            probe(:designs_ready,0,epoch)
+                            calls.probe(:designs_ready,0,epoch)
                         end
                         scope.state.pair_id=""
                         max_pending=max(max_pending,2*sum(length,pending));_need(max_pending<=18*(chunk+1),"B pending design bound exceeded")
@@ -258,7 +265,7 @@ function _coordinate_issue_streams(v::PointInputView,laws,sink::Function;delay_h
                         end
                         last_chunk[physical]=index
                     end
-                    for bi in 1:2;isempty(joined[bi])||sink(physical,bi,joined[bi]);end
+                    for bi in 1:2;isempty(joined[bi])||calls.sink(physical,bi,joined[bi]);end
                 elseif message isa _DoneMessage
                     _need(expected[physical]==v.source_hours+1&&last_chunk[physical]==v.source_hours&&isempty(pending[physical]),"B producer done before complete source/chunks")
                     results[physical]=message.result;done[physical]=true
@@ -282,7 +289,7 @@ function _coordinate_issue_streams(v::PointInputView,laws,sink::Function;delay_h
             end
             _need(all(istaskdone,tasks),"B producer Task escaped scope")
             _need(all(isnothing,offered),"B offered message reference escaped cleanup")
-            try probe(:cleanup_done,0,(;terminated_tasks=count(istaskdone,tasks),offered_slots_cleared=all(isnothing,offered),cleanup)) catch e;push!(errors,e);end
+            try calls.probe(:cleanup_done,0,(;terminated_tasks=count(istaskdone,tasks),offered_slots_cleared=all(isnothing,offered),cleanup)) catch e;push!(errors,e);end
         end
         _raise(errors)
         _need(epoch==v.source_hours+1&&all(isempty,pending),"B source/pending tail differs")

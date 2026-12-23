@@ -4,7 +4,7 @@
 #
 # Usage:
 #   SOLARSINDY_OUTPUT_ROOT=/explicit/run/root \
-#     julia --project=SolarSINDy.jl SolarSINDy.jl/validation/significance_tests.jl
+#     julia --project=. validation/significance_tests.jl
 
 using SolarSINDy
 using CSV

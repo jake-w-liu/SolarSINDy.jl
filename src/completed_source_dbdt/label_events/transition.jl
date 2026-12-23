@@ -30,7 +30,7 @@ function updated_score(state::SubscriberState,score)
     else
         values[head]=score;head=mod1(head+1,capacity)
     end
-    replace_fields(state;scores=Tuple(values),score_head=head,completed_scores=count)
+    replace_fields(state;scores=values,score_head=head,completed_scores=count)
 end
 function complete_score(window,bound)
     target=maximum(window.rates)
@@ -67,7 +67,7 @@ function prepare_time(owner::EventReplay,time::DateTime;observations=(),issues=(
     request_key=Tuple((Dates.value(r.issue),r.feature_row_id,reinterpret(UInt64,r.center),reinterpret(UInt64,r.scale)) for r in requests)
     context_key=(current.context.stream_id,current.context.protocol_id,current.context.mode,current.context.point_model_sha256,
         current.calibration.policy.ground_extra_ms,current.calibration.policy.omni_extra_ms,current.calibration.policy.label_extra_ms)
-    fingerprint=bytes2hex(sha256(codeunits(repr((context_key,Dates.value(time),Tuple(canonical_rows),request_key)))))
+    fingerprint=bytes2hex(sha256(Vector{UInt8}(repr((context_key,Dates.value(time),Tuple(canonical_rows),request_key)))))
     if same_clock
         fingerprint==current.last_fingerprint || throw(ArgumentError("transaction identity reused with different payload"))
         result=TimeResult(time,(),(),(),true)

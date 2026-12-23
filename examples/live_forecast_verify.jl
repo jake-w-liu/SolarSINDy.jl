@@ -2,7 +2,7 @@
 # Issue live Dst forecasts and verify locked predictions against future Dst.
 #
 # Usage:
-#   julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --wait
+#   julia --project=. examples/live_forecast_verify.jl --wait
 #
 # The forecast row is written before the target observation exists. Verification
 # only updates that row after the exact target timestamp appears in the Dst feed.
@@ -78,7 +78,7 @@ const OPERATIONAL_PRODUCT_HORIZONS = (1, 2, 3, 6)
 function _usage()
     return """
     Usage:
-      julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl [options]
+      julia --project=. examples/live_forecast_verify.jl [options]
 
     Modes:
       --issue                Issue and lock one future forecast row. This is the default.
@@ -1173,7 +1173,7 @@ function _read_live_state(path::AbstractString)
         checksum = get(envelope, "sha256", nothing)
         payload isa AbstractString || return nothing
         checksum isa AbstractString || return nothing
-        bytes2hex(sha256(codeunits(payload))) == checksum || return nothing
+        bytes2hex(sha256(Vector{UInt8}(payload))) == checksum || return nothing
         return JSON3.read(String(payload), Dict{String,Any})
     catch e
         e isa InterruptException && rethrow()
@@ -1185,7 +1185,7 @@ function _write_live_state!(path::AbstractString, state)
     state["fingerprint"] = _log_fingerprint(path)
     payload = JSON3.write(state)
     envelope = Dict{String,Any}(
-        "sha256" => bytes2hex(sha256(codeunits(payload))),
+        "sha256" => bytes2hex(sha256(Vector{UInt8}(payload))),
         "payload" => payload,
     )
     _atomic_json(_live_state_path(path), envelope)

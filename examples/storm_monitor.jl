@@ -2,7 +2,7 @@
 # storm_monitor.jl — Real-time geomagnetic storm monitor (Operational inertial-SINDy)
 #
 # Usage:
-#   julia --project=SolarSINDy.jl examples/storm_monitor.jl
+#   julia --project=. examples/storm_monitor.jl
 #
 # Fetches live solar wind data from NOAA SWPC, forward-integrates the
 # eleven-term SINDy-discovered Dst* equation at hourly cadence, and propagates a

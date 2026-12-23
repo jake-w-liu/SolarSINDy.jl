@@ -25,7 +25,7 @@
     # Calibrations cannot be mutated around a new owner, or after its snapshot.
     cal=calibration();owner=EventReplay(cal;start=I,subscribers=specs(),stream_id=STREAM,protocol_id=PROTOCOL)
     cal.chronological_scores[1]=1.0
-    @test owner.snapshot.calibration.chronological_scores==ntuple(_->0.0,9)
+    @test owner.snapshot.calibration.chronological_scores==zeros(9)
     @test_throws ArgumentError EventReplay(cal;start=I,subscribers=specs(),stream_id=STREAM,protocol_id=PROTOCOL)
 end
 

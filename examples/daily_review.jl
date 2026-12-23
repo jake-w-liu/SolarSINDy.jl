@@ -4,7 +4,7 @@ using Dates, HTTP, JSON3, SHA
 include(joinpath(@__DIR__, "live_log_lock.jl"))
 
 utc(t) = string(t)*"Z"
-digest(bytes) = bytes2hex(sha256(bytes))
+digest(bytes) = bytes2hex(sha256(Vector{UInt8}(bytes)))
 getpath(value, keys...) = isempty(keys) ? value :
     value isa AbstractDict ? getpath(get(value,first(keys),nothing),Base.tail(keys)...) : nothing
 

@@ -27,7 +27,7 @@ export CandidateSplit,
     prepare_selected_refit_input_archival,FitPublication,ValidationPins,
     read_completed_candidate,publish_generated_verification,read_completed_generated_candidate
 need(ok,message)=ok || throw(ArgumentError(message))
-digest(bytes)=bytes2hex(sha256(bytes))
+digest(bytes)=bytes2hex(sha256(Vector{UInt8}(bytes)))
 canonical(value;limit=131072)=R.canonical_bytes(value;limit)
 decode(bytes;limit=131072)=R.decode_canonical(bytes;limit)
 const MAX_ROWS=600000
@@ -39,7 +39,7 @@ const WORKER_PINS=Tuple(digest(read(joinpath(@__DIR__,name))) for name in WORKER
 function job_identity()
     root=realpath(pkgdir(SolarSINDy))
     for (name,pin) in zip(WORKER_NAMES,WORKER_PINS)
-        path=joinpath(@__DIR__,name);J._ordinary(path)
+        path=joinpath(realpath(@__DIR__),name);J._ordinary(path)
         need(J._same(realpath(path),joinpath(root,"research","dbdt_completed_source",name)) && digest(read(path))==pin,"candidate loaded worker changed")
     end
     digest(canonical(Dict("schema"=>"candidate_validation_job_closure_v1","workers"=>[

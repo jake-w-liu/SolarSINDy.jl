@@ -24,7 +24,7 @@ after the target observation arrives.
 From the repository root:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --wait
+julia --project=. examples/live_forecast_verify.jl --wait
 ```
 
 The script:
@@ -33,7 +33,7 @@ The script:
 - fetches the latest SWPC Kyoto Dst observation,
 - anchors the rolling Dst* state to the latest observed Dst,
 - forecasts a strictly future hourly Dst target,
-- appends the locked prediction to `SolarSINDy.jl/var/monitor/live_forecast_log.csv`,
+- appends the locked prediction to `var/monitor/live_forecast_log.csv`,
 - logs persistence, Burton, BurtonFull, O'Brien--McPherron, and SINDy
   predictions for the same target,
 - polls the Dst feed until the target observation appears,
@@ -43,16 +43,16 @@ The script:
 Available modes:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --issue
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --verify-pending
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --refresh-observations
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --backfill-baselines
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --replay-recent
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --replay-omni
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --fit-operational-calibration
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --campaign
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --summary
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --comparison-report
+julia --project=. examples/live_forecast_verify.jl --issue
+julia --project=. examples/live_forecast_verify.jl --verify-pending
+julia --project=. examples/live_forecast_verify.jl --refresh-observations
+julia --project=. examples/live_forecast_verify.jl --backfill-baselines
+julia --project=. examples/live_forecast_verify.jl --replay-recent
+julia --project=. examples/live_forecast_verify.jl --replay-omni
+julia --project=. examples/live_forecast_verify.jl --fit-operational-calibration
+julia --project=. examples/live_forecast_verify.jl --campaign
+julia --project=. examples/live_forecast_verify.jl --summary
+julia --project=. examples/live_forecast_verify.jl --comparison-report
 ```
 
 The comparison report scores every listed model on identical provider-published rows. It reports both the
@@ -177,9 +177,9 @@ Use `--replay-omni` for a longer research replay from a local extracted OMNI
 CSV without adding that large data file to git:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl \
+julia --project=. examples/live_forecast_verify.jl \
   --replay-omni \
-  --omni=paper_dst_superlearner/data/omni_extracted.csv \
+  --omni=/path/to/omni_extracted.csv \
   --omni-year-start=2024 \
   --omni-year-end=2025 \
   --replay-hours=4000 \
@@ -196,10 +196,10 @@ Use `--comparison-report` after `--verify-pending` to create the standard
 locked-live report:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl \
+julia --project=. examples/live_forecast_verify.jl \
   --comparison-report \
-  --log=SolarSINDy.jl/var/monitor/live_forecast_log.csv \
-  --report=SolarSINDy.jl/var/monitor/live_comparison_report.md
+  --log=var/monitor/live_forecast_log.csv \
+  --report=var/monitor/live_comparison_report.md
 ```
 
 The headline comparison uses the same target rows for the served center and its
@@ -294,23 +294,23 @@ as diagnostic boundaries rather than silently pooled away.
 Fit the calibration from a prior replay or locked live log:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl \
+julia --project=. examples/live_forecast_verify.jl \
   --fit-operational-calibration \
-  --table=SolarSINDy.jl/validation/output/operational/live_replay_144h.csv \
-  --operational-calibration=SolarSINDy.jl/validation/output/operational/inertial_sindy_calibration.csv \
+  --table=validation/output/operational/live_replay_144h.csv \
+  --operational-calibration=validation/output/operational/inertial_sindy_calibration.csv \
   --operational-ridge-grid=0,1,10,100,1000 \
   --operational-validation-fraction=0.15 \
   --operational-selector-margin=0.5
 ```
 
 The monitor's bundled point calibration and conformal sidecar live together in
-`SolarSINDy.jl/deploy/`. Replace them as a pair only after evaluating a new fit.
+`deploy/`. Replace them as a pair only after evaluating a new fit.
 
 For a longer research calibration, pair `--replay-omni` with the same fit
 command:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl \
+julia --project=. examples/live_forecast_verify.jl \
   --fit-operational-calibration \
   --table=/private/tmp/solar_operational_omni_replay_2024_2025.csv \
   --operational-calibration=/private/tmp/solar_operational_omni_calibration_2024_2025.csv \
@@ -329,12 +329,12 @@ by the deployed calibration), and `inertial_sindy_calibration_conformal.csv`
 Then run a calibrated replay or live issue:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl \
+julia --project=. examples/live_forecast_verify.jl \
   --replay-recent \
   --model=operational \
-  --operational-calibration=SolarSINDy.jl/validation/output/operational/inertial_sindy_calibration.csv \
+  --operational-calibration=validation/output/operational/inertial_sindy_calibration.csv \
   --replay-hours=144 \
-  --table=SolarSINDy.jl/validation/output/operational/live_replay_operational_144h.csv
+  --table=validation/output/operational/live_replay_operational_144h.csv
 ```
 
 The inertial-SINDy base calibration is not evidence of super-learner readiness by itself. It must be
@@ -421,9 +421,9 @@ To populate the horizon strata, build the conformal calibration table with
 multiple lead times via `--replay-horizons`:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl \
+julia --project=. examples/live_forecast_verify.jl \
   --replay-omni \
-  --omni=paper_dst_superlearner/data/omni_extracted.csv \
+  --omni=/path/to/omni_extracted.csv \
   --omni-year-start=2024 --omni-year-end=2025 \
   --replay-hours=4000 --replay-horizons=1,2,3,6 \
   --table=/private/tmp/solar_operational_omni_replay_multi.csv --table-limit=0
@@ -437,7 +437,7 @@ or archived OMNI data and is the data-dependent step, not a code step.
 
 ## Prospective super-learner interval shadow
 
-The deployed A3 shadow evaluates a causal location correction without changing
+The A3 shadow evaluates a causal location correction without changing
 the served super-learner point or interval. For each supported internal model step it
 uses the median of the trailing 24 matured, exact-identity signed residuals and
 requires 30 residuals before emitting endpoints. It scales the served lower and
@@ -446,6 +446,12 @@ configuration is logged under its own identity and SHA-256 digest and is bound
 to served-manifest digest
 `057aec0df488314cd682e212e9ba64233e2674a7c641d68b72aa729982093ede`.
 A row in warm-up records its history count and no endpoints.
+
+This digest belongs to an earlier bundle. The bundle in `deploy/dst_superlearner/`
+has another manifest digest, so its rows carry the status
+`unavailable:served_manifest_mismatch` and add no evidence to the A3 assessment.
+Evidence for the shipped bundle needs a separately registered trial, which is
+described at the end of this page.
 
 The dashboard can show collection progress, but the persisted audit is the
 source of truth for claim readiness. Regenerate it with:
@@ -497,17 +503,17 @@ live issuance path. See [EKF extension decision](ekf-overlay-decision.md).
 
 The long-running monitor, the dashboard/alerting server, and an out-of-process
 liveness watchdog are deployed as supervised services. On macOS they are launchd
-agents rendered from the tracked templates in `SolarSINDy.jl/deploy/`; on a
+agents rendered from the tracked templates in `deploy/`; on a
 Linux host they run from the systemd unit templates in the same directory, and on
 a container host as a supervised pair from
-`SolarSINDy.jl/deploy/docker-compose.yml`.
+`deploy/docker-compose.yml`.
 
 ### macOS launchd services
 
 Render and install all three services from the templates:
 
 ```bash
-SolarSINDy.jl/deploy/install_launchd.sh SolarSINDy.jl monitor dashboard watchdog
+deploy/install_launchd.sh . monitor dashboard watchdog
 ```
 
 The script resolves the stable juliaup shim (`~/.juliaup/bin/julia`), never a
@@ -710,4 +716,5 @@ jobs do not receive them. Re-render the selected jobs after changing their
 configuration. For systemd, supply the same three values through the reviewed
 unit environment or an environment file. For Compose, mount the config
 read-only at the same path in both services and pass all three values through
-an explicit override. The default templates select the existing A3 assessment.
+an explicit override. The default templates select the A3 assessment, which is
+pinned to an earlier bundle and collects no evidence for the shipped one.

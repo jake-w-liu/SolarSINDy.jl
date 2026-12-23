@@ -6,7 +6,7 @@ const EVOTREES_SOURCE_SHA256="f0d3511130a9a84ba4bce823bd47055fba2e11d368db3a0376
 function _trusted_evo_sha()
     library=Parent.EvoTrees
     _need(string(Base.pkgversion(library))=="0.18.7","installed EvoTrees version differs")
-    root=pkgdir(library);_ordinary(root;directory=true);paths=String["Project.toml"]
+    root=realpath(pkgdir(library));_ordinary(root;directory=true);paths=String["Project.toml"]
     for name in ("src","ext")
         directory=joinpath(root,name);_ordinary(directory;directory=true)
         for (current,dirs,files) in walkdir(directory;follow_symlinks=false)

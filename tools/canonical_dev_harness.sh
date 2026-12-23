@@ -144,16 +144,17 @@ while IFS= read -r toml; do
         fi
     fi
 
-    ALL_JL="$(find "$PKG_DIR" -path "$PKG_DIR/.git" -prune -o -type f -name "*.jl" -print 2>/dev/null | sort)"
+    ALL_JL="$(cd -- "$PKG_DIR" && find . -path ./.git -prune -o -type f -name "*.jl" -print 2>/dev/null | sort)"
     if [ -n "$ALL_JL" ] && has_julia; then
-        while IFS= read -r file; do
-            [ -n "$file" ] || continue
-            if julia --startup-file=no -e 'using SHA; helper = ARGS[1]; body = read(helper); bytes2hex(sha256(body)) == "f1c342450194b97fe5033e2ac11b98218b229af0db89599abc1c8ade0c6f54fc" || error("strict Julia syntax helper bytes changed"); Base.include_string(Main, String(body), helper); exit(StrictJuliaSyntax.main(ARGS[2:end]))' "$(dirname -- "${BASH_SOURCE[0]}")/verify-julia-syntax.jl" "$file" >/dev/null 2>&1; then
-                note_pass "parse ok: ${file#$PROJECT_DIR/}"
-            else
-                note_fail "parse failed: ${file#$PROJECT_DIR/}"
-            fi
-        done <<< "$ALL_JL"
+        # One Julia process reads the list from standard input, because Windows limits the length of a
+        # command. The paths are relative, because a Windows Julia cannot open Git Bash paths (/c/...).
+        SYNTAX_HELPER="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/verify-julia-syntax.jl"
+        if SYNTAX_LOG="$(cd -- "$PKG_DIR" && printf '%s\n' "$ALL_JL" | julia --startup-file=no -e 'using SHA; helper = ARGS[1]; body = read(helper); bytes2hex(sha256(body)) == "f1c342450194b97fe5033e2ac11b98218b229af0db89599abc1c8ade0c6f54fc" || error("strict Julia syntax helper bytes changed"); Base.include_string(Main, String(body), helper); exit(StrictJuliaSyntax.main(readlines(stdin)))' "$SYNTAX_HELPER" 2>&1)"; then
+            note_pass "$(printf '%s\n' "$ALL_JL" | wc -l | tr -d ' ') Julia files parse"
+        else
+            printf '%s\n' "$SYNTAX_LOG" | sed -n '1,80p' | sed 's/^/    /'
+            note_fail "Julia syntax check failed"
+        fi
     fi
 
     # Bundled application suites (for example app/test) ship inside the package and are run by the
@@ -255,7 +256,14 @@ if [ -d "$PROJECT_DIR/paper_dst_superlearner/data" ]; then
     if [ "$CSV_COUNT" -gt 0 ]; then
         note_pass "$CSV_COUNT CSV data files found"
         if "$PROJECT_DIR/.agents/scripts/csv-audit.sh" "$PROJECT_DIR/paper_dst_superlearner/data" >/tmp/dev-harness-csv.log 2>&1; then
-            note_pass "CSV audit completed"
+            CSV_SUMMARY="$(tail -n 1 /tmp/dev-harness-csv.log | sed 's/^=== SUMMARY: //; s/ ===$//')"
+            if [ "${CSV_SUMMARY##*, }" = "0 issues found" ]; then
+                note_pass "CSV audit: $CSV_SUMMARY"
+            else
+                awk '/^---/ { file = $0; gsub(/^--- | ---$/, "", file) }
+                     /WARNING/ { sub(/^ *WARNING: /, ""); print "    " file ": " $0 }' /tmp/dev-harness-csv.log | sed -n '1,80p'
+                note_warn "CSV audit: $CSV_SUMMARY"
+            fi
         else
             sed -n '1,80p' /tmp/dev-harness-csv.log | sed 's/^/    /'
             note_fail "CSV audit failed"

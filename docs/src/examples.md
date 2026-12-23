@@ -4,12 +4,12 @@
 
 The dedicated forecasting example is:
 
-- `SolarSINDy.jl/examples/storm_monitor.jl`
+- `examples/storm_monitor.jl`
 
 Run it from the repository root:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/storm_monitor.jl
+julia --project=. examples/storm_monitor.jl
 ```
 
 This example:
@@ -30,11 +30,11 @@ To issue a forecast now and verify it when the future Kyoto Dst observation
 arrives:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --wait
+julia --project=. examples/live_forecast_verify.jl --wait
 ```
 
 The script writes locked prediction rows to
-`SolarSINDy.jl/var/monitor/live_forecast_log.csv` before the target observation exists,
+`var/monitor/live_forecast_log.csv` before the target observation exists,
 then updates the same row with the observed Dst and residual after the target
 hour is published. It also logs persistence, Burton, BurtonFull, and
 O'Brien--McPherron baselines for the same target.
@@ -47,10 +47,10 @@ which operational stage produced each row.
 Other useful modes:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --issue
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --verify-pending
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --backfill-baselines
-julia --project=SolarSINDy.jl SolarSINDy.jl/examples/live_forecast_verify.jl --summary
+julia --project=. examples/live_forecast_verify.jl --issue
+julia --project=. examples/live_forecast_verify.jl --verify-pending
+julia --project=. examples/live_forecast_verify.jl --backfill-baselines
+julia --project=. examples/live_forecast_verify.jl --summary
 ```
 
 ## Synthetic Discovery Example
@@ -76,18 +76,31 @@ reloads its immutable model, checks as-of causality, and recovers two nonnegativ
 gains from independently specified Brownian interval targets using the computed
 mean-only affine design. It consumes no actual archive or forecast outcomes.
 
-The paper-style workflows live in `validation/`, not `examples/`.
+The paper-style workflows live in `validation/`, not `examples/`. They write every
+table and figure below one folder, which `SOLARSINDY_OUTPUT_ROOT` must name. Create a
+new folder and copy the frozen OMNI extraction to
+`<folder>/data/source/omni_extracted.csv`. The scripts stop when the SHA-256 of this
+file differs from the value in `validation/canonical_provenance.jl`. Run them in this
+order, because later scripts read the tables of earlier ones:
 
-Common scripts:
+1. `validation/download_omni.jl`, which builds the storm catalog from this extraction
+2. `validation/real_data_discovery.jl`
+3. `validation/significance_tests.jl`
+4. `validation/phase_dependent_discovery.jl`
+5. `validation/coupled_discovery.jl`
+6. `validation/phase_sensitivity.jl`
+7. `validation/synthetic_equation_recovery.jl`
+8. `validation/synthetic_robustness.jl`
+9. `validation/generate_ensemble_draws.jl`, which writes the ensemble tables that the
+   figures read
+10. `validation/canonical_figure_generation.jl`
+11. `validation/artifact_closure.jl`, which checks that every table and figure is present
+    and comes from its script
 
-- `SolarSINDy.jl/validation/download_omni.jl`
-- `SolarSINDy.jl/validation/real_data_discovery.jl`
-- `SolarSINDy.jl/validation/phase_dependent_discovery.jl`
-- `SolarSINDy.jl/validation/coupled_discovery.jl`
-- `SolarSINDy.jl/validation/generate_real_figures.jl`
-
-Example command:
+The first two commands, from the repository root:
 
 ```bash
-julia --project=SolarSINDy.jl SolarSINDy.jl/validation/real_data_discovery.jl
+export SOLARSINDY_OUTPUT_ROOT=/path/to/new-folder
+julia --project=. validation/download_omni.jl
+julia --project=. validation/real_data_discovery.jl
 ```

@@ -211,7 +211,7 @@ function audit(plan_path,expected_plan_sha)
             check(String(point.key)==repr(reference_key(original["input_sha256"],point.row,h,start)),"A-join serialized key differs")
         end
         keys=[reference_key(original["input_sha256"],i,h,start) for i in cohort.a_join]
-        check(bytes2hex(sha256(repr(keys)))==item["a_join_keys_sha256"],"independent complete A-join keyset digest differs")
+        check(bytes2hex(sha256(Vector{UInt8}(repr(keys))))==item["a_join_keys_sha256"],"independent complete A-join keyset digest differs")
         joined_score=R.metrics(joined.prediction,joined.target)
         R.verify_metric(joined_score,item["a_join_metric"])
         R.verify_metric(candidates[chosen].metric,item["original_selected_grid_metric"])

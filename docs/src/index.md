@@ -58,8 +58,8 @@ println(prediction_efficiency(Dst_pred, swd.Dst_star))
 
 The realtime forecasting example is not hidden in the validation pipeline. It is provided directly in:
 
-- `SolarSINDy.jl/examples/storm_monitor.jl`
-- `SolarSINDy.jl/examples/live_forecast_verify.jl`
+- `examples/storm_monitor.jl`
+- `examples/live_forecast_verify.jl`
 
 The forecasting paths:
 

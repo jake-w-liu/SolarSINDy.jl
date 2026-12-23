@@ -41,8 +41,8 @@ executor; it is not an actual-reference entry point. Generated reference outputs
 are validation-only deterministic reconstructions, never restoration of absent
 original model bytes or evidence of novel/better/operational forecasting.
 
-The package suite includes the original 200 loader/reference assertions, process
-identity and metadata-schema regressions, and independent clock/cohort/grid
-oracles. The full original native source-generated grid regressions require the
-externally admitted original runtime/source/native assets. Do not infer those
-native fitting gates from an ordinary package run or invent replacement assets.
+The package suite runs the independent reader and mean-scale oracles, the scalar
+tree replay, and the clock, cohort and selection oracles of the reference import.
+The full original native source-generated grid regressions require the externally
+admitted original runtime/source/native assets. Do not infer those native fitting
+gates from an ordinary package run or invent replacement assets.

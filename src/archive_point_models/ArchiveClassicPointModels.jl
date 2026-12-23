@@ -188,11 +188,15 @@ function predict(model::NumericModel,X::AbstractMatrix{Float64})
     end
     need(all(isfinite,result),"classic prediction overflow");result
 end
+# A tuple type contains its length. One unspecialized copy serves models of every size.
+function _list(@nospecialize(x::Tuple),::Type{E}) where E
+    values=Vector{E}(undef,length(x));for i in eachindex(values);values[i]=x[i];end;values
+end
 function _object(model)
     Dict("schema"=>"archive_classic_point_model_v1","recipe"=>R.decode_canonical(Vector{UInt8}(codeunits(model.recipe.json));limit=16384),
-        "mode"=>String(model.mode),"cuts"=>[[bits(x) for x in c] for c in model.cuts],
-        "trees"=>[Dict("feature"=>collect(t.feature),"threshold"=>Int.(t.threshold),"left"=>collect(t.left),
-            "right"=>collect(t.right),"value"=>[bits(x) for x in t.value]) for t in model.trees],
+        "mode"=>String(model.mode),"cuts"=>[bits.(_list(c,Float64)) for c in _list(model.cuts,Tuple)],
+        "trees"=>[Dict("feature"=>_list(t.feature,Int),"threshold"=>_list(t.threshold,Int),"left"=>_list(t.left,Int),
+            "right"=>_list(t.right,Int),"value"=>bits.(_list(t.value,Float64))) for t in _list(model.trees,NumericTree)],
         "intercept"=>bits(model.intercept),"center"=>[bits(x) for x in model.center],
         "scale"=>[bits(x) for x in model.scale],"coefficients"=>[bits(x) for x in model.coefficients])
 end

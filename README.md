@@ -145,6 +145,19 @@ julia --project=. validation/operational/operational_readiness_audit.jl \
   --write-report --require-api --require-fresh
 ```
 
+These checks read tables that the repository does not contain. The scripts that write
+them are also in `validation/operational/`. Most of them read an OMNI extraction, whose
+path `SOLARSINDY_OMNI_EXTRACTED` gives. Run them in the order named here. Both identity
+checks need `analog_base_table.jl`. Set
+`SOLARSINDY_ANALOG_STATIC_STACK=deploy/static_stack.csv` for this script, because it
+stops without the static-stack weights. The super-learner check then needs
+`superlearner_rolling.jl`, `superlearner_learn.jl` and
+`superlearner_build_deploy.jl --folds=2025`, each with `JULIA_NUM_THREADS=8`. The
+readiness audit needs the logs of the running monitor and the output of
+`operational_replay.jl`, `operational_broad_replay.jl`, `operational_gscale_replay.jl`,
+`noaa_kp_forecast_replay.jl`, `temerin_dst_archive_replay.jl` and
+`inertial_sindy_issue_identity.jl`.
+
 ## Live monitor
 
 The daemon issues immutable forecasts at 1/2/3/6 h (or the shifted step set when
@@ -157,8 +170,8 @@ unchanged quicklook value was first received during its hour, the first
 post-hour receipt adds mature evidence without rewriting the scored CSV row.
 Later identical mature receipts do not add duplicate evidence.
 
-Key environment variables (full list: `bin/solarsindy help`, template
-[`deploy/solarsindy.env.example`](deploy/solarsindy.env.example)):
+Key environment variables (`bin/solarsindy help` and the template
+[`deploy/solarsindy.env.example`](deploy/solarsindy.env.example) name others):
 
 | Variable | Purpose |
 |---|---|
@@ -172,8 +185,11 @@ Key environment variables (full list: `bin/solarsindy help`, template
 | `SOLARSINDY_NO_OPEN=1` | never auto-open the browser |
 
 The hot log is capped and rolls mature rows into an append-only cold archive;
-daemon logs are ring-rotated. `var/monitor/source_cache/` (raw feed receipts)
-grows unboundedly — prune it periodically.
+daemon logs are ring-rotated. The raw feed receipts in
+`var/monitor/source_cache/issue_inputs/` grow by about 4 MB per issue. Move old
+issues to other storage when disk space runs short. The monitor trims
+`var/monitor/source_cache/external_dst_snapshots/` itself. Never remove files there by
+hand, because every new snapshot capture stops when a logged raw file is missing.
 
 ## Dashboard
 
@@ -225,8 +241,8 @@ out = operational_inertial_sindy_predict(calop, core_point, core_ci05, core_ci95
 ## Development
 
 ```bash
-julia --project=SolarSINDy.jl -e 'using Pkg; Pkg.test()'         # test suite
-julia --project=SolarSINDy.jl/docs -e 'include("SolarSINDy.jl/docs/make.jl")'  # docs
+julia --project=. -e 'using Pkg; Pkg.test()'       # test suite
+julia --project=docs -e 'include("docs/make.jl")'  # docs
 ```
 
 - Tests use independent oracles (analytical, conservation, regression). A few
@@ -234,8 +250,9 @@ julia --project=SolarSINDy.jl/docs -e 'include("SolarSINDy.jl/docs/make.jl")'  #
   registered as skipped, or as failures with
   `SOLARSINDY_REQUIRE_LOCAL_ARTIFACTS=1`.
 - Research scripts live under `validation/` (`real_data_discovery.jl`,
-  `generate_ensemble_draws.jl`, `run_validation.jl`, …). The package app has its
-  own environment (`app/Project.toml`) and tests (`app/test/runtests.jl`).
+  `generate_ensemble_draws.jl`, …). The [examples page](docs/src/examples.md) gives
+  their setup and order. The package app has its own environment (`app/Project.toml`)
+  and tests (`app/test/runtests.jl`).
 - The root `Manifest.toml` is generated locally and is not tracked; `app/` and `docs/`
   track theirs. The seeded ensemble tables of the published paper reproduce exactly on
   Julia 1.12.6. Julia 1.13 draws different random permutations from the same seed.
@@ -276,16 +293,6 @@ status for a separately reviewed frozen producer and store.
 ## Research artifact identifiers
 
 Clocked research identifiers use an explicit module context for their typed representation. Caller imports, including an absent or shadowed `DateTime` name in `Main`, do not change model identifiers, replay fingerprints, or reference-row key digests. Saved bundles remain bound to their recorded implementation sources.
-
-## Initial candidate research executor
-
-The separate [initial L0 executor](tools/actual_a_chain/README.md) consumes an
-audited reference and raw input prefix, streams nine physical settings and fits
-their eighteen fixed gain configurations with complete disk design records.
-Saved model, checkpoint, point and selection outputs support pinned readback
-without new gain fitting. Actual execution requires its own exact-source
-qualification and stage permit. This initial stage does not perform final
-refitting, L1 experiments, exposed-test scoring or serving promotion.
 
 ## Completed-source minute replay
 

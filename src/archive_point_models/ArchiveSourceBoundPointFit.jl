@@ -53,7 +53,7 @@ struct ExpectedFit
     end
 end
 function _source_files()
-    paths=Pair{String,String}[];root=joinpath(pkgdir(ROOT),"src");J._ordinary(root;directory=true)
+    paths=Pair{String,String}[];root=realpath(joinpath(pkgdir(ROOT),"src"));J._ordinary(root;directory=true)
     for (directory,dirs,files) in walkdir(root;follow_symlinks=false)
         J._ordinary(directory;directory=true)
         for name in dirs;J._ordinary(joinpath(directory,name);directory=true);end

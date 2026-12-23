@@ -6,20 +6,37 @@ const FIT_HEADER_INTEGER_ORACLES=(
     (:informative_origins,0,500000),(:fit_scalar_rows,0,1000000),
     (:storm_scalar_rows,0,1000000),(:data_bytes,16,536870912),(:mask_bytes,1,536870912))
 
-function fit_header_grammar_checks(root,result)
-    a=result.admission;stage=result.stage.directory
+# One raw-source replay of the stage with an empty certificate ledger. The checks of
+# the fit entry read it first; the checks that enter certificates follow.
+function stage_proof(result)
+    stage=result.stage.directory;basis=joinpath(stage,"basis")
     laws=ntuple(2) do i
         path=joinpath(stage,"laws","beta-$((5,20)[i])")
         T.D.load_model(path;expected_manifest_sha256=T._sha(read(joinpath(path,"MANIFEST.json"))))
     end
-    replay()=P._verify_basis(a.view,laws,joinpath(stage,"basis");expected_manifest_sha256=T._sha(read(joinpath(stage,"basis/manifest.json"))),expected_sources=P.source_identity(),chunk_hours=7)
-    proof=replay();panel=P._read_verified_panel(proof,a.view,1,1)
+    P._verify_basis(result.admission.view,laws,basis;expected_manifest_sha256=T._sha(read(joinpath(basis,"manifest.json"))),expected_sources=P.source_identity(),chunk_hours=7)
+end
+function fit_header_grammar_checks(root,result,proof)
+    a=result.admission;stage=result.stage.directory;panel=P._read_verified_panel(proof,a.view,1,1)
+    fit=joinpath(stage,"fits/setting-1")
+    header=plain(JSON3.read(read(joinpath(fit,"manifest.json"))))
+
+    # Public fit-entry negatives use the replay while its certificate ledger is
+    # empty. A stale or conflicting certificate cannot reject them.
+    @test isempty(proof.certificates)
+    for (field,lo,hi) in FIT_HEADER_INTEGER_ORACLES
+        for (kind,value) in (("bool",false),("float",Float64(lo)),("string",string(lo)),("below",lo-1),("above",hi+1))
+            clone=joinpath(root,"public-fit-"*String(field)*"-"*kind);cp(fit,clone)
+            data=deepcopy(header);data[String(field)]=value;body=T._bytes(data);write(joinpath(clone,"manifest.json"),body)
+            @test_throws ArgumentError P.fit_point_gains_from_input(clone;expected_manifest_sha256=T._sha(body),expected_sources=P.source_identity(),expected_context=panel.training.binding,view=a.view,basis=panel)
+            @test isempty(proof.certificates)
+        end
+    end
+
     context=B.BInitialPointFits._export_context(a,panel)
     bundle=joinpath(stage,"models/setting-1")
     loaded=P.load_point_bundle(bundle;expected_manifest_sha256=T._sha(read(joinpath(bundle,"manifest.json"))),expected_sources=P.source_identity(),expected_binding=context)
-    fit=joinpath(stage,"fits/setting-1")
     @test B.BInitialPointFits._verify_fit_input_readback(fit,loaded.model,panel,a.view,T.settings()[1])===nothing
-    header=plain(JSON3.read(read(joinpath(fit,"manifest.json"))))
 
     # Every modified header gets a matching new model identity and fit pin.
     # These negatives therefore cannot pass merely by tripping the old pin.
@@ -36,19 +53,6 @@ function fit_header_grammar_checks(root,result)
         @test read(joinpath(clone,"joint-fit.bin"))==read(joinpath(fit,"joint-fit.bin"))
         @test read(joinpath(clone,"fit-mask.ascii"))==read(joinpath(fit,"fit-mask.ascii"))
         @test_throws ArgumentError B.BInitialPointFits._verify_fit_input_readback(clone,model,panel,a.view,T.settings()[1])
-    end
-
-    # Public fit-entry negatives use a fresh independent replay with an empty
-    # certificate ledger. A stale or conflicting certificate cannot reject them.
-    fresh=replay();freshpanel=P._read_verified_panel(fresh,a.view,1,1)
-    @test isempty(fresh.certificates)
-    for (field,lo,hi) in FIT_HEADER_INTEGER_ORACLES
-        for (kind,value) in (("bool",false),("float",Float64(lo)),("string",string(lo)),("below",lo-1),("above",hi+1))
-            clone=joinpath(root,"public-fit-"*String(field)*"-"*kind);cp(fit,clone)
-            data=deepcopy(header);data[String(field)]=value;body=T._bytes(data);write(joinpath(clone,"manifest.json"),body)
-            @test_throws ArgumentError P.fit_point_gains_from_input(clone;expected_manifest_sha256=T._sha(body),expected_sources=P.source_identity(),expected_context=freshpanel.training.binding,view=a.view,basis=freshpanel)
-            @test isempty(fresh.certificates)
-        end
     end
 
     envelope=plain(JSON3.read(read(a.envelope_path)))

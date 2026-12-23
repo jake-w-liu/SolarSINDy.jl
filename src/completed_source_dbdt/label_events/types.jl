@@ -60,7 +60,7 @@ struct SubscriberState
     resolved::Tuple
     misses::Tuple
     previous::Tuple
-    scores::Tuple
+    scores::Vector{Float64}
     score_head::Int
     attempted::Int
     issued_bounds::Int
@@ -129,9 +129,10 @@ end
 """
     EventReplay(calibration; start, subscribers, stream_id, protocol_id, grace_ms=0)
 
-Create a single-owner synthetic event state. Calibration is copied into immutable
-tuples. Live windows/source memory are policy/grace bounded; returned full replay
-logs grow separately with the stream. Concurrent mutation is unsupported.
+Create a single-owner synthetic event state. Calibration scores are copied, and the
+replay never changes them in place. Live windows/source memory are policy/grace
+bounded; returned full replay logs grow separately with the stream. Concurrent
+mutation is unsupported.
 """
 mutable struct EventReplay
     snapshot::Snapshot
@@ -153,14 +154,14 @@ mutable struct EventReplay
         retention=Base.Checked.checked_add(Base.Checked.checked_mul(Base.Checked.checked_add(period,1),MINUTE_MS),grace)
         capacity=Base.Checked.checked_add(period,Base.Checked.checked_add(cld(grace,MINUTE_MS),1))
         D.shifted(start,-retention)
-        cal=(;chronological_scores=Tuple(calibration.chronological_scores),sorted_scores=Tuple(calibration.sorted_scores),
+        cal=(;chronological_scores=copy(calibration.chronological_scores),sorted_scores=copy(calibration.sorted_scores),
              policy=calibration.policy,mode=calibration.mode,point_model_sha256=calibration.point_model_sha256,purpose=calibration.purpose)
         context=(;stream_id=String(stream_id),protocol_id=String(protocol_id),policy=cal.policy,mode=cal.mode,
             point_model_sha256=cal.point_model_sha256,availability_kind=D.AVAILABILITY,
             measured_receipts_available=false,source_bound_provenance_verified=false)
         states=Tuple(begin
             slots=spec.kind===:phase ? (spec.phase_period===:safe ? safe_terminal_period(start,cal.policy;grace_ms=grace) : period) : 1
-            scores=spec.rolling_capacity==0 ? cal.sorted_scores : Tuple(cal.chronological_scores[max(1,length(cal.chronological_scores)-spec.rolling_capacity+1):end])
+            scores=spec.rolling_capacity==0 ? cal.sorted_scores : cal.chronological_scores[max(1,length(cal.chronological_scores)-spec.rolling_capacity+1):end]
             SubscriberState(spec,slots,ntuple(_->spec.nominal,slots),ntuple(_->0,slots),ntuple(_->0,slots),
                 ntuple(_->0,slots),scores,1,0,0,0,0)
         end for spec in specs)

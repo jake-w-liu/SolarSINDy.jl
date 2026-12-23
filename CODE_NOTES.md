@@ -65,6 +65,16 @@ before it was changed.
 | Rate-guard selection | The storms to be left out of the test row were given by identifiers that match no storm of the broad replay, so the row repeated the full test split. | The storms are found from their issue hours. |
 | Static stack replays | A replay rebuilt without a frozen file was written with new column names, so its digest could never match. | It is written with the recorded names and must reproduce the digest. |
 | Test suite | Two point-fit stages fail when Julia has more than one thread. | The suite then runs in a child process with one thread. |
+| Completed-source event replay | The calibration scores were kept in tuples. The type of a tuple contains its length, so every calibration size was compiled anew: 4,000 scores needed more than three minutes and 3.6 GB. | The scores are kept in vectors. A replay with 130,000 scores takes seconds, and its events are the same. |
+| Random-forest point models | The first encoding compiled methods for every distinct tree size, which took up to 90 s for one model. | One helper copies the nodes of trees of every size. The encoded bytes are the same. |
+| Source checks of the point fits and the candidate validation | A package or library folder that lies below a linked folder was rejected. | The folder is resolved before its files are checked for links. |
+| Digests of long texts | In Julia 1.12.6 the SHA-256 time of a `String` grows with the square of its length: 5.5 s for a daily review of 1.2 MB, and minutes for an artifact member of the allowed 8 MB. | These texts are hashed as byte vectors. The digests are the same. |
+| Prospective CME monitor | With HTTP 1 a refused connection raised an undefined name and ended the collection. A connection that timed out, or that was cut after the request, was not recognised either. | The connection errors are those that the loaded HTTP version defines, and the causes of failed read and write tasks are examined. |
+| Launchd installation | Six documented settings were ignored without a message. | The installer names every setting that the service files do not carry. |
+| Interval calibration split | `deploy/inertial_sindy_calibration_split.csv` had other line ends than the file whose digest is recorded, so the readiness audit failed. | The recorded bytes are restored. |
+| Development check | Julia was started once for every source file, and CSV warnings counted as passed. | One process reads all files and names every file that does not parse. CSV warnings are shown. |
+| Duration models | A duration model was passed by value. A function that copies its 490 counts took up to three minutes to compile, and the point coordinator was compiled again for every caller. The point training test spent most of its time there. | The model is passed by reference, and the coordinator is compiled once. The results are the same. |
+| Unused files | No tracked code ran the initial A tool (`tools/actual_a_chain`), its tests and eleven further files. | They are removed. The contract whose digest every interval bundle records is kept as `docs/INTERVAL_MEAN_ADAPTER_CONTRACT.md`. |
 
 Two options were added to the archive chain. Both are off by default, and the
 default output is unchanged. They answer questions about the reported comparison.
