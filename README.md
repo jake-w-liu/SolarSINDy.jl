@@ -39,6 +39,9 @@ A new storm forecast service is being built. These parts of it are finished and 
   the next three days from the coronal mass ejections that NASA has catalogued, their simulated arrival and the present state
   near the Earth. `julia --project=. examples/cme_storm_outlook.jl` prints the outlook of this moment. See
   [the method and its tests](docs/src/cme-storm-odds.md).
+- **Limits for the ground field** (`GroundRate`). They say how fast the magnetic field will change at fourteen observatories
+  during the next thirty minutes, as limits that hold with a stated probability. See
+  [the method and its tests](docs/src/ground-rates.md).
 
 ## Requirements
 

@@ -60,7 +60,8 @@ include("superlearner_serving.jl")
 
 include("cme_storm_odds/CMEStormOdds.jl")
 include("cme_storm_odds/LiveInputs.jl")
-export CMEStormOdds, LiveInputs
+include("ground_rates/GroundRate.jl")
+export CMEStormOdds, LiveInputs, GroundRate
 include("interval_mean_forecaster/IntervalMeanForecaster.jl")
 export IntervalMeanForecaster
 include("duration_conditioned_forcing.jl")

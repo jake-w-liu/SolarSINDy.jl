@@ -128,6 +128,31 @@ A change has to respect these points:
   part never stops the outlook, and the outlook names it.
 - Every request uses the client name `space-weather-client/1.0` and tells nothing about the user.
 
+## Limits for the rate of change of the ground field (26 December 2026)
+
+`src/ground_rates/GroundRate.jl` forecasts the largest one-minute rate of change of the ground field
+during the next thirty minutes at fourteen observatories. The page `docs/src/ground-rates.md` explains
+the method and its tests. The monitor and the dashboard do not use it yet.
+
+| File | Content |
+|---|---|
+| `src/ground_rates/features.jl` | the 151 inputs, and the rules for faulty instruments on the ground and at L1 |
+| `src/ground_rates/trees.jl` | evaluation of the trees |
+| `deploy/ground_rates/model.txt` | the fitted model as text: 1,600 trees for the centre and 600 for the spread |
+| `test/reference/ground_rates/` | recorded data of single days, inputs from a separate program in Python and forecasts of LightGBM |
+
+The trees were fitted in Python with LightGBM. These programs are not in the repository yet.
+
+A change has to respect these points:
+
+- Nothing later than one minute before the issue is read from the ground, and nothing later than five
+  minutes before it from L1. The model was fitted with these delays.
+- The model file and `features.jl` belong together. The file names its inputs, and the program refuses
+  a file with an unknown one.
+- `Corrector` needs the time between two forecasts, because its step was chosen for one forecast every minute.
+- The learned shifts stay between `LOWEST_SHIFT` and `HIGHEST_SHIFT`. Without these bounds a month of data from an
+  instrument that stands still lowers the limits so far that they fail for more than a week afterwards.
+
 ## Archival shared replay implementation (28 October 2026)
 
 The new source_bound_archival_replay module connects separately reverified

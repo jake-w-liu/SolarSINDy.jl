@@ -54,6 +54,18 @@ expected values come from four sources:
 pandas, so `Pkg.test()` does not run it. A second program, written for this check, repeated the fit
 from the same tables. Its parameters agree with the served ones within 0.0011 of their standard errors.
 
+## Limits for the rate of change of the ground field (26 December 2026)
+
+`test_ground_rates.jl` needs no network. It compares all 151 inputs with those of a separate program in
+Python and the forecasts with LightGBM on recorded data. The other expected values come from calculations by
+hand, or from statements that must hold: limits and chances belong together, nothing later than the stated
+delays is read, and a missing value never stops a forecast.
+
+An independent check had planted 45 mistakes in the module and in a live program around it. Five of those in the module
+passed the tests. There is now a test for each of them, and all five are found.
+The same check had found that the online correction had no bounds. The tests now follow it through thirty days of an instrument that
+stands still and of one that is noisy.
+
 ## Current essential-suite verification (18 November 2026)
 
 Historical certificate, frozen-source and fixed-count requirements below are

@@ -14,6 +14,7 @@ makedocs(
     pages = [
         "Home" => "index.md",
         "Storm Odds of Coronal Mass Ejections" => "cme-storm-odds.md",
+        "Rate of Change of the Ground Field" => "ground-rates.md",
         "API Reference" => [
             "Core API" => "api.md",
             "Interval-Mean Forecaster" => "interval-mean-forecaster.md",

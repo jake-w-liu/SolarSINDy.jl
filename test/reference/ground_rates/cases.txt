@@ -1,0 +1,5 @@
+# name issue; ground.bin: Int32, minute x (X,Y) x station x case [0.01 nT, -2147483648 = missing]; wind.bin: Float32, minute x (Bx By Bz Bt V N T X) x case; both start 1600 min before the issue and hold 1640 min
+shock_ahead 2024-03-24T14:20:00
+quiet 2023-04-10T03:00:00
+storm 2023-04-24T02:30:00
+plasma_gap 2024-08-12T12:00:00
