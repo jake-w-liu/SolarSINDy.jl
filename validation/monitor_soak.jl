@@ -270,7 +270,7 @@ function monitor_soak_main()
             mkpath(dirname(abspath(csv_path)))
             sample_table = DataFrame(samples)
             insertcols!(sample_table, 1, :input_source => fill(setup.source, nrow(sample_table)))
-            CSV.write(csv_path, sample_table)
+            write_table(csv_path, sample_table)
         end
 
         println("monitor soak: PASS input=$(setup.source) batches=$batches warmup=$warmup sample_every=$sample_every")

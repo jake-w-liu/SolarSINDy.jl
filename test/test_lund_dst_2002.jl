@@ -1,10 +1,9 @@
-using Test, JSON3
+using Test, JSON
 using SolarSINDy
 
 @testset "Published Lund 2002 reference kernel" begin
     model = SolarSINDy.LundDst2002
-    oracle = JSON3.read(read(joinpath(@__DIR__, "lund_dst_2002_oracle.json")),
-                        Dict{String,Any})
+    oracle = JSON.parse(read(joinpath(@__DIR__, "lund_dst_2002_oracle.json")); dicttype=Dict{String,Any})
     @test model.initial_state() == (0.39, 0.22, -0.83, 0.14)
     previous = model.initial_state()
     for row in oracle["rows"]

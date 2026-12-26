@@ -1,6 +1,7 @@
 module OperationalBroadReplayTests
 
 using Test
+using SolarSINDy: write_table
 using DataFrames
 using Dates
 
@@ -38,7 +39,7 @@ using Main.LocalArtifactGate: local_artifact_available
         legacy[!, :min_dst_time] = cat.min_dst_star_time
         mktempdir() do directory
             path = joinpath(directory, "legacy_catalog.csv")
-            CSV.write(path, legacy)
+            write_table(path, legacy)
             @test_throws ErrorException load_storm_catalog(path)
         end
     end

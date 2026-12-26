@@ -2,7 +2,8 @@ module LiveReceiptMaturity
 
 export snapshot_report, publish_report, trusted_claim_cohort, report_payload, verify_publication
 
-using Dates,SHA,JSON3,CSV,DataFrames,Statistics
+using Dates,SHA,JSON,CSV,DataFrames,Statistics
+using SolarSINDy: read_table
 include(joinpath(@__DIR__,"live_observation_evidence.jl"))
 using .LiveObservationEvidence
 const E=LiveObservationEvidence
@@ -13,7 +14,7 @@ const CURRENT_MODEL="dst-superlearner+sindyfloor+conformal"
 const SUPPORTED_STEPS=(1,2,3,4,6,7)
 const COMPARATORS=(persistence=:persistence_dst_nt,burton=:burton_dst_nt,
     burton_full=:burton_full_dst_nt,obrien=:obrien_dst_nt,sindy_core=:sindy_core_pred_dst_nt)
-bytes(x)=Vector{UInt8}(codeunits(JSON3.write(JSON3.read(JSON3.write(x)))))
+bytes(x)=E._bytes(x)
 digest(x)=bytes2hex(sha256(bytes(x)))
 hashfile(p)=bytes2hex(sha256(read(p)))
 time(x::DateTime)=x
@@ -203,7 +204,7 @@ function read_owned_snapshot(log_path,store;owned_root::AbstractString,asof::Dat
     # A headless existing store can still contain a broken committed journal.
     state=isdir(root) ? E.verify_observation_evidence(root;require_complete=true) :
         (;sequence=0,sha256=repeat("0",64),events=Any[])
-    table=CSV.read(IOBuffer(csv_before),DataFrame)
+    table=read_table(IOBuffer(csv_before))
     receipts=Dict{String,Any}()
     for event in state.events
         key=String(event.receipt.sha256)
@@ -406,20 +407,20 @@ function verify_publication(directory::AbstractString;expected_completion_sha256
     root=regular(directory);isdir(root) || throw(ArgumentError("report directory missing"))
     completion_path=regular(joinpath(root,"COMPLETED.json"));isfile(completion_path) || throw(ArgumentError("report is not completed"))
     expected_completion_sha256===nothing || hashfile(completion_path)==expected_completion_sha256 || throw(ArgumentError("completion receipt hash differs"))
-    completion=JSON3.read(read(completion_path))
+    completion=JSON.parse(read(completion_path))
     completion.schema=="dst_receipt_report_completion_v1" || throw(ArgumentError("unknown report completion schema"))
     Set(String.(keys(completion.outputs)))==Set(["report.json","report.md","legacy057_claim_cohort.json"]) || throw(ArgumentError("unexpected report output set"))
     Set(readdir(root))==Set(["report.json","report.md","legacy057_claim_cohort.json","COMPLETED.json"]) || throw(ArgumentError("untracked report publication member"))
     for (name,expected) in pairs(completion.outputs)
         path=regular(joinpath(root,String(name)));isfile(path) && hashfile(path)==expected || throw(ArgumentError("published report hash differs"))
     end
-    payload=JSON3.read(read(joinpath(root,"report.json")))
+    payload=JSON.parse(read(joinpath(root,"report.json")))
     digest(payload)==completion.report_fingerprint || throw(ArgumentError("published report fingerprint differs"))
     completion.implementation_sha256==payload.implementation_sha256==IMPLEMENTATION_SHA256 || throw(ArgumentError("report implementation binding differs"))
     completion.canonical_verifier_source_sha256==payload.canonical_verifier_source_sha256==E.CAPTURE_SOURCE_SHA256 || throw(ArgumentError("canonical verifier binding differs"))
     payload.qualified_scientific_support==0 && !payload.claim_gate_ready && !payload.operational_promotion || throw(ArgumentError("unsupported published qualification"))
     all(r->!r.issuance_source_qualified && !r.scientific_claim_eligible,payload.records) || throw(ArgumentError("unsupported published issuance qualification"))
-    claim=JSON3.read(read(joinpath(root,"legacy057_claim_cohort.json")))
+    claim=JSON.parse(read(joinpath(root,"legacy057_claim_cohort.json")))
     String(claim.manifest_sha256)==LEGACY_CLAIM_MANIFEST && claim.support==0 && !claim.gate_ready && !claim.identity_retargeted || throw(ArgumentError("legacy claim identity or support changed"))
     claim.forecast_keys isa AbstractVector && claim.observations isa AbstractVector &&
         isempty(claim.forecast_keys) && isempty(claim.observations) || throw(ArgumentError("trusted empty claim cohort contains unsupported entries"))

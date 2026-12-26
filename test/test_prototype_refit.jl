@@ -1,4 +1,3 @@
-using CSV
 using DataFrames
 using Dates
 using Statistics
@@ -60,8 +59,8 @@ using Statistics
         @test std(state.ξ_ensemble[:, pdyn_idx]) > 0.05
 
         stability_path = joinpath(data_dir, "real_sindy_coefficients.csv")
-        stability = CSV.read(stability_path, DataFrame)
-        inclusion = CSV.read(core.artifacts.ensemble_csv, DataFrame)
+        stability = read_table(stability_path)
+        inclusion = read_table(core.artifacts.ensemble_csv)
         @test names(stability) ==
               ["term", "coefficient", "coefficient_kind", "inclusion"]
         @test string.(stability.term) == terms
@@ -129,14 +128,14 @@ using Statistics
         mktempdir() do tmp
             cp(source.ensemble_csv, joinpath(tmp, "real_ensemble_inclusion.csv"))
             cp(source.draws_csv, joinpath(tmp, "real_sindy_ensemble_draws.csv"))
-            broken = CSV.read(source.coefficients_csv, DataFrame)
+            broken = read_table(source.coefficients_csv)
             broken.coefficient[5] = 0.0
-            CSV.write(joinpath(tmp, "real_sindy_discovery_coefficients.csv"), broken)
+            write_table(joinpath(tmp, "real_sindy_discovery_coefficients.csv"), broken)
             @test_throws ArgumentError load_operational_core(; data_dir=tmp)
 
-            broken = CSV.read(source.coefficients_csv, DataFrame)
+            broken = read_table(source.coefficients_csv)
             broken.term[1] = "unknown"
-            CSV.write(joinpath(tmp, "real_sindy_discovery_coefficients.csv"), broken)
+            write_table(joinpath(tmp, "real_sindy_discovery_coefficients.csv"), broken)
             @test_throws ArgumentError load_operational_core(; data_dir=tmp)
         end
     end

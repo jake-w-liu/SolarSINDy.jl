@@ -283,7 +283,7 @@ function superlearner_deploy_conformal_sources(pool::AbstractVector, years::Abst
         data = by_year[year]
         path = joinpath(indir, "learn_year_$(year).csv")
         isfile(path) || error("the learning stage wrote no table for year $year: $path")
-        table = CSV.read(path, DataFrame;
+        table = read_table(path;
                          select=["issue_time_utc", "model_step_hours", String(variant)],
                          types=Dict("issue_time_utc" => DateTime))
         nrow(table) == length(data) || error(
@@ -316,7 +316,7 @@ end
 "Rows of a study artifact matching `fold_year` and `variant`."
 function _superlearner_deploy_study_rows(path::AbstractString, fold_year::Integer, variant::AbstractString)
     isfile(path) || error("study artifact is missing: $path")
-    table = CSV.read(path, DataFrame)
+    table = read_table(path)
     keep = [Int(table.fold_year[r]) == Int(fold_year) &&
             String(table.variant[r]) == String(variant) for r in 1:nrow(table)]
     subset = table[keep, :]
@@ -401,7 +401,7 @@ end
 function _superlearner_deploy_fold_manifest(indir::AbstractString, fold_year::Integer)
     path = superlearner_manifest_year_path(indir, fold_year)
     isfile(path) || error("the study wrote no fold manifest for $fold_year: $path")
-    table = CSV.read(path, DataFrame; types=Dict("entry_type" => String, "name" => String,
+    table = read_table(path; types=Dict("entry_type" => String, "name" => String,
                                                  "value" => String))
     text(value) = value === missing ? "" : String(value)
     number(value) = value === missing ? NaN : Float64(value)
@@ -551,21 +551,21 @@ function build_superlearner_bundle(ctx::AnalogContext, rowview::SuperlearnerRowV
     written = String[]
     record(name) = (push!(written, name); joinpath(outdir, name))
 
-    CSV.write(record(SUPERLEARNER_DEPLOY_STACK),
+    write_table(record(SUPERLEARNER_DEPLOY_STACK),
               DataFrame(SuperlearnerLearnStage.superlearner_l1_weight_rows(cells, fold.year,
                                                          SUPERLEARNER_DEPLOY_STACK_VARIANT)))
-    CSV.write(record(SUPERLEARNER_DEPLOY_CONFORMAL),
+    write_table(record(SUPERLEARNER_DEPLOY_CONFORMAL),
               DataFrame(SuperlearnerLearnStage.superlearner_conformal_rows(
                   strata, fold.year, SUPERLEARNER_DEPLOY_SERVED_VARIANT;
                   note="deploy_bundle_$(request.label)")))
-    CSV.write(record(SUPERLEARNER_DEPLOY_TAU), DataFrame(
+    write_table(record(SUPERLEARNER_DEPLOY_TAU), DataFrame(
         tau_hours=[tau], fold_year=[fold.year], n_training_anchors=[length(fold.train)],
         training_max_target_utc=[string(fold.cutoff)],
     ))
     write_inertial_sindy_calibration(record(SUPERLEARNER_DEPLOY_CALIBRATION), calibration)
-    CSV.write(record(SUPERLEARNER_DEPLOY_FRAME), ctx.frame)
-    CSV.write(record(SUPERLEARNER_DEPLOY_ORIGINS), DataFrame(origin_time_utc=origins))
-    CSV.write(record(SUPERLEARNER_DEPLOY_STATS), DataFrame(
+    write_table(record(SUPERLEARNER_DEPLOY_FRAME), ctx.frame)
+    write_table(record(SUPERLEARNER_DEPLOY_ORIGINS), DataFrame(origin_time_utc=origins))
+    write_table(record(SUPERLEARNER_DEPLOY_STATS), DataFrame(
         feature_name=String.(collect(ANALOG_FEATURE_NAMES)), feature_mean=stats.mean,
         feature_sd=stats.sd,
     ))
@@ -611,7 +611,7 @@ function build_superlearner_bundle(ctx::AnalogContext, rowview::SuperlearnerRowV
         "dst_ceil_nt" => SUPERLEARNER_SERVING_DST_CEIL_NT,
     )
     open(record(SUPERLEARNER_DEPLOY_GUARD), "w") do io
-        JSON3.pretty(io, guard)
+        JSON.json(io, guard; pretty=true)
         println(io)
     end
 
@@ -647,7 +647,7 @@ function build_superlearner_bundle(ctx::AnalogContext, rowview::SuperlearnerRowV
     )
     isempty(thread_note) || (selected["thread_deviation"] = thread_note)
     open(record(SUPERLEARNER_DEPLOY_SELECTED), "w") do io
-        JSON3.pretty(io, selected)
+        JSON.json(io, selected; pretty=true)
         println(io)
     end
 
@@ -709,7 +709,7 @@ function build_superlearner_bundle(ctx::AnalogContext, rowview::SuperlearnerRowV
         path = joinpath(outdir, name)
         _superlearner_deploy_push!(rows, "sha256", name, filesize(path), _analog_sha256_file(path))
     end
-    CSV.write(joinpath(outdir, SUPERLEARNER_DEPLOY_MANIFEST), DataFrame(rows))
+    write_table(joinpath(outdir, SUPERLEARNER_DEPLOY_MANIFEST), DataFrame(rows))
 
     artifacts = load_superlearner_serving_artifacts(outdir; core=ctx.core)
     _superlearner_deploy_log(@sprintf(

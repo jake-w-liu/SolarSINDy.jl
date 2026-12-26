@@ -14,7 +14,7 @@
 # Reads the current anchor + drivers from the latest locked-log row the monitor just wrote (no feed
 # coupling, reuses the locked forecast's gap-checked inputs). Assumes SolarSINDy is loaded.
 
-using SolarSINDy, CSV, DataFrames, Statistics, LinearAlgebra, Dates
+using SolarSINDy, DataFrames, Statistics, LinearAlgebra, Dates
 
 include(joinpath(@__DIR__, "paths.jl"))
 
@@ -75,12 +75,12 @@ function _save_state(state_time::DateTime, f::AssimilationFilter, last)
                     c11=[f.cov[1,1]], c12=[f.cov[1,2]], c21=[f.cov[2,1]], c22=[f.cov[2,2]],
                     V=[last.V], Bz=[last.Bz], By=[last.By], n=[last.n], Pdyn=[last.Pdyn])
     tmp = SHADOW_STATE * ".tmp"            # atomic write: a crash mid-write can't corrupt the live state
-    CSV.write(tmp, row); mv(tmp, SHADOW_STATE; force=true)
+    write_table(tmp, row); mv(tmp, SHADOW_STATE; force=true)
 end
 
 function _load_state(lib, ξ0, i_decay)
     isfile(SHADOW_STATE) || return nothing
-    r = CSV.read(SHADOW_STATE, DataFrame)[1, :]
+    r = read_table(SHADOW_STATE)[1, :]
     m2 = Float64(r.m2)
     isfinite(m2) && m2 <= _shadow_decay_cap(ξ0, i_decay) + 1e-9 || return nothing
     f = _new_filter(lib, ξ0, i_decay, Float64(r.m1))   # SAME hyperparameters as the bootstrap (esp. Q_COEFF)
@@ -130,7 +130,7 @@ end
 function issue_ekf_shadow!(locked_log::AbstractString, calibration_csv::AbstractString)
     lib, ξ0, i_decay = _shadow_library()
     fallback = false; reason = ""
-    log = CSV.read(locked_log, DataFrame)
+    log = read_table(locked_log)
     # Most recent cycle = latest anchor (latest_dst_time). Among rows for it, take the FRESHEST
     # re-issuance (max issue_time) for the anchor/drivers the EKF assimilates — a later cycle may carry a
     # revised Dst for the same hour, and using the stale one would mis-feed the filter. For the 1 h
@@ -204,14 +204,14 @@ function issue_ekf_shadow!(locked_log::AbstractString, calibration_csv::Abstract
                      ekf_sindy_core_pred_dst_nt=[out_v1], ekf_inertial_sindy_pred_dst_nt=[out_operational],
                      locked_inertial_sindy_pred_dst_nt=[locked_operational], fallback=[fallback], fallback_reason=[reason])
     out = if isfile(SHADOW_LOG)
-        prev = CSV.read(SHADOW_LOG, DataFrame)
+        prev = read_table(SHADOW_LOG)
         # idempotent: one shadow row per cycle, keyed on the anchor (latest_dst_time, stable per cycle)
         prev = prev[string.(prev.latest_dst_time_utc) .!= string(obs_time), :]
         vcat(prev, srow; cols=:union)
     else
         srow
     end
-    tmp = SHADOW_LOG * ".tmp"; CSV.write(tmp, out); mv(tmp, SHADOW_LOG; force=true)  # atomic write: reader never sees a torn file
+    tmp = SHADOW_LOG * ".tmp"; write_table(tmp, out); mv(tmp, SHADOW_LOG; force=true)  # atomic write: reader never sees a torn file
     return (; decay, ekf_operational=out_operational, locked_operational, fallback, reason)
 end
 
@@ -224,8 +224,8 @@ const STORM_DST = -50.0   # observed Dst below this counts as a storm row (match
 function score_ekf_shadow!(locked_log::AbstractString;
                            shadow_log::AbstractString=SHADOW_LOG, report::AbstractString=SHADOW_REPORT)
     isfile(shadow_log) || return (; scored=0, msg="no shadow log yet")
-    sh = CSV.read(shadow_log, DataFrame)
-    lk = CSV.read(locked_log, DataFrame)
+    sh = read_table(shadow_log)
+    lk = read_table(locked_log)
     _norm(t) = replace(first(split(string(t), ".")), "Z" => "")
     # Current h=1 verified rows: normalized target -> (observation, served inertial-SINDy prediction).
     obsmap = Dict{String,Tuple{Float64,Float64}}()

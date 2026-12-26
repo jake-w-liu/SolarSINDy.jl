@@ -177,7 +177,7 @@ function _read_verified_csv(paths, filename::String, schema;
     producer == expected || error(
         "$filename has producer $producer; expected $expected",
     )
-    frame = CSV.read(path, DataFrame)
+    frame = read_table(path)
     schema !== nothing && names(frame) != schema && error(
         "$filename schema mismatch: expected $schema, got $(names(frame))",
     )
@@ -400,8 +400,9 @@ function _validate_stability(draws, summary, coefficients)
                 "absent term $(terms[column]) must retain NaN conditional summaries",
             )
         else
+            # Versions of the Statistics library differ in the last digit of an interpolated quantile.
             expected = (median(present), quantile(present, 0.025), quantile(present, 0.975))
-            (medians[column], lower[column], upper[column]) == expected || error(
+            all(isapprox.((medians[column], lower[column], upper[column]), expected; rtol=1e-12)) || error(
                 "conditional coefficient summaries disagree for $(terms[column])",
             )
         end

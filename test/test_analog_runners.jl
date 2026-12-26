@@ -11,7 +11,6 @@ module AnalogRunnerTests
 # fixes one of those with an independently derived expectation.
 
 using Test
-using CSV
 using DataFrames
 using Dates
 using Statistics
@@ -389,7 +388,7 @@ const ORACLE_FRAME_PATH = normpath(joinpath(@__DIR__, "..", "validation", "outpu
 
 function oracle_frame()
     isfile(ORACLE_FRAME_PATH) || return (frame=synthetic_frame(4000), real=false)
-    frame = CSV.read(ORACLE_FRAME_PATH, DataFrame; types=Dict("time_utc" => DateTime))
+    frame = read_table(ORACLE_FRAME_PATH; types=Dict("time_utc" => DateTime))
     return (frame=frame, real=true)
 end
 

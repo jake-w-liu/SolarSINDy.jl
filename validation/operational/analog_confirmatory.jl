@@ -145,7 +145,7 @@ function _analog_read_selection(dev_dir::AbstractString, base_table_sha::Abstrac
     isfile(path) || error(
         "development selection is missing: $path (run analog_development.jl first)",
     )
-    record = JSON3.read(read(path, String))
+    record = JSON.parse(read(path, String))
     mismatches = String[]
     String(record["base_table_sha256"]) == base_table_sha || error(
         "development selection was made against base table " *
@@ -249,7 +249,7 @@ function _analog_select_direct_gbm(dev_dir::AbstractString, grid)
         id = direct_gbm_id(depth, rounds)
         path = joinpath(dev_dir, "summary_$(id).csv")
         isfile(path) || error("development direct-GBM summary is missing: $path")
-        table = CSV.read(path, DataFrame)
+        table = read_table(path)
         for row in eachrow(table)
             (row.cell == "all" && row.config == "$(id)_Son") || continue
             step = Int(row.model_step_hours)
@@ -449,7 +449,7 @@ unknown would invent the state.
 function _analog_t1r_row_view(ctx::AnalogContext, rows::AbstractVector{Int};
                            table_path::AbstractString=ANALOG_BASE_TABLE, partitions)
     isfile(table_path) || error("analog ensemble base table is missing: $table_path")
-    table = CSV.read(table_path, DataFrame; select=analog_t1r_base_table_columns(),
+    table = read_table(table_path; select=analog_t1r_base_table_columns(),
                      types=Dict("issue_time_utc" => DateTime))
     wanted = Set(String.(partitions))
     table = table[[String(p) in wanted for p in table.partition], :]
@@ -1003,7 +1003,7 @@ function _analog_read_dev_composition(ctx::AnalogContext, dev_dir::AbstractStrin
     centers = fill(NaN, length(ctx.anchors), ANALOG_STEP_COUNT)
     fallback = fill(false, length(ctx.anchors))
     seen = falses(length(ctx.anchors))
-    table = CSV.read(path, DataFrame; types=Dict("issue_time_utc" => DateTime))
+    table = read_table(path; types=Dict("issue_time_utc" => DateTime))
     for r in 1:nrow(table)
         anchor = get(ctx.anchors.index, table.issue_time_utc[r], 0)
         anchor == 0 && continue
@@ -1032,12 +1032,12 @@ function _analog_append_rerun_log(plan::AnalogRunPlan, reason::AbstractString;
                                replacement::AbstractString="")
     path = joinpath(plan.outdir, "rerun_log.csv")
     previous = (decision_path !== nothing && isfile(decision_path)) ?
-        JSON3.write([NamedTuple(row) for row in eachrow(CSV.read(decision_path, DataFrame))]) :
+        JSON.json([NamedTuple(row) for row in eachrow(read_table(decision_path))]) :
         ""
     row = DataFrame(rerun_utc=[string(now(UTC))], stage=[String(stage)],
                     reason=[String(reason)], overwritten_decision=[previous],
                     replacement_decision=[String(replacement)])
-    CSV.write(path, row; append=isfile(path), header=!isfile(path))
+    write_table(path, row; append=isfile(path), header=!isfile(path))
     return path
 end
 
@@ -1071,7 +1071,7 @@ function _analog_write_e1_artifact(path::AbstractString, model::AnalogRidge,
         "E1 artifact has $(length(model.beta)) coefficients for " *
         "$(length(feature_names)) feature names",
     )
-    CSV.write(path, DataFrame(
+    write_table(path, DataFrame(
         feature_name=String.(collect(feature_names)),
         feature_mean=model.mean,
         feature_scale=model.sd,
@@ -1097,7 +1097,7 @@ function _analog_write_analog_archive!(ctx::AnalogContext, fold::AnalogFold, dir
     isempty(archive) && error("the confirmatory fold has no eligible analog origin")
     stats = analog_feature_stats(ctx.X[archive, :])
     path = joinpath(directory, "analog_feature_stats.csv")
-    CSV.write(path, DataFrame(
+    write_table(path, DataFrame(
         feature_name=String.(collect(ANALOG_FEATURE_NAMES)),
         feature_mean=stats.mean,
         feature_sd=stats.sd,
@@ -1384,7 +1384,7 @@ function run_analog_confirmatory(; smoke::Bool=false, confirm::Bool=false,
         final_centers[i, slot] = layer.centers[i, slot]
     end
     register!("ANALOG_final", final_centers, selected_fallback)
-    CSV.write(joinpath(plan.outdir, "e_layer_application.csv"),
+    write_table(joinpath(plan.outdir, "e_layer_application.csv"),
               DataFrame(isempty(layer.applied) ?
                         [(layer="identity", model_step_hours=-1, param="none",
                           rows_corrected=0, rows_scored=length(rows))] : layer.applied))
@@ -1456,7 +1456,7 @@ function run_analog_confirmatory(; smoke::Bool=false, confirm::Bool=false,
         push!(artifact_paths, path)
     end
     open(joinpath(artifact_dir, "e_layers.json"), "w") do io
-        JSON3.pretty(io, Dict{String,Any}(
+        JSON.json(io, Dict{String,Any}(
             "selected_config" => selection.config,
             "lat_weights" => selection.lat_weights,
             "direct_gbm_feature_names" => direct_feature_names,
@@ -1467,7 +1467,7 @@ function run_analog_confirmatory(; smoke::Bool=false, confirm::Bool=false,
             "direct_gbm_target" => DIRECT_GBM_TARGET,
             "direct_gbm_target_anchor" => DIRECT_GBM_TARGET_ANCHOR,
             "steps" => e_layer_records,
-        ))
+        ); pretty=true)
     end
     push!(artifact_paths, joinpath(artifact_dir, "e_layers.json"))
     archive = _analog_write_analog_archive!(ctx, fold, artifact_dir)
@@ -1497,7 +1497,7 @@ function run_analog_confirmatory(; smoke::Bool=false, confirm::Bool=false,
         append!(bootstrap, _analog_bootstrap_rows(name, "served_inertial_sindy", scores[name],
                                                scores["served_inertial_sindy"], ctx, rows))
     end
-    CSV.write(joinpath(plan.outdir, "bootstrap.csv"), DataFrame(bootstrap))
+    write_table(joinpath(plan.outdir, "bootstrap.csv"), DataFrame(bootstrap))
     analog_manifest!(manifest, "seconds", "stage_bootstrap", time() - stage_started, "")
 
     # ---- integrity, gates, decision ----
@@ -1526,7 +1526,7 @@ function run_analog_confirmatory(; smoke::Bool=false, confirm::Bool=false,
     analog_manifest!(manifest, "ablation", "not_preregistered_variants",
                   length(ablation_variants), join(ablation_variants, ";"))
     gates = _analog_gate_rows(bootstrap, final_metrics, integrity, ablation_variants)
-    CSV.write(joinpath(plan.outdir, "gates.csv"), DataFrame(gates.rows))
+    write_table(joinpath(plan.outdir, "gates.csv"), DataFrame(gates.rows))
     # Fail closed before a decision exists: a run that breaches A4 has not
     # measured the candidate, and on the single-shot partition a decision record
     # written from unusable centers is worse than no record at all.
@@ -1552,7 +1552,7 @@ function run_analog_confirmatory(; smoke::Bool=false, confirm::Bool=false,
         base_table_sha256=ctx.base_table_sha,
         code_sha256=ctx.code_sha,
     )])
-    CSV.write(decision_path, decision)
+    write_table(decision_path, decision)
     analog_manifest!(manifest, "decision", "state", NaN, state)
     analog_manifest!(manifest, "decision", "failing_gates", NaN, join(failing, "|"))
     analog_manifest!(manifest, "seconds", "stage_gates", time() - stage_started, "")
@@ -1584,14 +1584,14 @@ function run_analog_confirmatory(; smoke::Bool=false, confirm::Bool=false,
     header = vcat([:issue_time_utc, :model_step_hours, :partition, :cv_block,
                    :observation_dst_nt, :latest_dst_nt, :dst_delta_1h_nt,
                    :coupling_active_mvm], Symbol.(order))
-    CSV.write(joinpath(plan.outdir, "test_scores.csv"),
+    write_table(joinpath(plan.outdir, "test_scores.csv"),
               DataFrame([name => columns[name] for name in header]))
     # `preregistered` marks which scored columns belong to the family Amendment
     # A1 authorised; the T1r layer over the T1a ablation is reported, never a
     # candidate, and the summary now says so on every one of its rows.
     labelled = [merge(row, (preregistered=_analog_preregistered_variant(row.config),))
                 for row in metrics]
-    CSV.write(joinpath(plan.outdir, "test_summary.csv"), DataFrame(labelled))
+    write_table(joinpath(plan.outdir, "test_summary.csv"), DataFrame(labelled))
     analog_manifest!(manifest, "seconds", "stage_scores", time() - stage_started, "")
 
     # ---- provenance of every input this decision rests on ----

@@ -1,5 +1,6 @@
 module LiveObservationEvidenceIntegrationTests
 using Test
+using SolarSINDy: read_table, write_table
 const TEST_MONITOR_DIR=mktempdir(realpath(tempdir()))
 withenv("SOLARSINDY_MONITOR_DIR"=>TEST_MONITOR_DIR) do
     include(joinpath(@__DIR__,"..","examples","live_monitor.jl"))
@@ -24,7 +25,7 @@ function fixture_log(path)
         pred_dst_nt=[-10.],pred_dst_ci05_nt=[-20.],pred_dst_ci95_nt=[0.],
         served_pred_dst_nt=[-10.],served_pred_dst_ci05_nt=[-20.],served_pred_dst_ci95_nt=[0.],
         observation_dst_nt=Union{Missing,Float64}[missing])
-    CSV.write(path,table)
+    write_table(path,table)
     return table
 end
 quiet(f)=redirect_stdout(f,devnull)
@@ -113,7 +114,7 @@ end
                 report_fn=no_op,daily_review_fn=no_op,log_path=log,report_path=log*".md")
         end
         @test outcome.complete && seen[]==inputs.dst_receipt && calls[]==1
-        scored=CSV.read(log,DataFrame)
+        scored=read_table(log)
         @test scored.observation_dst_nt==[-11.]
         @test scored.served_pred_dst_nt==before.served_pred_dst_nt
         root=E.evidence_root(log);state=E.verify_observation_evidence(root;require_complete=true)

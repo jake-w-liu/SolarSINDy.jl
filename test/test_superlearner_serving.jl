@@ -18,10 +18,8 @@ module SuperlearnerServingTests
 # to them.
 
 using Test
-using CSV
 using DataFrames
 using Dates
-using JSON3
 using SHA
 using SolarSINDy
 
@@ -55,7 +53,7 @@ _experts(values) = NamedTuple{SUPERLEARNER_SERVING_EXPERTS}(Tuple(Float64.(value
         calibration_paths = operational_calibration_artifacts(; deploy_dir=deploy)
         point = read_inertial_sindy_calibration(calibration_paths.point_csv)
         @test point.supported_model_steps == OPERATIONAL_INERTIAL_SINDY_SUPPORTED_MODEL_STEPS
-        metadata = first(eachrow(CSV.read(calibration_paths.conformal_csv, DataFrame)))
+        metadata = first(eachrow(read_table(calibration_paths.conformal_csv)))
         @test metadata.stratum == "__meta__"
         @test metadata.point_calibration_sha256 ==
               bytes2hex(sha256(read(calibration_paths.point_csv)))
@@ -105,8 +103,8 @@ _experts(values) = NamedTuple{SUPERLEARNER_SERVING_EXPERTS}(Tuple(Float64.(value
                      coverage_floor=0.9)
                     for step in SUPERLEARNER_SERVING_MODEL_STEPS
                     for depth in (SUPERLEARNER_SERVING_POOLED, SUPERLEARNER_SERVING_DEPTH_BINS...)]
-            CSV.write(path, DataFrame(rows))
-            @test !("source" in names(CSV.read(path, DataFrame)))
+            write_table(path, DataFrame(rows))
+            @test !("source" in names(read_table(path)))
             strata = SolarSINDy._superlearner_serving_read_conformal(path, "superlearner_e", 2024)
             @test length(strata) == length(SUPERLEARNER_SERVING_MODEL_STEPS) *
                                     (1 + length(SUPERLEARNER_SERVING_DEPTH_BINS))
@@ -603,7 +601,7 @@ _experts(values) = NamedTuple{SUPERLEARNER_SERVING_EXPERTS}(Tuple(Float64.(value
         @testset "manifest verification is a digest check, not a file listing" begin
             @test superlearner_serving_verify_manifest(bundle.dir) isa DataFrame
             hashed = superlearner_serving_manifest_hashed_names(
-                CSV.read(joinpath(bundle.dir, "manifest.csv"), DataFrame))
+                read_table(joinpath(bundle.dir, "manifest.csv")))
             for name in SUPERLEARNER_SERVING_REQUIRED_FILES
                 @test name in hashed
             end
@@ -706,7 +704,7 @@ _experts(values) = NamedTuple{SUPERLEARNER_SERVING_EXPERTS}(Tuple(Float64.(value
         # bundle cut on different edges cannot silently put the two experts in different regimes.
         stack_path = joinpath(@__DIR__, "..", "deploy", "static_stack.csv")
         @test isfile(stack_path)
-        recorded = CSV.read(stack_path, DataFrame)
+        recorded = read_table(stack_path)
         for column in ("disturbed_dst_threshold_nt", "deepening_rate_threshold_nt_per_h",
                        "coupling_threshold_mvm", "sindy_mass_floor", "minimum_cell_rows")
             @test column in names(recorded)

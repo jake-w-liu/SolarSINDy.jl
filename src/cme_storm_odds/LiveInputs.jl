@@ -2,7 +2,7 @@
     LiveInputs
 
 Reads the public sources that `CMEStormOdds` needs for a forecast of the present moment, or for a replay
-from stored files. Include `CMEStormOdds.jl` first; this module needs the package JSON3 in addition.
+from stored files. Include `CMEStormOdds.jl` first; this module needs the package JSON in addition.
 
 | Input | Source |
 |---|---|
@@ -20,7 +20,7 @@ addresses are asked at the same time and within one limit of time, which begins 
 """
 module LiveInputs
 
-using Dates, Downloads, JSON3
+using Dates, Downloads, JSON
 using ..CMEStormOdds
 import ..CMEStormOdds: PHYSICAL, is_fill, cleaned, merge_entries, simulations_down
 
@@ -95,7 +95,7 @@ end
 function parsed(name, answer, problems)
     answer isa Exception && (push!(problems, "$name: $(reason(answer))"); return nothing)
     isempty(strip(answer)) && return Any[]
-    list = try JSON3.read(answer) catch err; err isa InterruptException ? rethrow() : nothing end
+    list = try JSON.parse(answer) catch err; err isa InterruptException ? rethrow() : nothing end
     list isa AbstractVector && return list
     push!(problems, "$name: the answer is no list of entries, it starts with $(repr(first(strip(answer), 60)))")
     return nothing

@@ -454,7 +454,7 @@ recipe was fitted on.
 function superlearner_row_view(; table_path::AbstractString=ANALOG_BASE_TABLE,
                       partitions=("DEV", "TEST"))
     isfile(table_path) || error("analog ensemble base table is missing: $table_path")
-    table = CSV.read(table_path, DataFrame; select=superlearner_t1r_columns(),
+    table = read_table(table_path; select=superlearner_t1r_columns(),
                      types=Dict("issue_time_utc" => DateTime))
     wanted = Set(String.(partitions))
     table = table[[String(p) in wanted for p in table.partition], :]
@@ -923,7 +923,7 @@ function superlearner_fold_signature(ctx::AnalogContext, plan::SuperlearnerPlan,
             ("analog_t1r.jl", "analog_confirmatory.jl", "operational_replay.jl")],
         "cells" => ctx.cells_source,
     )
-    return _analog_sha256_text(JSON3.write(payload))
+    return _analog_sha256_text(JSON.json(payload))
 end
 
 """
@@ -1030,7 +1030,7 @@ function superlearner_write_fold(plan::SuperlearnerPlan, ctx::AnalogContext, fol
         data[name] = column
     end
     path = superlearner_oof_year_path(plan.outdir, fold.year)
-    CSV.write(path, DataFrame([name => data[name] for name in SUPERLEARNER_OOF_COLUMNS]))
+    write_table(path, DataFrame([name => data[name] for name in SUPERLEARNER_OOF_COLUMNS]))
     check = superlearner_require_oof_year(path; expect_year=fold.year)
     return (path=path, n_rows=n, check=check)
 end
@@ -1054,7 +1054,7 @@ function superlearner_write_fold_manifest(plan::SuperlearnerPlan, ctx::AnalogCon
     oof = superlearner_oof_year_path(plan.outdir, fold.year)
     isfile(oof) && analog_manifest!(manifest, "output_sha256", basename(oof), filesize(oof),
                                  _analog_sha256_file(oof))
-    CSV.write(path, DataFrame(manifest.rows))
+    write_table(path, DataFrame(manifest.rows))
     return path
 end
 
@@ -1218,7 +1218,7 @@ function superlearner_run_fold!(ctx::AnalogContext, plan::SuperlearnerPlan, fold
                           layer === nothing ? "identity" :
                           "$(layer.kind):$(layer.param)")
         end
-        isempty(shadow.audit) || CSV.write(
+        isempty(shadow.audit) || write_table(
             joinpath(plan.outdir, "e_layer_audit_year_$(fold.year).csv"),
             DataFrame(shadow.audit),
         )
@@ -1261,7 +1261,7 @@ folds fit on, which is why `analog_lat` is persisted next to `analog_shadow`.
 function superlearner_load_fold!(store::SuperlearnerStore, ctx::AnalogContext, plan::SuperlearnerPlan, fold::SuperlearnerFold)
     path = superlearner_oof_year_path(plan.outdir, fold.year)
     check = superlearner_require_oof_year(path; expect_year=fold.year)
-    table = CSV.read(path, DataFrame;
+    table = read_table(path;
                      select=["issue_time_utc", "model_step_hours", "fallback",
                              "t1_analog_raw", "t1r_analog", "analog_lat"],
                      types=Dict("issue_time_utc" => DateTime))
@@ -1382,8 +1382,8 @@ function superlearner_run(plan::SuperlearnerPlan; reuse_stale_reason::Union{Noth
                       _analog_sha256_file(full))
     end
     manifest_path = joinpath(plan.outdir, "run_manifest.csv")
-    CSV.write(manifest_path, DataFrame(run_manifest.rows))
-    CSV.write(joinpath(plan.outdir, "run_summary.csv"), DataFrame(summary))
+    write_table(manifest_path, DataFrame(run_manifest.rows))
+    write_table(joinpath(plan.outdir, "run_summary.csv"), DataFrame(summary))
     _analog_log(@sprintf("super-learner rolling engine complete in %.1f s → %s",
                       time() - total_started, plan.outdir))
     return (summary=summary, outdir=plan.outdir, store=store, ctx=ctx, folds=folds,

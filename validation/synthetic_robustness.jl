@@ -3,7 +3,6 @@
 module SyntheticRobustnessValidation
 
 using SolarSINDy
-using CSV
 using DataFrames
 using Statistics
 

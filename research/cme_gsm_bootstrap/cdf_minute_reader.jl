@@ -1,11 +1,10 @@
 module CMEGSMCDFMinuteReader
 
-using SHA, Dates, JSON3
+using SHA, Dates, JSON
 include(joinpath(@__DIR__, "gsm_minute_labels.jl"))
 const Labels = CMEGSMMinuteLabels
-const SOURCE_SHA = bytes2hex(sha256(read(@__FILE__)))
 const READER_UUID = "a9737db6-c05c-4e48-868b-6bc41491d9d9"
-const READER_VERSION = v"0.5.1"
+const READER_VERSION = v"0.6.6"  # the lowest version that was tried with the original files
 # Descriptors of the distributed wi_h0_mfi v05 daily files. The NASA master template differs:
 # it gives units "nT (1min)", pads 0, -1e30 and -2147483647, and DEPEND_1 "cartesian".
 const FIELD_UNITS = "nT"
@@ -16,40 +15,19 @@ const MAX_RAW_BYTES = 64*1024^2
 const BUFFER_BYTES = 1024^2
 const PHYSICAL_MINIMUM = 8*1024^3
 const RSS_LIMIT = 8*1024^3
-const API_SOURCE_PINS = (
-    "Project.toml" => "1861598b276a1910ce35162c65ca9cd47cb1f34ddba898d029ed116d1685efc5",
-    "src/CommonDataFormat.jl" => "f5918d48fec0b9ce302a03d6989723bf10373c227b85c0eb2d35257b0bcc751a",
-    "src/dataset.jl" => "7b9da9bcdef245f2fb978feeefb78e23f9f1a66f250d06195ee958b291b3abfb",
-    "src/variable.jl" => "f46d0165de048ff6599806f0bac8edaefa7ccd9eeab2ec9fd1f71aa59cd43f1c",
-    "src/epochs.jl" => "c2b90f6c42e84d887260c0a34e0abb4b19008624df437d72e5e7f0a095e4486a",
-    "src/decompress.jl" => "fd09e9a0d044e7f7c78cc2e8c3da5158669de26d364ddef84a4a3ccc5c631567",
-    "src/loading/variable.jl" => "7fe6f9bd91bf60c6e66626591972fbb120e5481ebef47249cb97fe6d383c8f28",
-    "src/records/vdr.jl" => "3f5c90091636e0e5847442f285bb1477a70a9b440a808405b1f9df3608962b14",
-)
 
 need(value,message) = value || throw(ArgumentError(message))
 hex64(value) = value isa AbstractString && occursin(r"^[0-9a-f]{64}$",value)
 
-function source_guard()
-    need(bytes2hex(sha256(read(@__FILE__))) == SOURCE_SHA, "loaded/disk CDF adapter differs")
-    Labels.source_guard()
-end
-
-"This checks API identity, not native package/source/scientific qualification."
+"Accept only the registered package, and no version older than the tried one."
 function validate_reader_module(reader::Module)
     id = Base.PkgId(reader)
     need(id.name == "CommonDataFormat" && string(id.uuid) == READER_UUID, "only the registered CommonDataFormat module is supported")
-    need(Base.pkgversion(reader) == READER_VERSION, "registered CommonDataFormat0.5.1 required")
-    entry = pathof(reader); need(entry isa String, "installed reader source path missing")
-    root = dirname(dirname(entry))
-    for (relative,expected) in API_SOURCE_PINS
-        bytes = Labels.Bootstrap.bounded_bytes(joinpath(root,split(relative,'/')...),65536)
-        need(bytes2hex(sha256(bytes)) == expected, "registered reader API source differs: "*relative)
-    end
+    need(Base.pkgversion(reader) >= READER_VERSION, "CommonDataFormat $READER_VERSION or newer is required")
     reader
 end
 
-"No reader import/Pkg action occurs here. The outer admitted environment supplies the real module."
+"The functions of the package that the reader uses. The calling program loads the package."
 function _real_api(reader::Module)
     validate_reader_module(reader)
     (; open_dataset=path -> reader.CDFDataset(path), close_dataset=close,
@@ -217,7 +195,7 @@ function _metadata(api,ds)
         point_fill,point_minimum,point_maximum,epoch_fill,epoch_bounds=bounds,
         label_descriptor=(name="label_bgsm",width=8,shape=(3,1)),cartesian_descriptor=(name="cartesian",width=11,shape=(3,1)),
         sparse_modes=(api.sparse_mode(epoch),api.sparse_mode(field),api.sparse_mode(points)))
-    (; epoch,field,points,n,signature,sha256=bytes2hex(sha256(JSON3.write(signature))))
+    (; epoch,field,points,n,signature,sha256=bytes2hex(sha256(JSON.json(signature))))
 end
 
 function _epoch_milliseconds(api,values,lower,upper,bounds)
@@ -229,8 +207,7 @@ function _epoch_milliseconds(api,values,lower,upper,bounds)
         need(instant isa Float64 && isfinite(instant) && instant != -1e31 && instant != 0 &&
             isinteger(instant) && abs(instant) <= 9007199254740992.0,"noninteger/fill/pad CDF_EPOCH forbidden")
         need(bounds[1] <= instant <= bounds[2],"Time outside native validity metadata")
-        # DateTime(Epoch) in0.5.1 rounds. Validate first, then use exact integer
-        # subtraction instead of that rounding conversion.
+        # The conversion to DateTime could round. Validate first, then subtract exact integers.
         stamp = Int128(instant)-Int128(62167219200000)
         need(typemin(Int64) <= stamp <= typemax(Int64) && lower <= stamp < upper,"Time outside exact frozen UTC domain")
         push!(times,Int64(stamp))
@@ -261,7 +238,7 @@ end
 
 "Requires an already admitted, owned native worker. This adapter grants no source or native admission."
 function metadata_time_pass(reader::Module,path;raw_id,expected_raw_sha256,start_ms,stop_ms)
-    source_guard(); api = _real_api(reader)
+    api = _real_api(reader)
     _time_pass(api,path;raw_id,expected_raw_sha256,start_ms,stop_ms,memory_guard=_physical_and_peak_guard)
 end
 
@@ -275,7 +252,7 @@ function _qc_pass(api,path,time_pass::TimePass,schedule::Labels.PhaseSchedule;me
     Labels.schedule_guard(schedule); Labels.axis_guard(time_pass.axis)
     need(time_pass.axis.raw_sha256 == time_pass.file.sha256 &&
         time_pass.axis.parameters.metadata_sha256 == time_pass.metadata_sha256 &&
-        bytes2hex(sha256(JSON3.write(time_pass.metadata))) == time_pass.metadata_sha256,
+        bytes2hex(sha256(JSON.json(time_pass.metadata))) == time_pass.metadata_sha256,
         "Time-pass raw/metadata/axis bindings differ")
     need(schedule.resolved && _same_axis(schedule.axis,time_pass.axis),"explicit phase freeze must bind the exact Time pass")
     need(path == time_pass.file.path && _file_witness(path,time_pass.file.sha256) == time_pass.file,"same frozen CDF required for second pass")
@@ -301,7 +278,7 @@ function _qc_pass(api,path,time_pass::TimePass,schedule::Labels.PhaseSchedule;me
 end
 
 function read_qc_pass(reader::Module,path,time_pass::TimePass,schedule::Labels.PhaseSchedule)
-    source_guard(); api = _real_api(reader)
+    api = _real_api(reader)
     _qc_pass(api,path,time_pass,schedule;memory_guard=_physical_and_peak_guard)
 end
 

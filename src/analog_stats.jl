@@ -30,9 +30,8 @@ const ANALOG_BOOTSTRAP_ALPHA = 0.05
     ANALOG_BOOTSTRAP_EPOCH
 
 Origin of the fixed 168 h block grid. Blocks are the calendar-aligned windows
-`[epoch + 168 h·b, epoch + 168 h·(b+1))`, which is the convention of the static stack harness
-(`validation/operational/static_stack_history_crossfit.jl` lines 511-516) and keeps the block partition of
-a set of issues independent of which rows happen to be present in a particular scoring run.
+`[epoch + 168 h·b, epoch + 168 h·(b+1))`. The blocks of a set of issues therefore do not depend on which
+rows happen to be present in a particular scoring run.
 """
 const ANALOG_BOOTSTRAP_EPOCH = DateTime(2010, 1, 1)
 
@@ -174,11 +173,7 @@ rows may share an issue time (one per model step) and are then resampled togethe
 Blocks are the fixed 168 h windows of issue time described by [`ANALOG_BOOTSTRAP_EPOCH`](@ref). Each
 replicate draws `n_blocks` blocks with replacement and evaluates both RMSEs on the resampled
 multiset, i.e. `sqrt(Σ_b m_b · SSE_b / Σ_b m_b · n_b)`; the statistic is their difference, so a
-positive value means the candidate is better. This mirrors the static stack harness
-`_static_stack_history_simultaneous_bootstrap` in `validation/operational/static_stack_history_crossfit.jl`: block
-identifiers at lines 511-519, the `n_blocks`-draw multiplicity vector at lines 545-548, the
-multiset RMSE at lines 549-557, the gain orientation (`comparator − candidate`) at line 558, and
-the 5 % replicate quantile at line 563. The draw size is the block count, not the row count: a
+positive value means the candidate is better. The draw size is the block count, not the row count: a
 replicate always contains `n_blocks` blocks, and the number of rows it pools varies with the sizes
 of the blocks it happens to draw, which is why the multiset RMSE divides by the drawn row count
 rather than by `n_rows`.

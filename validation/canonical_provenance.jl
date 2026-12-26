@@ -1,8 +1,9 @@
 using SHA
-using JSON3
+using JSON
 using Dates
 using CSV
 using DataFrames
+using SolarSINDy: read_table, write_table
 
 isdefined(@__MODULE__, :validation_run_mode) ||
     include(joinpath(@__DIR__, "output_paths.jl"))
@@ -137,7 +138,7 @@ function _provenance_atomic_json(path::AbstractString, value)
     _provenance_require_regular_target(path)
     temp_path, io = mktemp(parent; cleanup=false)
     try
-        JSON3.write(io, value)
+        JSON.json(io, value)
         flush(io)
         close(io)
         _provenance_atomic_replace(temp_path, path)
@@ -253,7 +254,7 @@ function verify_output_manifest(output_path::AbstractString;
         "provenance manifest must be a regular non-symlink file: $manifest_path",
     )
     record = try
-        JSON3.read(read(manifest_path, String))
+        JSON.parse(read(manifest_path, String))
     catch error_value
         error_value isa InterruptException && rethrow()
         error("invalid provenance manifest $manifest_path: $(sprint(showerror, error_value))")
@@ -347,7 +348,7 @@ function write_manifested_csv(output_path::AbstractString, data;
     had_output && cp(output_path, output_backup)
     had_manifest && cp(manifest_path, manifest_backup)
     try
-        CSV.write(staged_output, frame)
+        write_table(staged_output, frame)
         _provenance_atomic_replace(staged_output, output_path)
         write_output_manifest(output_path;
             producer_script,
@@ -692,7 +693,7 @@ function _provenance_atomic_catalog(catalog, path::AbstractString)
             end_idx = [entry.end_idx for entry in catalog],
         )
         _catalog_frame_summary(frame)
-        CSV.write(temp_path, frame)
+        write_table(temp_path, frame)
         _provenance_atomic_replace(temp_path, path)
     finally
         isfile(temp_path) && rm(temp_path; force=true)
@@ -725,7 +726,7 @@ function write_verified_storm_catalog(catalog, catalog_path::AbstractString;
     try
         _provenance_atomic_catalog(catalog, staged_catalog)
         _provenance_atomic_replace(staged_catalog, catalog_path)
-        frame = CSV.read(catalog_path, DataFrame)
+        frame = read_table(catalog_path)
         summary = _catalog_frame_summary(frame)
         catalog_metadata = merge(summary, (
             parameters = parameters,
@@ -765,16 +766,16 @@ end
 
 
 function _json_semantically_equal(left, right)
-    if left isa AbstractDict || left isa JSON3.Object || left isa NamedTuple
-        (right isa AbstractDict || right isa JSON3.Object || right isa NamedTuple) ||
+    if left isa AbstractDict || left isa NamedTuple
+        (right isa AbstractDict || right isa NamedTuple) ||
             return false
         left_keys = sort!(String[string(key) for key in keys(left)])
         right_keys = sort!(String[string(key) for key in keys(right)])
         left_keys == right_keys || return false
-        return all(key -> _json_semantically_equal(left[Symbol(key)], right[Symbol(key)]),
+        return all(key -> _json_semantically_equal(_json_get(left, key), _json_get(right, key)),
                    left_keys)
-    elseif left isa AbstractVector || left isa Tuple || left isa JSON3.Array
-        (right isa AbstractVector || right isa Tuple || right isa JSON3.Array) ||
+    elseif left isa AbstractVector || left isa Tuple
+        (right isa AbstractVector || right isa Tuple) ||
             return false
         length(left) == length(right) || return false
         return all(_json_semantically_equal(a, b) for (a, b) in zip(left, right))
@@ -785,7 +786,7 @@ function _json_semantically_equal(left, right)
 end
 
 function _json_get(value, key::AbstractString)
-    haskey(value, key) && return value[key]
+    value isa AbstractDict && haskey(value, key) && return value[key]
     symbol = Symbol(key)
     haskey(value, symbol) && return value[symbol]
     error("missing JSON key $key")
@@ -811,7 +812,7 @@ function verify_storm_catalog(catalog_path::AbstractString;
         provenance_sha256(catalog_path) || error("catalog metadata hash mismatch")
     _json_semantically_equal(_json_get(catalog_metadata, "parameters"), parameters) ||
         error("storm-catalog parameters differ from the requested canonical parameters")
-    frame = CSV.read(catalog_path, DataFrame)
+    frame = read_table(catalog_path)
     summary = _catalog_frame_summary(frame)
     Int(_json_get(catalog_metadata, "n_storms")) == summary.n_storms ||
         error("storm-catalog count mismatch")
@@ -832,7 +833,7 @@ end
 
 function load_verified_storm_catalog(catalog_path::AbstractString; kwargs...)
     record = verify_storm_catalog(catalog_path; kwargs...)
-    frame = CSV.read(catalog_path, DataFrame)
+    frame = read_table(catalog_path)
     catalog = [StormCatalogEntry(
         Int(row.storm_id),
         row.onset_time isa DateTime ? row.onset_time : DateTime(row.onset_time),

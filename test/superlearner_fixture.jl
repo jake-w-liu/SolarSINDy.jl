@@ -23,7 +23,6 @@
 #
 # Definitions only; nothing runs on include.
 
-using CSV
 using DataFrames
 using Dates
 using Random
@@ -261,8 +260,8 @@ function superlearner_synthesize_fixture(dir::AbstractString; years=2013:2018,
         end
         frame = DataFrame(rows)
         sort!(frame, [:issue_time_utc, :model_step_hours])
-        CSV.write(joinpath(dir, "oof_year_$(year).csv"), frame)
-        CSV.write(joinpath(dir, "manifest_year_$(year).csv"), DataFrame((
+        write_table(joinpath(dir, "oof_year_$(year).csv"), frame)
+        write_table(joinpath(dir, "manifest_year_$(year).csv"), DataFrame((
             entry_type=["fixture", "fixture"], name=["rows", "hours"],
             count=[Float64(nrow(frame)), Float64(hours_per_year)],
             value=["synthetic", "synthetic"],

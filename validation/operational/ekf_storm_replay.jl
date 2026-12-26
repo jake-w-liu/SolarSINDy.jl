@@ -16,7 +16,7 @@
 #
 # Run from the package root: julia --project=. validation/operational/ekf_storm_replay.jl
 
-using Dates, DataFrames, Statistics, Printf, CSV, Random
+using Dates, DataFrames, Statistics, Printf, Random
 include(joinpath(@__DIR__, "paths.jl"))
 isdefined(@__MODULE__, :LiveVerifyConfig) || include(joinpath(OPERATIONAL_PACKAGE_ROOT, "examples", "live_forecast_verify.jl"))  # replay_recent_table, _omni_replay_inputs, LiveVerifyConfig, _load_calibration_for_model
 isdefined(@__MODULE__, :_shadow_library) || include(joinpath(@__DIR__, "ekf_shadow.jl"))   # _shadow_library, _new_filter, _shadow_forecast, BOOT_YEAR0
@@ -194,7 +194,7 @@ function main_ekf_storm_replay()
         append!(all_rows, rows)
         @printf("  %-24s rows=%d  leads=%s\n", s.name, nrow(rows), string(sort(unique(rows.lead))))
     end
-    CSV.write(OUT_CSV, all_rows)
+    write_table(OUT_CSV, all_rows)
 
     # lead × regime grid: a cell is a v3 candidate iff EKF beats the STRONGER baseline with CI>0.
     candidates = NamedTuple[]

@@ -23,7 +23,7 @@ cd app
 ./desktop.sh                   # or: launch as a standalone desktop app window
 ```
 
-First run instantiates the committed Julia 1.12.6 environment. `run.sh` serves the
+First run instantiates the committed Julia environment. `run.sh` serves the
 dashboard at the URL; `desktop.sh` additionally opens it as a standalone app window (Chrome/Edge
 `--app`, with a default-browser fallback) while keeping the backend attached to the terminal
 until you press Ctrl-C.

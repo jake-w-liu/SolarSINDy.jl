@@ -45,7 +45,9 @@ const escPlot = esc;
   if (window.Plotly || window.__plotlyFallbackStarted) return;
   window.__plotlyFallbackStarted = true;
   const s = document.createElement("script");
-  s.src = "https://cdn.plot.ly/plotly-2.35.2.min.js";
+  s.src = "https://cdn.plot.ly/plotly-4.4.0.min.js";      // the version of vendor-plotly.sh
+  s.integrity = "sha384-HCN1rBd9gj6OWLTZyn64U/kdmyhsL543FvHq0tXwzZb4Hv2bMo9XesO2ugMBEzW5";
+  s.crossOrigin = "anonymous";      // the browser runs the file only when it has this digest
   s.onerror = () => { window.__plotlyFailed = true; };
   document.head.appendChild(s);
 })();
@@ -63,7 +65,8 @@ const TOPOJSON_URL = "/vendor/topojson/";
 function configurePlotly() {
   if (!window.Plotly || window.__plotlyConfigured) return;
   window.__plotlyConfigured = true;
-  Plotly.setPlotConfig({ topojsonURL: TOPOJSON_URL });
+  // The toolbar of a plot offers to upload the chart to an outside server unless it is told not to.
+  Plotly.setPlotConfig({ topojsonURL: TOPOJSON_URL, showSendToCloud: false });
 }
 
 async function ensurePlotly() {
@@ -846,7 +849,7 @@ async function renderNetwork(net) {
   };
   const layout = {
     paper_bgcolor: "rgba(0,0,0,0)", margin: { l: 0, r: 0, t: 6, b: 0 }, height: 380,
-    geo: { scope: "north america", resolution: 50,
+    geo: { scope: "north america", resolution: 50, fitbounds: false,      // the ranges below set the view, not the stations
            projection: { scale: 0.85 },
            showland: true, landcolor: "#16203c", showocean: true, oceancolor: "#0b1020",
            showcountries: true, countrycolor: "#2a3550", showsubunits: true, subunitcolor: "#26314e",

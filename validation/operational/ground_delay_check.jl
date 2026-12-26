@@ -1,6 +1,7 @@
 module GroundDelayCheck
 
-using CSV, DataFrames, Dates, JSON3, SHA, Statistics
+using DataFrames, Dates, JSON, SHA, Statistics
+using SolarSINDy: write_table
 
 const MODEL_PATH = normpath(joinpath(@__DIR__, "../../deploy/cmo_ground_shadow/model.json"))
 const SOURCE_HASH = "a7386f50ea3e5fe920e224fb56b5040b9a4e7c188b9e54ec68559d0cabf2c47d"
@@ -69,7 +70,7 @@ end
 
 function read_period(raw_root, period)
     rawdir = joinpath(raw_root, period in (2018, 2021) ? "additional_storm_raw" : "transfer_raw")
-    receipts = JSON3.read(read(joinpath(rawdir, "receipt.json")))
+    receipts = JSON.parse(read(joinpath(rawdir, "receipt.json")))
     source = filter(q -> q.station == "CMO" && q.product == "adjusted" &&
         year(DateTime(String(q.start))) == period, receipts)
     isempty(source) && error("No archived CMO adjusted receipts for $period")
@@ -82,7 +83,7 @@ function read_period(raw_root, period)
         bytes = read(joinpath(rawdir, String(receipt.filename)))
         bytes2hex(sha256(bytes)) == receipt.sha256 || error("Raw receipt hash mismatch")
         push!(hashes, String(receipt.sha256))
-        raw = JSON3.read(bytes); meta = raw.metadata.intermagnet
+        raw = JSON.parse(bytes); meta = raw.metadata.intermagnet
         meta.imo.iaga_code == "CMO" && meta.data_type == "adjusted" &&
             meta.reported_orientation == "XY" && meta.sampling_period == 60 || error("Wrong USGS metadata")
         x = only(c.values for c in raw.values if c.metadata.element == "X" && c.metadata.station == "CMO")
@@ -108,8 +109,8 @@ function run_check(raw_root, output)
     ispath(output) && error("Refusing to overwrite delay-check evidence: $output")
     source_bytes = read(joinpath(raw_root,"stable_candidates_verified/artifacts.json"))
     bytes2hex(sha256(source_bytes)) == SOURCE_HASH || error("Original ground model artifact changed")
-    original = only(m for m in JSON3.read(source_bytes) if m.station=="CMO" && m.method=="log_features_ridge")
-    model = JSON3.read(read(MODEL_PATH))
+    original = only(m for m in JSON.parse(source_bytes) if m.station=="CMO" && m.method=="log_features_ridge")
+    model = JSON.parse(read(MODEL_PATH))
     for key in (:mu, :sigma, :beta, :calibration_seed, :dataset_sha256)
         model[key] == original[key] || error("Frozen ground model changed: $key")
     end
@@ -120,18 +121,18 @@ function run_check(raw_root, output)
             finite_derivatives=count(isfinite,series.derivative),raw_hashes=series.hashes))
         for delay in DELAYS
             frame = evaluate_delay(series.times,series.derivative,model,delay)
-            CSV.write(joinpath(output,"CMO_adjusted_$(period)_delay$(delay).csv"),frame)
+            write_table(joinpath(output,"CMO_adjusted_$(period)_delay$(delay).csv"),frame)
             push!(results,merge((;period,delay_minutes=delay),metrics(frame,model)))
         end
     end
-    CSV.write(joinpath(output,"metrics.csv"),DataFrame(results))
+    write_table(joinpath(output,"metrics.csv"),DataFrame(results))
     decision = (; model_sha256=bytes2hex(sha256(read(MODEL_PATH))),
         protocol_sha256=bytes2hex(sha256(read(joinpath(@__DIR__,"ground_shadow_protocol.md")))),
         receipt_time_screen_pass=all(r.native_pass && r.log_pass && r.coverage_pass for r in results),
         retrospective_only=true,prospective_qualification=false,serving_enabled=false)
-    write(joinpath(output,"decision.json"),JSON3.write(decision))
-    write(joinpath(output,"availability.json"),JSON3.write(availability))
-    println(JSON3.write(results)); println(JSON3.write(decision))
+    write(joinpath(output,"decision.json"),JSON.json(decision))
+    write(joinpath(output,"availability.json"),JSON.json(availability))
+    println(JSON.json(results)); println(JSON.json(decision))
     return decision
 end
 

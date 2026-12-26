@@ -5,7 +5,7 @@ module CMEStormOddsTests
 #   textbook          Meeus, Astronomical Algorithms, example 29.a: tilt of the solar axis on 1992 October 13 = +5.99 degrees
 #   Python program    reference/cases.json and cases_v2.json: 41 real forecasts computed by the numpy programs that were used for the fits and the tests
 #   properties        statements that must hold for any parameters (order, limits, no use of later information)
-using Test, Dates, JSON3
+using Test, Dates, JSON
 using SolarSINDy.CMEStormOdds
 const HERE = joinpath(@__DIR__, "reference", "cme_storm_odds")
 const C = CMEStormOdds
@@ -329,7 +329,7 @@ end
 end
 
 @testset "Agreement with the Python programs" begin
-    z, z2 = [JSON3.read(read(joinpath(HERE, f), String)) for f in ("cases.json", "cases_v2.json")]; dt(s) = DateTime(String(s))
+    z, z2 = [JSON.parse(read(joinpath(HERE, f), String)) for f in ("cases.json", "cases_v2.json")]; dt(s) = DateTime(String(s))
     catalogue = [CME(String(e.id), dt(e.start), [ConeFit(dt(c[1]), c[2], c[3], c[4], c[5], dt(c[6]); marked=c[7], shock_front=c[8], analysis=c[9], version=c[10]) for c in e.cones],
                      [Simulation(dt(r[1]), r[2] === nothing ? nothing : dt(r[2]), r[3]) for r in e.runs]) for e in z.catalogue]
     v(x) = x === nothing ? NaN : Float64(x); checked = [0, 0]

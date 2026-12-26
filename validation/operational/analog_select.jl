@@ -212,7 +212,7 @@ function analog_select_candidate_metrics(outdir::AbstractString;
     files = String[]
     for file in sort(readdir(outdir))
         (startswith(file, "summary_") && endswith(file, ".csv")) || continue
-        table = CSV.read(joinpath(outdir, file), DataFrame)
+        table = read_table(joinpath(outdir, file))
         "family" in names(table) || continue
         nrow(table) > 0 || continue
         family = String(table.family[1])
@@ -402,7 +402,7 @@ function analog_select_member_centers(ctx::AnalogContext, candidate::AnalogCandi
     centers_on = fill(NaN, n, ANALOG_STEP_COUNT)
     centers_off = fill(NaN, n, ANALOG_STEP_COUNT)
     seen = falses(n)
-    table = CSV.read(path, DataFrame; types=Dict("issue_time_utc" => DateTime))
+    table = read_table(path; types=Dict("issue_time_utc" => DateTime))
     for r in 1:nrow(table)
         i = get(ctx.anchors.index, table.issue_time_utc[r], 0)
         i == 0 && error("T1r artifact $path holds an unknown issue time")
@@ -604,7 +604,7 @@ function run_analog_selection(; smoke::Bool=false)
         analog_manifest!(manifest, "preserved", basename(path), NaN, path)
     end
     trace_path = joinpath(plan.outdir, ANALOG_SELECT_TRACE)
-    CSV.write(trace_path, DataFrame(analog_select_trace_rows(candidates, selected, eligible)))
+    write_table(trace_path, DataFrame(analog_select_trace_rows(candidates, selected, eligible)))
     analog_manifest!(manifest, "selection", "summaries_read", length(loaded.files),
                   join(loaded.files, ";"))
     analog_manifest!(manifest, "selection", "candidates", length(candidates), "")
@@ -641,7 +641,7 @@ function run_analog_selection(; smoke::Bool=false)
     member = analog_select_member_centers(ctx, selected)
     centers = selected.safeguards ? member.centers_on : member.centers_off
     lat = analog_select_lat!(ctx, centers, member.rows, member.fallback)
-    CSV.write(joinpath(plan.outdir, ANALOG_SELECT_LAT), DataFrame(lat.table))
+    write_table(joinpath(plan.outdir, ANALOG_SELECT_LAT), DataFrame(lat.table))
     lat_params = Dict{String,Any}(
         "base_config" => selected.base_id, "family" => selected.family,
         "analog_config" => member.analog_config,
@@ -657,7 +657,7 @@ function run_analog_selection(; smoke::Bool=false)
     # ---- composition: optional error layers ----
     stage_started = time()
     layers = analog_select_e_layers!(ctx, folds, lat.centers, member.rows, member.fallback)
-    CSV.write(joinpath(plan.outdir, ANALOG_SELECT_E_AUDIT), DataFrame(layers.audit))
+    write_table(joinpath(plan.outdir, ANALOG_SELECT_E_AUDIT), DataFrame(layers.audit))
     final_params = Dict{String,Any}(
         "base_config" => selected.base_id, "family" => selected.family,
         "analog_config" => member.analog_config,
@@ -678,15 +678,15 @@ function run_analog_selection(; smoke::Bool=false)
     end
 
     # ---- contract, summary, manifest ----
-    params = JSON3.read(String(first(r for r in loaded.metrics
+    params = JSON.parse(String(first(r for r in loaded.metrics
                                      if r.config == selected.id).params_json))
     lat_oof_path = analog_oof_path(plan, "ANALOG_LAT")
     record = analog_select_record(ctx, plan, selected, member, lat, layers.choice, params,
                                _analog_sha256_file(trace_path), _analog_sha256_file(lat_oof_path))
     open(joinpath(plan.outdir, ANALOG_SELECT_JSON), "w") do io
-        JSON3.pretty(io, record)
+        JSON.json(io, record; pretty=true)
     end
-    CSV.write(joinpath(plan.outdir, "selection_summary.csv"),
+    write_table(joinpath(plan.outdir, "selection_summary.csv"),
               DataFrame(vcat(lat_metrics, final_metrics)))
     for path in analog_select_commit_staged!(plan.outdir, staged)
         analog_manifest!(manifest, "preserved", basename(path), NaN, path)

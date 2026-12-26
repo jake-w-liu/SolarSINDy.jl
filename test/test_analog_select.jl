@@ -12,10 +12,8 @@ module AnalogSelectTests
 # those against an expectation written independently of the code under test.
 
 using Test
-using CSV
 using DataFrames
 using Dates
-using JSON3
 using Statistics
 using SolarSINDy
 
@@ -48,7 +46,7 @@ function metric_rows(id, family, safeguards, k, rmse; loss=-1.0, bias=0.0,
 end
 
 write_summary(dir, id, family, safeguards, k, rmse; kwargs...) =
-    CSV.write(joinpath(dir, "summary_$(id)_S$(safeguards ? "on" : "off").csv"),
+    write_table(joinpath(dir, "summary_$(id)_S$(safeguards ? "on" : "off").csv"),
               DataFrame(metric_rows(id, family, safeguards, k, rmse; kwargs...)))
 
 @testset "the authorised family is the section 4 grid plus Amendment A1 on the T1 grid" begin
@@ -107,7 +105,7 @@ end
     # A summary whose rows disagree about their family is corrupt and fails closed.
     mixed = vcat(metric_rows("T1_uniform_K50", "T1", true, 50, 8.0),
                  metric_rows("T1_uniform_K50", "T2", true, 50, 8.0))
-    CSV.write(joinpath(directory, "summary_mixed.csv"), DataFrame(mixed))
+    write_table(joinpath(directory, "summary_mixed.csv"), DataFrame(mixed))
     @test_throws ErrorException analog_select_candidate_metrics(directory)
     rm(joinpath(directory, "summary_mixed.csv"))
     @test length(analog_select_candidate_metrics(directory).files) == 4
@@ -255,7 +253,7 @@ end
                         loss_vs_served_nt=[-1.0], fallback_fraction=[0.0],
                         family=[ANALOG_T1R_FAMILY], safeguards=[false], params_json=["{}"],
                         seconds=[1.0])
-    CSV.write(analog_t1r_summary_path(directory, config), summary)
+    write_table(analog_t1r_summary_path(directory, config), summary)
     touch(analog_t1r_oof_path(directory, config))
     touch(analog_t1r_calibration_path(directory, config))
 
@@ -332,7 +330,7 @@ candidate(id, base, family, safeguards, k) = AnalogCandidate(
                            model_step_hours=step,
                            center_s_on_dst_nt=-20.0 - slot, center_s_off_dst_nt=-30.0 - slot))
     end
-    CSV.write(analog_t1r_oof_path(outdir, analog), DataFrame(layer_rows))
+    write_table(analog_t1r_oof_path(outdir, analog), DataFrame(layer_rows))
     touch(analog_t1r_calibration_path(outdir, analog))
     touch(analog_t1r_summary_path(outdir, analog))
     signature_path = analog_t1r_signature_path(outdir, analog)
@@ -365,12 +363,12 @@ candidate(id, base, family, safeguards, k) = AnalogCandidate(
     touch(analog_t1r_calibration_path(outdir, analog))
 
     # A layer artifact that scores a different row set than its core is refused.
-    CSV.write(analog_t1r_oof_path(outdir, analog),
+    write_table(analog_t1r_oof_path(outdir, analog),
               DataFrame([r for r in layer_rows
                          if r.issue_time_utc != string(anchors.issue[count])]))
     @test_throws ErrorException analog_select_member_centers(
         ctx, candidate("T1r_$(analog)_Soff", "T1r_$(analog)", "T1r", false, 25))
-    CSV.write(analog_t1r_oof_path(outdir, analog), DataFrame(layer_rows))
+    write_table(analog_t1r_oof_path(outdir, analog), DataFrame(layer_rows))
     @test analog_select_member_centers(ctx, selected).rows == collect(1:count)
     # Recomputing the analog core without recomputing its layer leaves the
     # provenance key stale, and a stale key stops the member before any center

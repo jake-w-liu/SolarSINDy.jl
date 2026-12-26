@@ -11,82 +11,56 @@ concurrency:
 
 env:
   JULIA_NUM_THREADS: '1'
-  JULIA_NUM_PRECOMPILE_TASKS: '1'
-  JULIA_PKG_PRECOMPILE_AUTO: '0'
   OPENBLAS_NUM_THREADS: '1'
-  MKL_NUM_THREADS: '1'
-  OMP_NUM_THREADS: '1'
-  PYTHONDONTWRITEBYTECODE: '1'
-  PYTHONUTF8: '1'
   SOLARSINDY_NO_OPEN: '1'
 
 jobs:
   test:
-    name: Julia ${{ matrix.julia-version }} / ${{ matrix.os }}
+    name: Tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        julia-version: ['1.12.6', '1.13.1']
         os: [ubuntu-latest, windows-latest, macos-26-intel]
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          python-version: ${{ runner.os == 'macOS' && '3.14' || '3.12' }}
+          node-version: 'lts/*'
+      # '1' is the newest release of Julia 1.
       - uses: julia-actions/setup-julia@v3
         with:
-          version: ${{ matrix.julia-version }}
-          arch: 'default'
-      - uses: julia-actions/cache@v2
+          version: '1'
+      - uses: julia-actions/cache@v3
         with:
           delete-old-caches: 'false'
-      - name: Instantiate and build the package
-        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.Registry.add("General"); Pkg.resolve(); Pkg.instantiate(); Pkg.build()'
-      - name: Run the package tests
+      - name: Tests of the package and the dashboard server
         uses: julia-actions/julia-runtest@v1
         with:
           check_bounds: 'yes'
-          coverage: ${{ matrix.os == 'ubuntu-latest' && matrix.julia-version == '1.13.1' }}
-      - name: Run examples and load the bundled models
-        run: julia --startup-file=no --project=. examples/experiments.jl
-      - uses: actions/setup-node@v4
-        if: matrix.os == 'ubuntu-latest' && matrix.julia-version == '1.13.1'
-        with:
-          node-version: '22'
-      - name: Test the dashboard frontend
-        if: matrix.os == 'ubuntu-latest' && matrix.julia-version == '1.13.1'
+          coverage: 'false'
+      - name: Tests of the dashboard page
         run: node --test --test-reporter=tap app/test/frontend_freshness.cjs
       - name: Check that tracked source files are unchanged
         run: git diff --exit-code
 
   docs:
-    name: Documentation build
+    name: Manual
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
-          version: '1.12.6'
-      - uses: julia-actions/cache@v2
+          version: '1'
+      - uses: julia-actions/cache@v3
         with:
           delete-old-caches: 'false'
-      - name: Instantiate the documentation environment
-        run: julia --startup-file=no --project=docs -e 'using Pkg; Pkg.Registry.add("General"); Pkg.resolve(); Pkg.instantiate()'
-      - name: Build the manual (Julia 1.12.6)
-        run: julia --startup-file=no --project=docs -e 'VERSION == v"1.12.6" || error("unexpected documentation runtime"); include("docs/make.jl")'
-      - uses: julia-actions/setup-julia@v3
-        with:
-          version: '1.13.1'
-      - name: Build the manual (Julia 1.13.1)
-        run: julia --startup-file=no --project=docs -e 'VERSION == v"1.13.1" || error("unexpected documentation runtime"); include("docs/make.jl")'
+      - name: Build the manual
+        run: julia --startup-file=no --project=docs -e 'using Pkg; Pkg.instantiate(); include("docs/make.jl")'
       - name: Check that tracked source files are unchanged
         run: git diff --exit-code

@@ -16,15 +16,15 @@
 #   SOLARSINDY_EXTERNAL_DST_MAX_RAW
 #                                maximum retained raw response snapshots (default 10000)
 
-using CSV
 using DataFrames
 using Dates
 using HTTP
-using JSON3
+using JSON
 using Printf
 using SHA
 using Statistics
 using FileWatching: Pidfile
+using SolarSINDy: read_table, write_table
 
 include(joinpath(@__DIR__, "external_dst_timing.jl"))
 using .ExternalDstTiming: _parse_external_time, _external_stable_rmse,
@@ -245,7 +245,7 @@ _external_atomic_text(path::AbstractString, text::AbstractString) =
 
 _external_atomic_csv(path::AbstractString, table) =
     _external_atomic_file(path) do io
-        CSV.write(io, table)
+        write_table(io, table)
     end
 
 function _with_external_dst_pidlock(f::Function, lock_path::AbstractString;
@@ -633,7 +633,7 @@ function _parse_temerin_ascii(text::AbstractString)
 end
 
 function _parse_swpc_geospace_json(text::AbstractString)
-    raw = JSON3.read(text)
+    raw = JSON.parse(text)
     rows = DataFrame(target_utc = DateTime[], forecast_dst_nt = Float64[])
     for r in raw
         tt = get(r, :time_tag, get(r, "time_tag", nothing))
@@ -729,13 +729,9 @@ function _future_rows_for_source(source; fetched_utc::DateTime = now(UTC),
 end
 
 
-# Buffer the bytes before parsing: a memory-mapped read pins the source file, which blocks the
-# atomic log rewrite on filesystems that lock mapped files.
-_csv_read(path::AbstractString, sink; kwargs...) = CSV.read(IOBuffer(read(path)), sink; kwargs...)
-
 function _load_external_log(path::AbstractString)
     isfile(path) || return _external_empty_log()
-    df = _csv_read(path, DataFrame; missingstring = "")
+    df = read_table(path; missingstring = "")
     for col in EXTERNAL_DST_SCHEMA[1:end-1]
         col in propertynames(df) || error("external Dst log missing column $col")
     end
@@ -764,7 +760,7 @@ function _dedupe_external_log(df::DataFrame)
 end
 
 function _parse_observed_dst_json(text::AbstractString)
-    raw = JSON3.read(text)
+    raw = JSON.parse(text)
     rows = DataFrame(observed_time_utc = DateTime[], observed_dst_nt = Float64[])
     for r in raw
         tt = get(r, :time_tag, get(r, "time_tag", nothing))
@@ -972,7 +968,7 @@ function _external_transactional_log_report!(
     commit_started = false
     try
         log_stage = _external_stage_file(log_path) do io
-            CSV.write(io, df)
+            write_table(io, df)
         end
         report_stage = _external_stage_file(report_path) do io
             _emit_external_dst_report(io, df; max_obs_gap_min=max_obs_gap_min)
@@ -1199,7 +1195,7 @@ function _selftest_external_dst_collector()
             http_get = fake_get,
         )
         @assert result.rows_total == 4 "future-row filtering should keep 4 rows"
-        df = _csv_read(cfg.log_path, DataFrame)
+        df = read_table(cfg.log_path)
         @assert _validate_external_dst_log(df)
         @assert all(DateTime.(replace.(df.target_utc, "Z" => "")) .>
                     DateTime.(replace.(df.issue_utc, "Z" => "")))
@@ -1214,7 +1210,7 @@ function _selftest_external_dst_collector()
             http_get = fake_get,
         )
         @assert result2.rows_total == 4 "dedupe should not append duplicate source issue/target/hash rows"
-        @assert isequal(_csv_read(cfg.log_path, DataFrame), df)
+        @assert isequal(read_table(cfg.log_path), df)
         @assert score_external_dst_rows!(df, _parse_observed_dst_json(obs);
             scored_utc=DateTime(2026, 6, 27, 6)) == 1
         @assert score_external_dst_rows!(df, _parse_observed_dst_json(obs);

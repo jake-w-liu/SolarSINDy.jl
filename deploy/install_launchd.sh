@@ -5,17 +5,13 @@
 # Usage:
 #   deploy/install_launchd.sh [CLONE_DIR] [service ...]
 #     CLONE_DIR   package clone root (default: the parent of this script's directory)
-#     service     one or more of: monitor dashboard watchdog collector
-#                 (default: the three inertial-SINDy services; collector is explicit only)
+#     service     one or more of: monitor dashboard watchdog (default: all three)
 #
 # Env:
 #   SOLARSINDY_ORG        reverse-DNS org segment for the installed Label (default: empire)
 #   SOLARSINDY_MONITOR_DIR  monitor state dir (default: CLONE_DIR/var/monitor)
-#   SOLARSINDY_L1_RECEIPT_DIR  L1 immutable receipt root
-#   SOLARSINDY_L1_RECEIPT_LOG_DIR  separate collector log directory
 #   SOLARSINDY_JULIA      julia launcher (default: ~/.juliaup/bin/julia if present, else `which julia`)
 #   SOLARSINDY_LOAD=0     render + install the plists but do not bootstrap them
-#                        collector-containing invocations default to 0; set 1 explicitly to start
 #
 # Configuration propagation: a launchd job inherits nothing from an interactive shell, so every
 # setting a service needs has to be rendered into its plist. This script reads the allow-listed
@@ -32,7 +28,7 @@ set -euo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_CLONE_DIR="$(cd "$SELF_DIR/.." && pwd)"
 case "${1:-}" in
-  monitor|dashboard|watchdog|collector) CLONE_DIR="$DEFAULT_CLONE_DIR" ;;
+  monitor|dashboard|watchdog) CLONE_DIR="$DEFAULT_CLONE_DIR" ;;
   *)
     CLONE_DIR="${1:-$DEFAULT_CLONE_DIR}"
     [ "$#" -eq 0 ] || shift
@@ -48,8 +44,6 @@ SERVICES=("$@")
 
 ORG="${SOLARSINDY_ORG:-empire}"
 MONITOR_DIR="${SOLARSINDY_MONITOR_DIR:-$CLONE_DIR/var/monitor}"
-RECEIPT_DIR="${SOLARSINDY_L1_RECEIPT_DIR:-$CLONE_DIR/var/l1_receipts}"
-RECEIPT_LOG_DIR="${SOLARSINDY_L1_RECEIPT_LOG_DIR:-$CLONE_DIR/var/l1_logs}"
 APP_DIR="$CLONE_DIR/app"
 LA_DIR="$HOME/Library/LaunchAgents"
 DOMAIN="gui/$(id -u)"
@@ -132,7 +126,6 @@ service_env_keys() {
         SOLARSINDY_WATCHDOG_DATA_TIMEOUT \
         SOLARSINDY_WATCHDOG_STREAM_MAX_BYTES
       ;;
-    collector) : ;;
     *) return 1 ;;
   esac
 }
@@ -149,7 +142,7 @@ SOLARSINDY_STATIC_STACK SOLARSINDY_STATIC_STACK_SHA256 SOLARSINDY_ALLOW_UNPINNED
 SOLARSINDY_SUPERLEARNER_DEPLOY_DIR SOLARSINDY_WATCHDOG_STALE_SEC
 SOLARSINDY_SHADOW_TRIAL_CONFIG SOLARSINDY_SHADOW_TRIAL_SHA256 SOLARSINDY_SHADOW_TRIAL_SEAL_SHA256
 SOLARSINDY_WATCHDOG_DASH_URL SOLARSINDY_WATCHDOG_DATA_URL SOLARSINDY_WATCHDOG_DATA_TIMEOUT
-SOLARSINDY_WATCHDOG_STREAM_MAX_BYTES SOLARSINDY_L1_RECEIPT_DIR SOLARSINDY_L1_RECEIPT_LOG_DIR
+SOLARSINDY_WATCHDOG_STREAM_MAX_BYTES
 JULIA SOLARSINDY_JULIA_THREADS SOLARSINDY_JULIA_PKGIMAGES SOLARSINDY_JULIA_COMPILED_MODULES
 SOLARSINDY_NO_OPEN SOLARSINDY_IGNORE_SERVICE"
 
@@ -158,7 +151,6 @@ service_suffix() {
     monitor)   printf '%s' "live-monitor" ;;
     dashboard) printf '%s' "dashboard" ;;
     watchdog)  printf '%s' "watchdog" ;;
-    collector) printf '%s' "l1-receipt-collector" ;;
     *) return 1 ;;
   esac
 }
@@ -234,7 +226,7 @@ if [ -n "${LIVE_MONITOR_PHASE_SAMPLING+x}" ]; then
   esac
 fi
 
-for input_name in JULIA_BIN CLONE_DIR APP_DIR MONITOR_DIR RECEIPT_DIR RECEIPT_LOG_DIR ORG \
+for input_name in JULIA_BIN CLONE_DIR APP_DIR MONITOR_DIR ORG \
                   SWM_HOST_VALUE SWM_PORT_VALUE WATCHDOG_DASH_URL_VALUE WATCHDOG_STALE_SEC_VALUE; do
   reject_control_input "$input_name" "${!input_name}"
 done
@@ -242,19 +234,13 @@ case "$ORG" in
   ''|*[!A-Za-z0-9.-]*) echo "error: SOLARSINDY_ORG must contain only letters, digits, dots, or hyphens" >&2; exit 1 ;;
 esac
 
-MONITOR_REQUESTED=0
-COLLECTOR_REQUESTED=0
 for svc in "${SERVICES[@]}"; do
   if ! suffix="$(service_suffix "$svc")"; then
-    echo "error: unknown service '$svc' (want monitor|dashboard|watchdog|collector)" >&2
+    echo "error: unknown service '$svc' (want monitor|dashboard|watchdog)" >&2
     exit 1
   fi
   tmpl="$SELF_DIR/com.example.solarsindy.$suffix.plist"
   [ -f "$tmpl" ] || { echo "error: no template $tmpl" >&2; exit 1; }
-  case "$svc" in
-    collector) COLLECTOR_REQUESTED=1 ;;
-    *) MONITOR_REQUESTED=1 ;;
-  esac
 done
 
 # Values of the allow-listed keys must be plist-safe before anything is written.
@@ -274,7 +260,7 @@ UNAPPLIED_KEYS=""
 for known_key in $KNOWN_CONFIG_KEYS; do
   [ -n "${!known_key+x}" ] || continue
   case "$known_key" in
-    SOLARSINDY_MONITOR_DIR|SOLARSINDY_L1_RECEIPT_DIR|SOLARSINDY_L1_RECEIPT_LOG_DIR) continue ;;
+    SOLARSINDY_MONITOR_DIR) continue ;;
   esac
   key_applied=0
   for svc in "${SERVICES[@]}"; do
@@ -311,28 +297,18 @@ if [ -n "$UNAPPLIED_KEYS" ]; then
   done
 fi
 
-if [ -n "${SOLARSINDY_LOAD+x}" ]; then
-  LOAD_SERVICES="$SOLARSINDY_LOAD"
-elif [ "$COLLECTOR_REQUESTED" -eq 1 ]; then
-  LOAD_SERVICES=0
-else
-  LOAD_SERVICES=1
-fi
+LOAD_SERVICES="${SOLARSINDY_LOAD-1}"
 case "$LOAD_SERVICES" in
   0|1) ;;
   *) echo "error: SOLARSINDY_LOAD must be 0 or 1" >&2; exit 1 ;;
 esac
 
-mkdir -p "$LA_DIR"
-[ "$MONITOR_REQUESTED" -eq 0 ] || mkdir -p "$MONITOR_DIR/logs"
-[ "$COLLECTOR_REQUESTED" -eq 0 ] || mkdir -p "$RECEIPT_DIR" "$RECEIPT_LOG_DIR"
+mkdir -p "$LA_DIR" "$MONITOR_DIR/logs"
 
 JULIA_RENDER="$(xml_sed_escape "$JULIA_BIN")"
 CLONE_RENDER="$(xml_sed_escape "$CLONE_DIR")"
 APP_RENDER="$(xml_sed_escape "$APP_DIR")"
 MONITOR_RENDER="$(xml_sed_escape "$MONITOR_DIR")"
-RECEIPT_RENDER="$(xml_sed_escape "$RECEIPT_DIR")"
-RECEIPT_LOG_RENDER="$(xml_sed_escape "$RECEIPT_LOG_DIR")"
 ORG_PREFIX_RENDER="$(xml_sed_escape "com.$ORG.solarsindy")"
 SWM_HOST_RENDER="$(xml_sed_escape "$SWM_HOST_VALUE")"
 SWM_PORT_RENDER="$(xml_sed_escape "$SWM_PORT_VALUE")"
@@ -392,8 +368,6 @@ render() {
       -e "s#__CLONE_DIR__#$CLONE_RENDER#g" \
       -e "s#__APP_DIR__#$APP_RENDER#g" \
       -e "s#__MONITOR_DIR__#$MONITOR_RENDER#g" \
-      -e "s#__RECEIPT_DIR__#$RECEIPT_RENDER#g" \
-      -e "s#__RECEIPT_LOG_DIR__#$RECEIPT_LOG_RENDER#g" \
       -e "s#__SWM_HOST__#$SWM_HOST_RENDER#g" \
       -e "s#__SWM_PORT__#$SWM_PORT_RENDER#g" \
       -e "s#__WATCHDOG_DASH_URL__#$WATCHDOG_DASH_URL_RENDER#g" \
@@ -466,8 +440,6 @@ load_service() {
 echo "clone=$CLONE_DIR"
 echo "julia=$JULIA_BIN"
 echo "monitor_dir=$MONITOR_DIR"
-echo "l1_receipt_dir=$RECEIPT_DIR"
-echo "l1_receipt_log_dir=$RECEIPT_LOG_DIR"
 echo "dashboard_bind=$SWM_HOST_VALUE:$SWM_PORT_VALUE"
 echo "watchdog_health_url=$WATCHDOG_DASH_URL_VALUE"
 echo "org=$ORG  services=${SERVICES[*]}  load=$LOAD_SERVICES"

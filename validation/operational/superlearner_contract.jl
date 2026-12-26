@@ -25,7 +25,6 @@
 #     not depend on which fold wrote it and years can be pooled;
 #   * every column is a Dst value in nT unless its name says otherwise.
 
-using CSV
 using DataFrames
 using Dates
 using SolarSINDy
@@ -238,7 +237,7 @@ function superlearner_validate_oof_year(path::AbstractString; expect_year=nothin
          steps=Int[], missing_columns=String[], extra_columns=String[], problems=problems)
     end
     isfile(path) || return empty_result("file does not exist: $path")
-    table = CSV.read(path, DataFrame; types=Dict("issue_time_utc" => DateTime))
+    table = read_table(path; types=Dict("issue_time_utc" => DateTime))
     header = String.(propertynames(table))
     missing_columns = [c for c in SUPERLEARNER_OOF_COLUMNS if !(c in header)]
     extra_columns = [c for c in header if !(c in SUPERLEARNER_OOF_COLUMNS)]

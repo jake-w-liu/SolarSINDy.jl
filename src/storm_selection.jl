@@ -267,7 +267,7 @@ function _write_selection_csv(path, rows, empty_frame=nothing)
     tmp, io = mktemp(dirname(abspath(path)); cleanup=false)
     close(io)
     try
-        CSV.write(tmp, frame)
+        write_table(tmp, frame)
         _atomic_replace_regular(tmp, path)
     finally
         isfile(tmp) && rm(tmp; force=true)
@@ -317,7 +317,7 @@ function _write_selection_csv_set(paths, frames)
             staged = Dict{Symbol,String}()
             for field in fields
                 path = joinpath(staging, String(field) * ".csv")
-                CSV.write(path, getproperty(frames, field))
+                write_table(path, getproperty(frames, field))
                 staged[field] = path
             end
             for field in fields
@@ -356,7 +356,7 @@ function _read_selection_csv_set(paths)
             isfile(path) && !islink(path) || error(
                 "selection output must be a regular non-symlink file: $path",
             )
-            CSV.read(path, DataFrame; buffer_in_memory = true)
+            read_table(path)
         end
         NamedTuple{fields}(Tuple(frames))
     end

@@ -12,7 +12,6 @@ module ServingIdentityOracleTests
 # unnoticed beside a green suite.
 
 using Test
-using CSV
 using DataFrames
 using Dates
 using SolarSINDy
@@ -146,7 +145,7 @@ const SUPERLEARNER_IDENTITY_OUT = joinpath(OPERATIONAL_OUTPUT_DIR, "superlearner
         if !local_artifact_available("static stack served-identity table", STATIC_STACK_IDENTITY_OUT)
             @test_skip "run validation/operational/static_stack_served_identity.jl"
         else
-            summary = CSV.read(STATIC_STACK_IDENTITY_OUT, DataFrame)
+            summary = read_table(STATIC_STACK_IDENTITY_OUT)
             pooled = summary[(summary.scope .== "all") .& (summary.key .== "pooled"), :]
             gate = summary[(summary.scope .== "all") .& (summary.key .== "coupling_gate"), :]
             @test nrow(pooled) == 1 && nrow(gate) == 1
@@ -160,7 +159,7 @@ const SUPERLEARNER_IDENTITY_OUT = joinpath(OPERATIONAL_OUTPUT_DIR, "superlearner
         if !local_artifact_available("super-learner serving-identity table", SUPERLEARNER_IDENTITY_OUT)
             @test_skip "run validation/operational/superlearner_serving_identity.jl"
         else
-            rows = CSV.read(SUPERLEARNER_IDENTITY_OUT, DataFrame)
+            rows = read_table(SUPERLEARNER_IDENTITY_OUT)
             @test length(unique(rows.issue_time_utc)) >= 500
             @test sort(unique(Int.(rows.model_step_hours))) == collect(SUPERLEARNER_SERVING_MODEL_STEPS)
             # Every stage, not only the final center: an expert that stopped reproducing would

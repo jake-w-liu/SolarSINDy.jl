@@ -606,7 +606,7 @@ function save_storm_catalog(catalog::Vector{StormCatalogEntry}, filepath::String
     temporary, io = mktemp(parent; cleanup=false)
     close(io)
     try
-        CSV.write(temporary, df)
+        write_table(temporary, df)
         _atomic_replace_regular(temporary, filepath)
     finally
         isfile(temporary) && rm(temporary; force=true)
@@ -620,7 +620,7 @@ end
 Load storm catalog from CSV.
 """
 function load_storm_catalog(filepath::String)
-    df = CSV.read(filepath, DataFrame; buffer_in_memory = true)
+    df = read_table(filepath)
     min_col = :min_dst_star in propertynames(df) ? :min_dst_star :
               :min_dst in propertynames(df) ? :min_dst : nothing
     min_time_col = :min_dst_star_time in propertynames(df) ? :min_dst_star_time :

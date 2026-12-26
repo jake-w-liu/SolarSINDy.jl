@@ -1,5 +1,6 @@
 module LiveObservationEvidenceTests
-using Test, Dates, SHA, JSON3, HTTP, CSV, DataFrames
+using Test, Dates, SHA, JSON, HTTP, CSV, DataFrames
+using SolarSINDy: write_table
 
 const HELPER=joinpath(@__DIR__,"..","examples","live_observation_evidence.jl")
 @testset "Future observation evidence implementation exists" begin
@@ -22,7 +23,7 @@ function fixture_log(path; observation=missing)
         superlearner_manifest_sha256=[MANIFEST],
         served_pred_dst_nt=[-10.],served_pred_dst_ci05_nt=[-20.],served_pred_dst_ci95_nt=[0.],
         observation_dst_nt=Union{Missing,Float64}[observation])
-    CSV.write(path,table)
+    write_table(path,table)
     return table
 end
 function capture(root,bytes=RAW; started=START,completed=COMPLETE,status=200)
@@ -34,6 +35,22 @@ function prepare(root,receipt,table,log; value=-11.,previous=missing,time=COMPLE
     binding=E.forecast_binding(table[1,:])
     entries=[(;binding,previous_observation=previous,observation=value)]
     E.prepare_verification!(root,receipt,entries;log_path=log,verification_started_utc=time)
+end
+
+# The expected texts are written by hand. The bytes of the first two and of the rows agree with those of the
+# library that wrote the records of October and November 2026.
+@testset "A record keeps its bytes when it is read and stored again" begin
+    text(value)=String(E._bytes(value))
+    @test text([12.0,-0.0,1.5,-7,true,nothing,"12.0"])=="[12,0,1.5,-7,true,null,\"12.0\"]"
+    @test text((a=1e3,b=[[2.0,0.1],(c=3.0,)]))=="{\"a\":1000,\"b\":[[2,0.1],{\"c\":3}]}"
+    @test text((time_tag="2026-10-15T09:00:00",dst=-11.0))=="{\"time_tag\":\"2026-10-15T09:00:00\",\"dst\":-11}"
+    # The largest Int64 is one below 2^63, so this number has to stay a Float64.
+    @test text([-2.0^63,2.0^62])=="[-9223372036854775808,4611686018427387904]"
+    @test text([2.0^63])=="[9.223372036854776e18]"
+    for value in ([1.5,12.0,1e300,2.0^63],(a=0.1+0.2,b=["x",(c=1e15,)]),(empty=[],none=nothing))
+        once=E._bytes(value)
+        @test E._bytes(JSON.parse(once))==once
+    end
 end
 
 @testset "Actual receipt clocks, exact bytes and target matching" begin
@@ -92,7 +109,7 @@ end
         root=joinpath(tmp,"evidence");log=joinpath(tmp,"live.csv")
         table=fixture_log(log);receipt=capture(root)
         binding=E.forecast_binding(table[1,:])
-        @test E._binding_key(binding)==E._binding_key(JSON3.read(JSON3.write(binding)))
+        @test E._binding_key(binding)==E._binding_key(JSON.parse(JSON.json(binding)))
         @test_throws ArgumentError prepare(root,receipt,table,log;time=START)
         extreme=copy(table);extreme.model_step_hours[1]=(Int(1)<<59)+1
         @test_throws ArgumentError E.forecast_binding(extreme[1,:])
@@ -101,7 +118,7 @@ end
         @test_throws ArgumentError E.verify_observation_evidence(root;require_complete=true)
         @test_throws ArgumentError E.commit_verification!(root,intent;log_path=log,
             verification_completed_utc=COMPLETE+Second(2))
-        table.observation_dst_nt[1]=-11.;CSV.write(log,table)
+        table.observation_dst_nt[1]=-11.;write_table(log,table)
         @test_throws ArgumentError E.commit_verification!(root,intent;log_path=log,
             verification_completed_utc=START)
         first=E.commit_verification!(root,intent;log_path=log,
@@ -116,7 +133,7 @@ end
         firstbytes=read(joinpath(root,String(first.relative_path)))
         revision=capture(root,RAW_REVISION;started=START+Hour(1),completed=COMPLETE+Hour(1))
         second_intent=prepare(root,revision,table,log;value=-12.,previous=-11.,time=COMPLETE+Hour(1)+Second(1))
-        table.observation_dst_nt[1]=-12.;CSV.write(log,table)
+        table.observation_dst_nt[1]=-12.;write_table(log,table)
         E.commit_verification!(root,second_intent;log_path=log,
             verification_completed_utc=COMPLETE+Hour(1)+Second(2))
         state=E.verify_observation_evidence(root;require_complete=true)
@@ -134,7 +151,7 @@ end
         changed=copy(table);changed.superlearner_manifest_sha256[1]=repeat("b",64)
         @test E.forecast_binding(changed[1,:])!=E.forecast_binding(table[1,:])
         mismatch=prepare(root,revision,table,log;value=-12.,previous=-12.,time=COMPLETE+Hour(1)+Second(3))
-        CSV.write(log,changed)
+        write_table(log,changed)
         @test_throws ArgumentError E.commit_verification!(root,mismatch;log_path=log,
             verification_completed_utc=COMPLETE+Hour(1)+Second(4))
     end
@@ -152,7 +169,7 @@ end
         root=joinpath(tmp,"evidence");log=joinpath(tmp,"live.csv")
         table=fixture_log(log);receipt=capture(root)
         intent=prepare(root,receipt,table,log)
-        table.observation_dst_nt[1]=-11.;CSV.write(log,table)
+        table.observation_dst_nt[1]=-11.;write_table(log,table)
         record=E.commit_verification!(root,intent;log_path=log,verification_completed_utc=COMPLETE+Second(2))
         path=joinpath(root,String(record.relative_path));bytes=read(path)
         bytes[end-1] ⊻= 0x01;write(path,bytes)
@@ -164,7 +181,7 @@ end
     mktempdir(realpath(tempdir())) do tmp
         root=joinpath(tmp,"evidence");log=joinpath(tmp,"live.csv")
         one=fixture_log(log);two=copy(one);two.issue_time_utc[1]-=Minute(1)
-        table=vcat(one,two);CSV.write(log,table)
+        table=vcat(one,two);write_table(log,table)
         receipts=Any[]
         for i in 1:2
             receipt=capture(root;started=START+Hour(i-1),completed=COMPLETE+Hour(i-1))
@@ -172,7 +189,7 @@ end
             intent=E.prepare_verification!(root,receipt,
                 [(binding=E.forecast_binding(table[i,:]),previous_observation=missing,observation=-11.)];
                 log_path=log,verification_started_utc=COMPLETE+Hour(i-1)+Second(1))
-            table.observation_dst_nt[i]=-11.;CSV.write(log,table)
+            table.observation_dst_nt[i]=-11.;write_table(log,table)
             E.commit_verification!(root,intent;log_path=log,
                 verification_completed_utc=COMPLETE+Hour(i-1)+Second(2))
         end
@@ -199,11 +216,11 @@ end
     mktempdir(realpath(tempdir())) do tmp
         root=joinpath(tmp,"evidence");log=joinpath(tmp,"live.csv")
         one=fixture_log(log);two=copy(one);two.issue_time_utc[1]+=Minute(1)
-        table=vcat(one,two);CSV.write(log,table);receipt=capture(root)
+        table=vcat(one,two);write_table(log,table);receipt=capture(root)
         intents=[E.prepare_verification!(root,receipt,
             [(binding=E.forecast_binding(table[i,:]),previous_observation=missing,observation=-11.)];
             log_path=log,verification_started_utc=COMPLETE+Second(1)) for i in 1:2]
-        table.observation_dst_nt .= -11.;CSV.write(log,table)
+        table.observation_dst_nt .= -11.;write_table(log,table)
         tasks=[Threads.@spawn(E.commit_verification!(root,intent;log_path=log,
             verification_completed_utc=COMPLETE+Second(2))) for intent in intents]
         results=fetch.(tasks)
@@ -216,7 +233,7 @@ end
     mktempdir(realpath(tempdir())) do tmp
         root=joinpath(tmp,"evidence");log=joinpath(tmp,"live.csv")
         table=fixture_log(log);receipt=capture(root);intent=prepare(root,receipt,table,log)
-        table.observation_dst_nt[1]=-11.;CSV.write(log,table)
+        table.observation_dst_nt[1]=-11.;write_table(log,table)
         @test_throws ErrorException E.commit_verification!(root,intent;log_path=log,
             verification_completed_utc=COMPLETE+Second(2),
             crash_hook=stage->stage==:after_journal_record ? error("independent crash") : nothing)
@@ -268,7 +285,7 @@ end
         old=capture(root;started=START-Minute(10),completed=COMPLETE-Minute(10))
         latest=capture(root,RAW_REVISION)
         intent=prepare(root,latest,table,log;value=-12.)
-        table.observation_dst_nt[1]=-12.;CSV.write(log,table)
+        table.observation_dst_nt[1]=-12.;write_table(log,table)
         E.commit_verification!(root,intent;log_path=log,verification_completed_utc=COMPLETE+Second(3))
         before=read(log)
         @test_throws ArgumentError prepare(root,old,table,log;value=-11.,previous=-12.,time=COMPLETE+Second(4))
@@ -288,11 +305,11 @@ end
     mktempdir(realpath(tempdir())) do tmp
         root=joinpath(tmp,"evidence");log=joinpath(tmp,"live.csv")
         one=fixture_log(log);two=copy(one);two.issue_time_utc[1]-=Minute(1)
-        table=vcat(one,two);CSV.write(log,table);receipt=capture(root)
+        table=vcat(one,two);write_table(log,table);receipt=capture(root)
         intents=[E.prepare_verification!(root,receipt,
             [(binding=E.forecast_binding(table[i,:]),previous_observation=missing,observation=-11.)];
             log_path=log,verification_started_utc=COMPLETE+Second(1)) for i in 1:2]
-        table.observation_dst_nt .= -11.;CSV.write(log,table)
+        table.observation_dst_nt .= -11.;write_table(log,table)
         E.commit_verification!(root,intents[1];log_path=log,verification_completed_utc=COMPLETE+Second(3))
         @test_throws ArgumentError E.commit_verification!(root,intents[2];log_path=log,
             verification_completed_utc=COMPLETE+Second(2))
@@ -314,13 +331,13 @@ end
         stale_intent=prepare(root,older,table,log;time=COMPLETE-Second(8))
         latest=captured(RAW_REVISION,START,COMPLETE,300,400)
         current=prepare(root,latest,table,log;value=-12.)
-        table.observation_dst_nt[1]=-12.;CSV.write(log,table)
+        table.observation_dst_nt[1]=-12.;write_table(log,table)
         E.commit_verification!(root,current;log_path=log,verification_completed_utc=COMPLETE+Second(3))
         backwards=captured(RAW,START+Second(10),COMPLETE+Second(10),100,200)
         @test_throws ArgumentError prepare(root,backwards,table,log;value=-11.,previous=-12.,time=COMPLETE+Second(11))
         strict=captured(RAW,START,COMPLETE,500,600)
         valid=prepare(root,strict,table,log;value=-11.,previous=-12.,time=COMPLETE+Second(4))
-        table.observation_dst_nt[1]=-11.;CSV.write(log,table)
+        table.observation_dst_nt[1]=-11.;write_table(log,table)
         E.commit_verification!(root,valid;log_path=log,verification_completed_utc=COMPLETE+Second(5))
         @test_throws ArgumentError E.commit_verification!(root,stale_intent;log_path=log,
             verification_completed_utc=COMPLETE+Second(6))

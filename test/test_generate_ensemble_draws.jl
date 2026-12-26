@@ -1,6 +1,5 @@
 using Test
 using SolarSINDy
-using CSV
 using DataFrames
 using Dates
 
@@ -118,8 +117,8 @@ end
             candidates=joinpath(root, "primary_lambda_candidates.csv"),
             decision=joinpath(root, "primary_lambda_decision.csv"),
         )
-        CSV.write(selection_paths.candidates, candidates)
-        CSV.write(selection_paths.decision, decision)
+        write_table(selection_paths.candidates, candidates)
+        write_table(selection_paths.decision, decision)
 
         lambda, decision_record = _ensemble_selected_lambda(selection_paths)
         @test lambda == expected_grid[selected_index]
@@ -127,15 +126,15 @@ end
 
         wrong_grid = copy(candidates)
         wrong_grid.lambda[23] = nextfloat(wrong_grid.lambda[23])
-        CSV.write(selection_paths.candidates, wrong_grid)
+        write_table(selection_paths.candidates, wrong_grid)
         @test_throws ErrorException _ensemble_selected_lambda(selection_paths)
-        CSV.write(selection_paths.candidates, candidates)
+        write_table(selection_paths.candidates, candidates)
 
         wrong_decision = copy(decision)
         wrong_decision.selected_lambda[1] = expected_grid[selected_index + 1]
-        CSV.write(selection_paths.decision, wrong_decision)
+        write_table(selection_paths.decision, wrong_decision)
         @test_throws ErrorException _ensemble_selected_lambda(selection_paths)
-        CSV.write(selection_paths.decision, decision)
+        write_table(selection_paths.decision, decision)
 
         context = (data=root, mode=:test)
         onset = DateTime(2001, 2, 3, 4)

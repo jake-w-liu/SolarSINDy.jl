@@ -8,7 +8,6 @@
 # safeguards. The replay does not reconstruct fractional subhourly live windows,
 # and no adaptive residual from the holdout is used.
 
-using CSV
 using DataFrames
 using Dates
 using Printf
@@ -55,7 +54,7 @@ end
 
 function _inertial_holdout_contract(path::AbstractString)
     isfile(path) || error("deployed calibration split audit is missing: $path")
-    split = CSV.read(path, DataFrame)
+    split = read_table(path)
     required = [
         :split, :rows, :anchors, :minimum_issue_utc, :maximum_issue_utc,
         :minimum_target_utc, :maximum_target_utc, :point_calibration_sha256,
@@ -349,7 +348,7 @@ function main_inertial_served_holdout(; self_test_only::Bool=false)
         ],
         calibration.feature_names,
     ))
-    scored = SolarSINDy.canonicalize_operational_frozen_table!(CSV.read(source, DataFrame))
+    scored = SolarSINDy.canonicalize_operational_frozen_table!(read_table(source))
     scored = scored[!, selected]
     holdout = scored[String.(scored.operational_split) .== "holdout", :]
     sort!(holdout, [:issue_time_utc, :model_step_hours])
@@ -458,9 +457,9 @@ function main_inertial_served_holdout(; self_test_only::Bool=false)
         heldout_promotion_evidence=[true],
     )
 
-    CSV.write(INERTIAL_SINDY_SERVED_HOLDOUT_SCORED, out)
-    CSV.write(INERTIAL_SINDY_SERVED_HOLDOUT_SUMMARY, summary)
-    CSV.write(INERTIAL_SINDY_SERVED_HOLDOUT_AUDIT, audit)
+    write_table(INERTIAL_SINDY_SERVED_HOLDOUT_SCORED, out)
+    write_table(INERTIAL_SINDY_SERVED_HOLDOUT_SUMMARY, summary)
+    write_table(INERTIAL_SINDY_SERVED_HOLDOUT_AUDIT, audit)
     write_inertial_served_holdout_report(INERTIAL_SINDY_SERVED_HOLDOUT_REPORT, summary, audit)
     println("Complete-hour served-stack inertial-SINDy holdout: n=$(nrow(out)), RMSE=$(overall.served_rmse_nt), " *
             "coverage=$(overall.served_coverage) ($(overall.served_hits)/$(overall.n_rows))")

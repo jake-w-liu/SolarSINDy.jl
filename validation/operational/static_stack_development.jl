@@ -72,7 +72,7 @@ function _write_static_stack_replay(path::AbstractString, table::DataFrame, pinn
         )
     end
     rebuilt = path * ".rebuilt"
-    CSV.write(rebuilt, replay)
+    write_table(rebuilt, replay)
     digest = _static_stack_file_sha256(rebuilt)
     digest == pinned_sha256 || error(
         "$rebuilt does not reproduce the frozen replay: SHA-256 $digest, pinned $pinned_sha256",
@@ -96,7 +96,7 @@ end
 function _static_stack_development_source(path::AbstractString,
                                  calibration::InertialSindyCalibration)
     required = _static_stack_required_source_columns(calibration)
-    table = SolarSINDy.canonicalize_operational_frozen_table!(CSV.read(path, DataFrame))
+    table = SolarSINDy.canonicalize_operational_frozen_table!(read_table(path))
     missing_columns = setdiff(required, Symbol.(names(table)))
     isempty(missing_columns) || error(
         "inertial-SINDy source omits required static stack columns: $(join(missing_columns, ", "))",
@@ -234,8 +234,8 @@ function run_static_stack_development(; rebuild::Bool=false)
             # The frozen replay may still be serialized under the release-era column spellings,
             # so byte digests cannot compare across the rename; the rebuilt table must reproduce
             # the frozen content exactly after canonicalization.
-            frozen = SolarSINDy.canonicalize_static_stack_frozen_table!(CSV.read(
-                STATIC_STACK_DEVELOPMENT_TABLE, DataFrame; types=Dict(
+            frozen = SolarSINDy.canonicalize_static_stack_frozen_table!(read_table(
+                STATIC_STACK_DEVELOPMENT_TABLE; types=Dict(
                     :issue_time_utc => DateTime, :target_time_utc => DateTime,
                 ),
             ))
@@ -250,8 +250,8 @@ function run_static_stack_development(; rebuild::Bool=false)
     else
         _static_stack_file_sha256(STATIC_STACK_DEVELOPMENT_TABLE) == STATIC_STACK_DEVELOPMENT_REPLAY_SHA256 ||
             error("cached static stack development replay SHA-256 changed")
-        SolarSINDy.canonicalize_static_stack_frozen_table!(CSV.read(
-            STATIC_STACK_DEVELOPMENT_TABLE, DataFrame; types=Dict(
+        SolarSINDy.canonicalize_static_stack_frozen_table!(read_table(
+            STATIC_STACK_DEVELOPMENT_TABLE; types=Dict(
                 :issue_time_utc => DateTime, :target_time_utc => DateTime,
             ),
         ))
@@ -272,7 +272,7 @@ function run_static_stack_development(; rebuild::Bool=false)
         error("frozen static stack development stack SHA-256 changed")
     scored = score_static_stack(validation_rows, stack)
     summary = _static_stack_validation_summary(scored)
-    CSV.write(STATIC_STACK_DEVELOPMENT_SUMMARY, summary)
+    write_table(STATIC_STACK_DEVELOPMENT_SUMMARY, summary)
     weights = DataFrame(
         model_step_hours=[cell.model_step_hours for cell in stack.cells],
         regime=String.([cell.regime for cell in stack.cells]),
@@ -286,7 +286,7 @@ function run_static_stack_development(; rebuild::Bool=false)
         weight_burton_full=[cell.weights[5] for cell in stack.cells],
         weight_obrien=[cell.weights[6] for cell in stack.cells],
     )
-    CSV.write(STATIC_STACK_DEVELOPMENT_WEIGHTS, weights)
+    write_table(STATIC_STACK_DEVELOPMENT_WEIGHTS, weights)
     audit = DataFrame(
         source_path=[abspath(source_path)],
         source_sha256=[_static_stack_file_sha256(source_path)],
@@ -300,7 +300,7 @@ function run_static_stack_development(; rebuild::Bool=false)
         validation_beats_every_comparator=[all(summary.beats_every_comparator)],
         exposed_benchmark_rows_read=[0],
     )
-    CSV.write(STATIC_STACK_DEVELOPMENT_AUDIT, audit)
+    write_table(STATIC_STACK_DEVELOPMENT_AUDIT, audit)
     return (; table, stack, scored, summary, audit)
 end
 

@@ -460,7 +460,7 @@ function main_operational()
         current_core, current_cal, historical_core, historical_cal, luc, R0_INERTIAL;
         replay_inputs=archive.inputs,
     )
-    CSV.write(OUT_CSV_OPERATIONAL, all_rows)
+    write_table(OUT_CSV_OPERATIONAL, all_rows)
     db = _deep_bias(all_rows[all_rows.lead .== 6, :])
     plain_rows = _run_operational(
         current_core, current_cal, historical_core, historical_cal, luc, 1e9;
@@ -522,7 +522,7 @@ function main_operational()
                                improve_ci_lo_nt = c6.ci_lo, improve_ci_hi_nt = c6.ci_hi))
         end
     end
-    CSV.write(OUT_CSV_R0, sweep_rows)
+    write_table(OUT_CSV_R0, sweep_rows)
     println("  wrote ", OUT_CSV_OPERATIONAL, ", ", OUT_MD_OPERATIONAL, ", and ", OUT_CSV_R0)
     return all_rows
 end

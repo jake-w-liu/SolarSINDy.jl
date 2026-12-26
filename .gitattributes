@@ -6,7 +6,6 @@ docs/src/live-verification.md -text
 examples/live_observation_evidence.jl -text
 examples/live_forecast_verify.jl -text
 examples/live_monitor.jl -text
-test/runtests.jl text eol=crlf
 test/test_live_forecast_verify.jl -text
 test/test_live_observation_evidence.jl -text
 test/test_live_observation_evidence_integration.jl -text
@@ -20,9 +19,3 @@ data/real_sindy_discovery_coefficients.csv -text
 data/real_ensemble_inclusion.csv -text
 data/real_sindy_ensemble_draws.csv -text
 test/test_superlearner_serving.jl -text
-
-# Interval implementation and frozen independent oracles bind raw source bytes.
-src/interval_mean_forecaster/** -text
-test/interval_mean_forecaster/** -text
-test/test_interval_mean_forecaster.jl -text
-examples/interval_mean_forecaster_synthetic.jl -text

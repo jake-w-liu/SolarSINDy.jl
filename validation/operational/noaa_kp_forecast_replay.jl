@@ -1,6 +1,5 @@
 #!/usr/bin/env julia
 
-using CSV
 using DataFrames
 using Dates
 using Downloads
@@ -525,8 +524,8 @@ function main_noaa_kp(args = ARGS)
     mkpath(dirname(cfg.out_rows))
     mkpath(dirname(cfg.out_summary))
     mkpath(dirname(cfg.out_report))
-    CSV.write(cfg.out_rows, scored)
-    CSV.write(cfg.out_summary, summary)
+    write_table(cfg.out_rows, scored)
+    write_table(cfg.out_summary, summary)
     _write_noaa_report(cfg.out_report, scored, summary, cfg)
     println("NOAA Kp archive replay: scored rows=", nrow(scored),
             ", issues=", length(unique(scored.issue_utc)))

@@ -728,7 +728,7 @@ Load a [`ConformalCalibration`](@ref) written by
 [`write_conformal_calibration`](@ref).
 """
 function read_conformal_calibration(path::String)
-    df = CSV.read(path, DataFrame; buffer_in_memory = true)
+    df = read_table(path)
     nrow(df) >= 2 || throw(ArgumentError("conformal calibration file has no strata: $path"))
     String(df.stratum[1]) == "__meta__" ||
         throw(ArgumentError("first conformal row must be __meta__"))

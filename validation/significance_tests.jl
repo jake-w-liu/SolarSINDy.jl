@@ -7,7 +7,6 @@
 #     julia --project=. validation/significance_tests.jl
 
 using SolarSINDy
-using CSV
 using DataFrames
 using Statistics
 
@@ -213,7 +212,7 @@ function _write_significance_csv(path::AbstractString, rows)
     temporary, io = mktemp(dirname(path); cleanup=false)
     close(io)
     try
-        CSV.write(temporary, rows isa DataFrame ? rows : DataFrame(rows))
+        write_table(temporary, rows isa DataFrame ? rows : DataFrame(rows))
         SolarSINDy._atomic_replace_regular(temporary, path)
     finally
         isfile(temporary) && rm(temporary; force=true)
@@ -550,7 +549,7 @@ function _verified_metric_split(record, input_name::AbstractString,
         _SIGNIFICANCE_REAL_PRODUCER || error(
             "selection split was not produced by real_data_discovery.jl",
         )
-    frame = CSV.read(path, DataFrame)
+    frame = read_table(path)
     all(in(propertynames(frame)), (:storm_id, :inner_split)) ||
         error("selection split is missing storm_id or inner_split")
     all(value -> String(value) in ("train", "validation"), frame.inner_split) ||
@@ -631,12 +630,12 @@ function _assert_manifested_metric_cohorts(holdout::DataFrame, cross::DataFrame,
                 error("$label $column values must be finite nonnegative numbers")
         end
     end
-    catalog = CSV.read(catalog_path, DataFrame)
+    catalog = read_table(catalog_path)
     cycle_by_id = Dict(string(row.storm_id) => Int(row.solar_cycle)
                        for row in eachrow(catalog))
     split_by_id = Dict(string(row.storm_id) => String(row.split)
                        for row in eachrow(catalog))
-    eligibility = CSV.read(eligibility_path, DataFrame)
+    eligibility = read_table(eligibility_path)
     required_eligibility = (:storm_id, :solar_cycle, :catalog_split, :eligible)
     all(in(propertynames(eligibility)), required_eligibility) || error(
         "storm eligibility audit is missing required columns",
@@ -679,8 +678,8 @@ function _assert_manifested_metric_cohorts(holdout::DataFrame, cross::DataFrame,
         error("held-out metrics contain a storm outside the catalog validation split")
     Set(string.(unique(holdout.storm_id))) == eligible_ids(Set((24,))) ||
         error("held-out metrics do not contain every eligible cycle-24 storm exactly")
-    holdout_selected = Set(string.(CSV.read(
-        selection_split_paths.holdout["Validation C24"], DataFrame,
+    holdout_selected = Set(string.(read_table(
+        selection_split_paths.holdout["Validation C24"],
     ).storm_id))
     isempty(intersect(Set(string.(unique(holdout.storm_id))), holdout_selected)) ||
         error("held-out metrics contain a storm contacted during model selection")
@@ -696,8 +695,8 @@ function _assert_manifested_metric_cohorts(holdout::DataFrame, cross::DataFrame,
             error("$experiment does not contain every predeclared outer solar cycle")
         Set(string.(unique(subset.storm_id))) == eligible_ids(cycles) ||
             error("$experiment does not contain every eligible outer storm exactly")
-        selected = Set(string.(CSV.read(
-            selection_split_paths.cross[experiment], DataFrame,
+        selected = Set(string.(read_table(
+            selection_split_paths.cross[experiment],
         ).storm_id))
         isempty(intersect(Set(string.(unique(subset.storm_id))), selected)) ||
             error("$experiment metrics contain a storm contacted during model selection")
@@ -998,8 +997,8 @@ function run_manifested_headline_significance(
         catalog_path,
     ))
     input_hashes = _significance_direct_input_hashes(provenance)
-    holdout = CSV.read(provenance.input_paths.holdout_metrics, DataFrame)
-    cross = CSV.read(provenance.input_paths.cross_cycle_metrics, DataFrame)
+    holdout = read_table(provenance.input_paths.holdout_metrics)
+    cross = read_table(provenance.input_paths.cross_cycle_metrics)
     _assert_significance_inputs_unchanged(provenance, input_hashes)
     _require_significance_columns(
         holdout, (:storm_id, :model, :rmse_nt, :mae_nt), "held-out metrics",

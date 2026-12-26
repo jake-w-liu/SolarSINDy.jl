@@ -1,6 +1,5 @@
 #!/usr/bin/env julia
 
-using CSV
 using DataFrames
 using Dates
 using Downloads
@@ -534,9 +533,9 @@ function main_gscale(args = ARGS)
     mkpath(dirname(cfg.out_csv))
     mkpath(dirname(cfg.out_summary))
     mkpath(dirname(cfg.out_report))
-    CSV.write(cfg.out_events, events)
-    CSV.write(cfg.out_csv, scored)
-    CSV.write(cfg.out_summary, summary)
+    write_table(cfg.out_events, events)
+    write_table(cfg.out_csv, scored)
+    write_table(cfg.out_summary, summary)
     _write_gscale_report(cfg.out_report, events, scored, skipped, summary, cfg)
     println("  wrote ", cfg.out_events)
     println("  wrote ", cfg.out_csv)

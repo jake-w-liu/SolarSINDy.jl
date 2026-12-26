@@ -1,10 +1,9 @@
 #!/usr/bin/env julia
 
-using CSV
 using DataFrames
 using Dates
 using HTTP
-using JSON3
+using JSON
 using Printf
 using SHA
 using SolarSINDy
@@ -365,7 +364,7 @@ function read_csv_checked!(state::AuditState, path::AbstractString, label::Abstr
         return nothing
     end
     try
-        df = CSV.read(path, DataFrame)
+        df = read_table(path)
         if nrow(df) == 0 && !allow_zero
             fail!(state, "$label rows", "$(relpath(path, REPO_ROOT)) has zero data rows")
             return nothing
@@ -2112,8 +2111,8 @@ end
 """
     _identity_datetime_agrees(record_value, bundle_value) -> Bool
 
-Compare a training-window bound read from the identity record (a `DateTime` when CSV.read parsed
-it, text when hand-edited, `missing` when blank) with the bound reported by the loaded bundle
+Compare a training-window bound read from the identity record (a `DateTime` when `read_table`
+parsed it, text when hand-edited, `missing` when blank) with the bound reported by the loaded bundle
 (text or `DateTime`). Both are compared as instants when both parse; otherwise as text. Never
 coerces, so a malformed record is a finding rather than an exception.
 """
@@ -2175,7 +2174,7 @@ function audit_inertial_sindy_issue_identity!(state::AuditState;
         (value = r.served_bundle_fold_year;
          value isa Real && !(value isa Bool) &&
          isfinite(Float64(value)) && Int(round(Float64(value))) == Int(bundle_fold_year))
-    # CSV.read parses the ISO-8601 training bound into a `DateTime` (`String(::DateTime)` throws), a
+    # `read_table` parses the ISO-8601 training bound into a `DateTime` (`String(::DateTime)` throws), a
     # hand-edited record may carry text, and the loaded-bundle metric is stored as text; compare the
     # two as instants when both parse, else as text, and never coerce.
     training_max_agrees = !ismissing(bundle_training_max) &&
@@ -2242,7 +2241,7 @@ function refresh_live_log_metrics_for_dashboard!(state::AuditState;
                                                 path::AbstractString = LIVE_LOG_PATH)
     old_mtime = get(state.live_metrics, :live_log_mtime, missing)
     try
-        df = CSV.read(path, DataFrame)
+        df = read_table(path)
         served_cols = [:observation_dst_nt, :served_pred_dst_nt, :served_pred_dst_ci05_nt,
                        :served_pred_dst_ci95_nt, :inertial_sindy_pred_dst_nt, :persistence_dst_nt]
         all(c -> has_col(df, c), served_cols) || return (ok = false, changed = false, detail = "missing Operational product columns")
@@ -2360,7 +2359,7 @@ function audit_dashboard_api!(state::AuditState, api_url::Union{Nothing, String}
             require_api ? fail!(state, "dashboard API reachable", msg) : warn!(state, "dashboard API reachable", msg)
             return
         end
-        payload = JSON3.read(String(resp.body), Dict{String, Any})
+        payload = JSON.parse(String(resp.body); dicttype=Dict{String,Any})
     catch err
         msg = "$(api_url) unavailable: $(sprint(showerror, err))"
         require_api ? fail!(state, "dashboard API reachable", msg) : warn!(state, "dashboard API reachable", msg)
@@ -2905,7 +2904,7 @@ function selftest_readiness_audit()
                 end
             end
             path = joinpath(dir, "refresh_$(hash(labels)).csv")
-            CSV.write(path, DataFrame(rows))
+            write_table(path, DataFrame(rows))
             return path
         end
 
@@ -2933,10 +2932,10 @@ function selftest_readiness_audit()
     # fails it on schema before the contract check, which this block cannot then exercise.
     identity_path = joinpath(LIVE_DIR, "inertial_sindy_issue_identity.csv")
     identity_current = isfile(identity_path) &&
-        all(c -> c in propertynames(CSV.read(identity_path, DataFrame)),
+        all(c -> c in propertynames(read_table(identity_path)),
             INERTIAL_SINDY_ISSUE_IDENTITY_REQUIRED_COLUMNS)
     # With the served bundle loaded, the identity contract compares the record's fold year and
-    # training-window bound (which CSV.read parses into a `DateTime`) with the bundle's; that path
+    # training-window bound (which `read_table` parses into a `DateTime`) with the bundle's; that path
     # must evaluate — the production audit once aborted here on `String(::DateTime)` — pass on the
     # deployed record, and fail (not raise) on a record carrying another refit's provenance.
     # Same precondition as above: a dated (pre-super-learner) identity snapshot cannot carry the bundle
@@ -2950,10 +2949,10 @@ function selftest_readiness_audit()
             @assert !any(c -> c.level == :fail && c.name == "inertial-SINDy issue identity contract",
                          loaded_state.checks) "the deployed identity record must agree with the loaded bundle's fold year and training bound"
             mktempdir() do dir
-                identity = CSV.read(joinpath(LIVE_DIR, "inertial_sindy_issue_identity.csv"), DataFrame)
+                identity = read_table(joinpath(LIVE_DIR, "inertial_sindy_issue_identity.csv"))
                 identity[!, :served_bundle_training_max_target_utc] = ["2024-12-24T16:00:00"]
                 fixture = joinpath(dir, "inertial_sindy_issue_identity.csv")
-                CSV.write(fixture, identity)
+                write_table(fixture, identity)
                 drift_state = AuditState()
                 for (k, v) in loaded_state.live_metrics
                     startswith(String(k), "served_bundle_") && (drift_state.live_metrics[k] = v)
@@ -3068,7 +3067,7 @@ function selftest_readiness_audit()
         # published under, so the two are tied together here.
         @assert deployed.identity == EXPECTED_SUBHOURLY "the deployed bundle must record the published identity on disk"
         @assert _superlearner_manifest_build_identity(
-            CSV.read(joinpath(SUPERLEARNER_DEPLOY_DIR, "manifest.csv"), DataFrame;
+            read_table(joinpath(SUPERLEARNER_DEPLOY_DIR, "manifest.csv");
                      types = Dict("entry_type" => String, "name" => String, "value" => String)),
         ) == EXPECTED_SUBHOURLY "the deployed bundle manifest must stamp the published identity"
         @assert _superlearner_manifest_build_identity(DataFrame(a = [1])) == "" "a manifest without a build row must read as no identity"

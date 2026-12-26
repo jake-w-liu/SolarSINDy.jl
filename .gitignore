@@ -1,7 +1,8 @@
 docs/build/
 docs/site/
-# Each supported Julia version resolves its own package environment.
+# These two environments are resolved anew on every computer. Those of the dashboard and the manual are kept.
 /Manifest.toml
+/validation/Manifest.toml
 storm_monitor.log
 .DS_Store
 

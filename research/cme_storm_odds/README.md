@@ -46,7 +46,7 @@ errors at the seven levels 30, 50, 75, 100, 150, 200 and 300 nT.
 - Python 3.11 or later with the packages `numpy`, `scipy` and `pandas`. The programs were tested with Python 3.14.4,
   numpy 2.5.5, scipy 1.18.1 and pandas 3.1.2, and with no other versions.
 - Linux. On a computer with Windows the programs run in the Windows Subsystem for Linux, where they were tested.
-- Julia 1.12 for one program, `same_odds.py`. It needs no Julia package.
+- Julia 1.13.5 or newer for one program, `same_odds.py`. It needs no Julia package.
 - 1.2 GB of free disk space for the downloads and the results.
 - 2 GB of free memory. The largest program used 820 MB.
 - One processor. The matrix library of `numpy` may take more of them. The variable `OMP_NUM_THREADS=1` prevents this. We

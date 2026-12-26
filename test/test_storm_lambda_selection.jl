@@ -146,15 +146,15 @@ using CSV, DataFrames
                 @test read(first_path) == read(second_path)
             end
             @test :mean_storm_rmse_nt in propertynames(
-                CSV.read(first_paths.candidates, DataFrame))
+                read_table(first_paths.candidates))
             @test :standard_error_nt in propertynames(
-                CSV.read(first_paths.candidates, DataFrame))
-            @test :rmse_nt in propertynames(CSV.read(first_paths.errors, DataFrame))
-            decision_frame = CSV.read(first_paths.decision, DataFrame)
+                read_table(first_paths.candidates))
+            @test :rmse_nt in propertynames(read_table(first_paths.errors))
+            decision_frame = read_table(first_paths.decision)
             @test :minimum_mean_storm_rmse_nt in propertynames(decision_frame)
             @test :minimum_standard_error_nt in propertynames(decision_frame)
             @test :one_standard_error_cutoff_nt in propertynames(decision_frame)
-            decision = CSV.read(first_paths.decision, DataFrame)
+            decision = read_table(first_paths.decision)
             @test decision.selected_lambda[1] == grid[20]
             @test decision.n_inner_training_storms[1] == 8
             @test decision.n_inner_validation_storms[1] == 2
@@ -236,12 +236,12 @@ using CSV, DataFrames
             writer = @async SolarSINDy._with_selection_csv_set_lock(paths) do
                 fields = propertynames(paths)
                 next_frames = generation_frames(2)
-                CSV.write(getproperty(paths, first(fields)),
+                write_table(getproperty(paths, first(fields)),
                           getproperty(next_frames, first(fields)))
                 put!(partial_ready, nothing)
                 take!(release_writer)
                 for field in fields[2:end]
-                    CSV.write(getproperty(paths, field),
+                    write_table(getproperty(paths, field),
                               getproperty(next_frames, field))
                 end
             end
@@ -268,7 +268,7 @@ using CSV, DataFrames
             cd(root) do
                 @test SolarSINDy._write_selection_csv("plain.csv", [(a=1,)]) == "plain.csv"
                 @test isfile(joinpath(root, "plain.csv"))
-                @test CSV.read("plain.csv", DataFrame).a == [1]
+                @test read_table("plain.csv").a == [1]
                 @test readdir(root) == ["plain.csv"]
             end
         end

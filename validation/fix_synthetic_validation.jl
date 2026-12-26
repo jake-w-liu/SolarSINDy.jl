@@ -6,7 +6,7 @@
 # 3. Save updated CSVs and regenerate Pareto figure
 
 using SolarSINDy
-using CSV, DataFrames
+using DataFrames
 using PlotlySupply
 using Statistics, Random, LinearAlgebra
 
@@ -79,7 +79,7 @@ df_sweep = DataFrame(
     n_terms = [s.n_terms for s in sweep_results],
     rmse = [s.rmse for s in sweep_results]
 )
-CSV.write(joinpath(DATA_DIR, "lambda_sweep.csv"), df_sweep)
+write_table(joinpath(DATA_DIR, "lambda_sweep.csv"), df_sweep)
 println("  Saved data/lambda_sweep.csv")
 
 # ============================================================
@@ -115,7 +115,7 @@ df_ens_high = DataFrame(
     median_coefficient = median_ξ_high,
     inclusion_probability = inclusion_prob_high
 )
-CSV.write(joinpath(DATA_DIR, "ensemble_inclusion_high_lambda.csv"), df_ens_high)
+write_table(joinpath(DATA_DIR, "ensemble_inclusion_high_lambda.csv"), df_ens_high)
 println("  Saved data/ensemble_inclusion_high_lambda.csv")
 
 # ============================================================
@@ -131,7 +131,7 @@ df_ens_orig = DataFrame(
     median_coefficient = median_ξ_orig,
     inclusion_probability = inclusion_prob_orig
 )
-CSV.write(joinpath(DATA_DIR, "ensemble_inclusion.csv"), df_ens_orig)
+write_table(joinpath(DATA_DIR, "ensemble_inclusion.csv"), df_ens_orig)
 println("  Saved data/ensemble_inclusion.csv")
 
 # ============================================================

@@ -2,7 +2,8 @@
 
 module SuperlearnerIntervalUpgrade
 
-using CSV, DataFrames, Dates, JSON3, Random, SHA, Statistics
+using DataFrames, Dates, JSON, Random, SHA, Statistics
+using SolarSINDy: read_table, write_table
 import SolarSINDy
 include("superlearner_live_calibration.jl")
 using .SuperlearnerLiveCalibration: canonical_live_rows, conformal_upper, empirical_lower,
@@ -443,7 +444,7 @@ function run_upgrade(input_path::AbstractString, output_dir::AbstractString;
     digest = bytes2hex(sha256(read(input_path)))
     digest == expected_sha || throw(ArgumentError("frozen development input digest differs"))
     raw = SolarSINDy.canonicalize_operational_frozen_table!(
-        CSV.read(input_path, DataFrame; strict=true))
+        read_table(input_path; strict=true))
     times = _parse_time.(raw.issue_time_utc)
     if stage == :development
         raw = raw[times .< SPLIT_UTC, :]
@@ -455,15 +456,15 @@ function run_upgrade(input_path::AbstractString, output_dir::AbstractString;
     tables = summarize_upgrade(result.replay; start, stop)
     selected = stage == :validation ? select_candidate(tables.summary) : nothing
     mkpath(output_dir)
-    CSV.write(joinpath(output_dir, "replay.csv"), result.replay)
-    CSV.write(joinpath(output_dir, "histories.csv"), result.histories)
-    CSV.write(joinpath(output_dir, "witnesses.csv"), DataFrame(result.witnesses))
-    CSV.write(joinpath(output_dir, "summary.csv"), tables.summary)
-    CSV.write(joinpath(output_dir, "by_step.csv"), tables.by_step)
-    CSV.write(joinpath(output_dir, "bootstrap.csv"), tables.bootstrap)
-    CSV.write(joinpath(output_dir, "witness_support.csv"), witness_support(result))
+    write_table(joinpath(output_dir, "replay.csv"), result.replay)
+    write_table(joinpath(output_dir, "histories.csv"), result.histories)
+    write_table(joinpath(output_dir, "witnesses.csv"), DataFrame(result.witnesses))
+    write_table(joinpath(output_dir, "summary.csv"), tables.summary)
+    write_table(joinpath(output_dir, "by_step.csv"), tables.by_step)
+    write_table(joinpath(output_dir, "bootstrap.csv"), tables.bootstrap)
+    write_table(joinpath(output_dir, "witness_support.csv"), witness_support(result))
     if stage == :development
-        CSV.write(joinpath(output_dir, "diagnostics.csv"), development_diagnostics(result.replay; start, stop))
+        write_table(joinpath(output_dir, "diagnostics.csv"), development_diagnostics(result.replay; start, stop))
     end
     files = sort(readdir(output_dir))
     hashes = Dict(file => bytes2hex(sha256(read(joinpath(output_dir, file)))) for file in files)
@@ -472,7 +473,7 @@ function run_upgrade(input_path::AbstractString, output_dir::AbstractString;
         deployment_authorized=false, source_sha256=bytes2hex(sha256(read(@__FILE__))),
         calibration_source_sha256=bytes2hex(sha256(read(joinpath(@__DIR__, "superlearner_live_calibration.jl")))),
         files=hashes, generated_utc=string(now(UTC)) * "Z")
-    write(joinpath(output_dir, "receipt.json"), JSON3.write(receipt))
+    write(joinpath(output_dir, "receipt.json"), JSON.json(receipt))
     return (; result, tables, selected, receipt)
 end
 

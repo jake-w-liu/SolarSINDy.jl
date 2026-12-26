@@ -1,7 +1,7 @@
 module InertialSindyServedHoldoutTests
 
 using Test
-using CSV
+using SolarSINDy: read_table
 using DataFrames
 using Dates
 
@@ -19,7 +19,7 @@ include(SERVED_HOLDOUT_SCRIPT)
     @test isfile(summary_path)
     @test isfile(audit_path)
 
-    summary = CSV.read(summary_path, DataFrame)
+    summary = read_table(summary_path)
     overall = summary[summary.cohort .== "overall", :]
     @test nrow(overall) == 1
     @test overall.n_rows[1] == 135_817
@@ -48,7 +48,7 @@ include(SERVED_HOLDOUT_SCRIPT)
     @test storm.served_coverage == 551 / 1_326
     @test isapprox(storm.served_rmse_nt, 27.541780070063663; atol=1e-12)
 
-    audit = CSV.read(audit_path, DataFrame)
+    audit = read_table(audit_path)
     @test nrow(audit) == 1
     @test audit.model_version[1] == "inertial_sindy"
     @test audit.candidate_count[1] == 20
@@ -153,7 +153,7 @@ include(joinpath(dirname(SERVED_HOLDOUT_SCRIPT), "static_stack_development.jl"))
         @test !isfile(path)
         _write_static_stack_replay(path, table, bytes2hex(sha256(recorded)))
         @test read(path, String) == recorded
-        @test SolarSINDy.canonicalize_static_stack_frozen_table!(CSV.read(path, DataFrame)) == table
+        @test SolarSINDy.canonicalize_static_stack_frozen_table!(read_table(path)) == table
     end
 end
 

@@ -8,7 +8,6 @@ module AnalogBaseTableTests
 
 using Test
 using SolarSINDy
-using CSV
 using DataFrames
 using Dates
 
@@ -232,8 +231,8 @@ end
                   Set(String.(ANALOG_ORACLE_SHARED_COLUMNS))
             @test oracle.agrees
 
-            rebuilt = CSV.read(
-                ANALOG_BASE_TABLE, DataFrame;
+            rebuilt = read_table(
+                ANALOG_BASE_TABLE;
                 types=Dict("issue_time_utc" => DateTime,
                            "target_time_utc" => DateTime),
             )
@@ -252,8 +251,8 @@ end
             @test "pred_dst_nt" in names(rebuilt)
 
             if isfile(ANALOG_BASE_HOURLY_FRAME)
-                frame = CSV.read(
-                    ANALOG_BASE_HOURLY_FRAME, DataFrame;
+                frame = read_table(
+                    ANALOG_BASE_HOURLY_FRAME;
                     types=Dict("time_utc" => DateTime),
                 )
                 @test names(frame) ==

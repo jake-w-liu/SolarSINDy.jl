@@ -1176,9 +1176,8 @@ selector defaults.
 function read_inertial_sindy_calibration(path::String)
     # `supported_model_steps` is ";"-joined text; a single step ("1") would otherwise parse as
     # an integer column. `validate = false` keeps older files without the column readable.
-    df = CSV.read(path, DataFrame;
-                  types = Dict(:supported_model_steps => String), validate = false,
-                  buffer_in_memory = true)
+    df = read_table(path;
+                  types = Dict(:supported_model_steps => String), validate = false)
     _require_columns(df, [:feature, :feature_mean, :feature_scale,
                           :coefficient, :interval_scale, :label])
     nrow(df) >= 1 || throw(ArgumentError("empty Operational calibration: $path"))
@@ -1241,7 +1240,7 @@ end
 # usable active-term column (signalling the caller to fall back to marginal draws).
 function _ensemble_from_joint_draws(path::String, term_names::Vector{String},
                                     ξ_primary::Vector{Float64}, n_ensemble::Int, rng)
-    draws = CSV.read(path, DataFrame; buffer_in_memory = true)
+    draws = read_table(path)
     D = nrow(draws)
     D >= 1 || return nothing
     colnames = names(draws)
@@ -1299,7 +1298,7 @@ function init_forecast(; coefficients_csv::String,
                          dst0::Float64,
                          dt::Float64=1.0)
     # Load primary coefficients
-    coef_df = CSV.read(coefficients_csv, DataFrame; buffer_in_memory = true)
+    coef_df = read_table(coefficients_csv)
     all(c -> String(c) in names(coef_df), (:term, :coefficient)) ||
         throw(ArgumentError("coefficient CSV must contain term and coefficient columns"))
     # Legacy deployed artifacts contain the now-removed exact pressure proxy
@@ -1356,7 +1355,7 @@ function init_forecast(; coefficients_csv::String,
         # (±z·σ, z=1.96 → σ = width/(2z)). Only active terms are perturbed.
         isfile(ensemble_csv) ||
             throw(ArgumentError("ensemble coefficient artifact not found: $ensemble_csv"))
-        ens_df = CSV.read(ensemble_csv, DataFrame; buffer_in_memory = true)
+        ens_df = read_table(ensemble_csv)
         available = Set(names(ens_df))
         "term" in available || throw(ArgumentError(
             "ensemble CSV must contain a term column",

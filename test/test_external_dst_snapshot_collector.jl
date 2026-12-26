@@ -473,7 +473,7 @@ end
             take!(ready); take!(ready)
             put!(release, nothing); put!(release, nothing)
             wait(task1); wait(task2)
-            out = C.CSV.read(cfg.log_path, C.DataFrame)
+            out = C.read_table(cfg.log_path)
             @test C.nrow(out) == 2
             @test sort(out.forecast_dst_nt) == [-40.0, -30.0]
             @test !ispath(cfg.log_path * ".lock")
@@ -646,7 +646,7 @@ end
             @test count(cfg -> isfile(cfg.report_path), cfgs) == 1
             @test length(filter(name -> endswith(name, ".raw"), readdir(raw_dir))) == 1
             winner = isfile(cfgs[1].log_path) ? cfgs[1] : cfgs[2]
-            out = C.CSV.read(winner.log_path, C.DataFrame)
+            out = C.read_table(winner.log_path)
             @test C.nrow(out) == 1
             @test all(isfile(joinpath(winner.repo_root, String(path))) for path in out.raw_path)
             @test isfile(C._external_raw_store_owner_path(raw_dir))
@@ -703,7 +703,7 @@ end
             @test occursin("different canonical raw store", sprint(showerror, failure))
             @test isfile(log_path)
             @test isfile(report_path)
-            out = C.CSV.read(log_path, C.DataFrame)
+            out = C.read_table(log_path)
             @test C.nrow(out) == 1
             @test sum(length(filter(name -> endswith(name, ".raw"),
                                     readdir(cfg.raw_dir))) for cfg in cfgs) == 1
@@ -815,7 +815,7 @@ end
                         max_log_rows=10, max_raw_snapshots=10,
                     )
                     if log_state == :empty
-                        C.CSV.write(cfg.log_path, C._external_empty_log())
+                        C.write_table(cfg.log_path, C._external_empty_log())
                     end
                     old_log = isfile(cfg.log_path) ? read(cfg.log_path) : nothing
 
@@ -897,7 +897,7 @@ end
             result = C.capture_fixture(
                 cfg; fetched_utc=C.DateTime(2026, 7, 1, 6), http_get=fake_get,
             )
-            out = C.CSV.read(cfg.log_path, C.DataFrame)
+            out = C.read_table(cfg.log_path)
             @test result.rows_total == 1
             @test result.rows_dropped == 1
             @test result.raw_pruned == 1
@@ -928,12 +928,12 @@ end
             first_result = C.capture_fixture(
                 cfg; fetched_utc=C.DateTime(2026, 7, 1, 5, 1), http_get=fake_get,
             )
-            first_log = C.CSV.read(cfg.log_path, C.DataFrame)
+            first_log = C.read_table(cfg.log_path)
             first_raw = String(only(first_log.raw_path))
             second_result = C.capture_fixture(
                 cfg; fetched_utc=C.DateTime(2026, 7, 1, 5, 2), http_get=fake_get,
             )
-            second_log = C.CSV.read(cfg.log_path, C.DataFrame)
+            second_log = C.read_table(cfg.log_path)
             @test first_result.rows_total == second_result.rows_total == 1
             @test second_result.rows_added == 0
             @test second_result.rows_dropped == 0
@@ -1035,7 +1035,7 @@ end
             C.capture_fixture(
                 cfg; fetched_utc=C.DateTime(2026, 7, 1, 5), http_get=fake_get,
             )
-            first_log = C.CSV.read(cfg.log_path, C.DataFrame)
+            first_log = C.read_table(cfg.log_path)
             corrupt_path = joinpath(cfg.repo_root, String(only(first_log.raw_path)))
             write(corrupt_path, "corrupted retained response")
             old_log = read(cfg.log_path)
@@ -1086,7 +1086,7 @@ end
             C.capture_fixture(
                 cfg; fetched_utc=C.DateTime(2026, 7, 1, 5), http_get=fake_get,
             )
-            first_log = C.CSV.read(cfg.log_path, C.DataFrame)
+            first_log = C.read_table(cfg.log_path)
             rm(joinpath(cfg.repo_root, String(only(first_log.raw_path))))
             old_log = read(cfg.log_path)
             old_report = read(cfg.report_path)
@@ -1179,17 +1179,17 @@ end
     )
     mktempdir() do dir
         log_path = joinpath(dir, "cycle.csv")
-        L.CSV.write(log_path, cycle_rows)
+        write_table(log_path, cycle_rows)
         @test L._complete_issuance_cycle(log_path, issue)
         @test L._complete_issuance_cycle(log_path, issue, :aci)
         @test !L._complete_issuance_cycle(log_path, issue, :static)
         @test !L._complete_issuance_cycle(log_path, issue + L.Hour(1))
         static_rows = copy(cycle_rows)
         static_rows.interval_source .= "conformal"
-        L.CSV.write(log_path, static_rows)
+        write_table(log_path, static_rows)
         @test L._complete_issuance_cycle(log_path, issue, :static)
         @test !L._complete_issuance_cycle(log_path, issue, :aci)
-        L.CSV.write(log_path, cycle_rows[1:3, :])
+        write_table(log_path, cycle_rows[1:3, :])
         @test !L._complete_issuance_cycle(log_path, issue)
         # A super-learner-served cycle carries the study's conformal band whatever the batch's fallback
         # interval policy is; it is complete under both policies, but only when every row's super-learner
@@ -1198,18 +1198,18 @@ end
         superlearner_rows = copy(cycle_rows)
         superlearner_rows.interval_source .= L.SUPERLEARNER_INTERVAL_SOURCE
         superlearner_rows.superlearner_status = fill(L.SUPERLEARNER_STATUS_OK, length(L.HORIZONS))
-        L.CSV.write(log_path, superlearner_rows)
+        write_table(log_path, superlearner_rows)
         @test L._complete_issuance_cycle(log_path, issue, :aci)
         @test L._complete_issuance_cycle(log_path, issue, :static)
         @test L._complete_issuance_cycle(log_path, issue)
         mixed_rows = copy(superlearner_rows)
         mixed_rows.superlearner_status[end] = "fallback:deployment_absent"
-        L.CSV.write(log_path, mixed_rows)
+        write_table(log_path, mixed_rows)
         @test !L._complete_issuance_cycle(log_path, issue, :aci)
         @test !L._complete_issuance_cycle(log_path, issue, :static)
         no_status_rows = copy(cycle_rows)
         no_status_rows.interval_source .= L.SUPERLEARNER_INTERVAL_SOURCE
-        L.CSV.write(log_path, no_status_rows)
+        write_table(log_path, no_status_rows)
         @test !L._complete_issuance_cycle(log_path, issue, :aci)
         @test !L._complete_issuance_cycle(log_path, issue, :static)
     end
@@ -1288,10 +1288,10 @@ end
             observation_dst_nt=fill(missing, 6),
             marker=collect(1:6),
         )
-        L.CSV.write(path, rows)
+        write_table(path, rows)
         L._load_or_rebuild_live_state!(path)
         @test L._retain_live_forecast_log!(path, 4) == 2
-        retained = L.CSV.read(path, L.DataFrame)
+        retained = L.read_table(path)
         @test retained.marker == [3, 4, 5, 6]
         state = L._read_live_state(path)
         @test state !== nothing
@@ -1312,7 +1312,7 @@ end
             observation_dst_nt=fill(-20.0, 6),
             superlearner_cal_shadow_model_version=fill("wrong-identity", 6),
         )
-        L.CSV.write(path, rows)
+        write_table(path, rows)
         before = L.SuperlearnerLiveClaimAudit.prospective_status(path; bootstrap_reps=100)
         @test !before.integrity.gate_pass
         @test before.integrity.deployment_rows == 6
@@ -1366,7 +1366,7 @@ end
                 targets = (; stage=string(path, ".retention.csv"),
                            journal=string(path, ".retention.json"), archive,
                            manifest=manifest_path, hot=path, state=string(path, ".state.json"))
-                L.CSV.write(path, fixture())
+                write_table(path, fixture())
                 L._load_or_rebuild_live_state!(path)
                 L.RETENTION_FAULT[] = (boundary, getproperty(targets, target_kind))
                 try
@@ -1377,13 +1377,13 @@ end
                     L.RETENTION_FAULT[] = nothing
                 end
                 # The atomic hot replacement has only the original or retained whole frame.
-                @test L.CSV.read(path, L.DataFrame).marker ==
+                @test L.read_table(path).marker ==
                       (installed ? [3, 4, 5, 6] : collect(1:6))
                 @test L._retain_live_forecast_log!(path, 4) == (installed ? 0 : 2)
                 # Six append occurrences must partition into two archived and four hot rows.
-                @test L.CSV.read(archive, L.DataFrame).marker == [1, 2]
-                @test L.CSV.read(path, L.DataFrame).marker == [3, 4, 5, 6]
-                manifest = L.JSON3.read(read(manifest_path, String))
+                @test L.read_table(archive).marker == [1, 2]
+                @test L.read_table(path).marker == [3, 4, 5, 6]
+                manifest = L.JSON.parse(read(manifest_path, String))
                 @test manifest.archived_rows == 2
                 @test manifest.archive_bytes == filesize(archive)
                 @test manifest.last_segment_sha256 == L.bytes2hex(L.sha256(read(archive)))
@@ -1407,7 +1407,7 @@ end
                 path = joinpath(dir, "live.csv")
                 archive = joinpath(dir, "archive", "live_forecast_log_archive.csv")
                 rows = fixture()
-                L.CSV.write(path, rows)
+                write_table(path, rows)
                 L.RETENTION_FAULT[] = (boundary, path)
                 @test_throws ErrorException L._retain_live_forecast_log!(path, 4)
                 archive_bytes = read(archive)
@@ -1415,7 +1415,7 @@ end
                 @test L.verify_pending!(L.LiveVerifyConfig(log_path=path);
                     dst_times=[base + L.Hour(3)], dst_vals=[-30.0]) == 1
                 @test !ispath(string(path, ".retention.json"))
-                scored = L.CSV.read(path, L.DataFrame)
+                scored = L.read_table(path)
                 @test scored.marker == [3, 4, 5, 6]
                 @test scored.observation_dst_nt[1] == -30.0
                 @test scored.residual_dst_nt[1] == -20.0
@@ -1428,9 +1428,9 @@ end
                 # Scoring added columns: its archived row rolls forward without rewriting cold rows.
                 segment = joinpath(dir, "archive", "live_forecast_log_archive.1.csv")
                 @test read(archive) == archive_bytes
-                @test L.CSV.read(segment, L.DataFrame).marker == [3]
-                @test L.CSV.read(segment, L.DataFrame).observation_dst_nt == [-30.0]
-                @test L.CSV.read(path, L.DataFrame).marker == [4, 5, 6, 7]
+                @test L.read_table(segment).marker == [3]
+                @test L.read_table(segment).observation_dst_nt == [-30.0]
+                @test L.read_table(path).marker == [4, 5, 6, 7]
             end
         end
     end
@@ -1441,15 +1441,15 @@ end
             archive = joinpath(dir, "archive", "live_forecast_log_archive.csv")
             rows = fixture()[fill(1, 6), :]
             rows.observation_dst_nt = fill(-12.0, 6)
-            L.CSV.write(path, rows)
+            write_table(path, rows)
             L.RETENTION_FAULT[] = (:replace_before, path)
             @test_throws ErrorException L._retain_live_forecast_log!(path, 4)
             # A resolved identity may be appended again; this is a new occurrence, not a retry.
             @test L._append_forecast!(path, rows[1:1, :]) == 5
             @test L._retain_live_forecast_log!(path, 4) == 1
-            @test L.nrow(L.CSV.read(archive, L.DataFrame)) == 3
-            @test L.nrow(L.CSV.read(path, L.DataFrame)) == 4
-            @test L.CSV.read(archive, L.DataFrame).marker == [1, 1, 1]
+            @test L.nrow(L.read_table(archive)) == 3
+            @test L.nrow(L.read_table(path)) == 4
+            @test L.read_table(archive).marker == [1, 1, 1]
         end
     end
 
@@ -1458,12 +1458,12 @@ end
             path = joinpath(dir, "live.csv")
             archive = joinpath(dir, "archive", "live_forecast_log_archive.csv")
             rows = fixture()[fill(1, 6), :]
-            L.CSV.write(path, rows)
+            write_table(path, rows)
             L.RETENTION_FAULT[] = (:replace_after, path)
             @test_throws ErrorException L._retain_live_forecast_log!(path, 4)
             # An out-of-protocol writer restores the old bytes on the replacement inode. Content
             # alone cannot tell these appended occurrences from a never-completed truncation.
-            L.CSV.write(path, rows)
+            write_table(path, rows)
             archive_bytes, hot_bytes = read(archive), read(path)
             @test_throws ErrorException L._retain_live_forecast_log!(path, 4)
             @test read(archive) == archive_bytes
@@ -1474,11 +1474,11 @@ end
             path = joinpath(dir, "live.csv")
             archive = joinpath(dir, "archive", "live_forecast_log_archive.csv")
             rows = fixture()
-            L.CSV.write(path, rows)
+            write_table(path, rows)
             L.RETENTION_FAULT[] = (:replace_before, path)
             @test_throws ErrorException L._retain_live_forecast_log!(path, 4)
             # Extra cold rows are not a partial append owned by the receipt and must not be removed.
-            L.CSV.write(archive, rows[6:6, :]; append=true, header=false)
+            write_table(archive, rows[6:6, :]; append=true, header=false)
             archive_bytes, hot_bytes = read(archive), read(path)
             @test_throws ErrorException L._retain_live_forecast_log!(path, 4)
             @test read(archive) == archive_bytes
@@ -1495,7 +1495,7 @@ end
                 journal = string(path, ".retention.json")
                 staged = string(path, ".retention.csv")
                 rows = fixture()
-                L.CSV.write(path, rows)
+                write_table(path, rows)
                 # A preexisting cold prefix is never owned by the pending append.
                 L._archive_pruned_rows!(rows[6:6, :]; archive_path=archive, manifest_path=manifest)
                 L.RETENTION_FAULT[] = (:replace_before, path)
@@ -1507,7 +1507,7 @@ end
                 elseif changed == :manifest
                     write(manifest, "{\"archived_rows\":999}")
                 elseif changed == :stage
-                    L.CSV.write(staged, rows[1:4, :])
+                    write_table(staged, rows[1:4, :])
                 elseif changed == :journal
                     write(journal, "not-json")
                 else
@@ -1525,10 +1525,10 @@ end
             path = joinpath(dir, "live.csv")
             archive = joinpath(dir, "archive", "live_forecast_log_archive.csv")
             journal = string(path, ".retention.json")
-            L.CSV.write(path, fixture())
+            write_table(path, fixture())
             L.RETENTION_FAULT[] = (:replace_before, path)
             @test_throws ErrorException L._retain_live_forecast_log!(path, 4)
-            transaction = L.JSON3.read(read(journal, String), Dict{String,Any})
+            transaction = L.JSON.parse(read(journal, String); dicttype=Dict{String,Any})
             transaction["archive_index"] = 1
             L._atomic_json(journal, transaction)
             cold_bytes, hot_bytes = read(archive), read(path)
@@ -1544,7 +1544,7 @@ end
         mktempdir() do dir
             path = joinpath(dir, "live.csv")
             archive = joinpath(dir, "archive", "live_forecast_log_archive.csv")
-            L.CSV.write(path, fixture())
+            write_table(path, fixture())
             script = joinpath(@__DIR__, "..", "examples", "live_monitor.jl")
             code = """
                 include($(repr(script)))
@@ -1560,14 +1560,14 @@ end
             end
             # _exit bypasses Julia cleanup; the next owner must finish from files alone.
             @test proc.exitcode == 85
-            @test L.CSV.read(archive, L.DataFrame).marker == [1, 2]
-            @test L.CSV.read(path, L.DataFrame).marker == collect(1:6)
+            @test L.read_table(archive).marker == [1, 2]
+            @test L.read_table(path).marker == collect(1:6)
             @test isfile(string(path, ".retention.json"))
             L._with_forecast_log_lock(path; stale_after_sec=0.001, poll_sec=0.005) do
                 L._recover_append_transaction!(path)
             end
-            @test L.CSV.read(archive, L.DataFrame).marker == [1, 2]
-            @test L.CSV.read(path, L.DataFrame).marker == [3, 4, 5, 6]
+            @test L.read_table(archive).marker == [1, 2]
+            @test L.read_table(path).marker == [3, 4, 5, 6]
             @test !ispath(string(path, ".retention.json"))
             @test L._state_matches_log(L._read_live_state(path), path)
         end
@@ -1586,7 +1586,7 @@ end
             observation_dst_nt=fill(missing, 6),
             marker=collect(1:6),
         )
-        L.CSV.write(log_path, rows)
+        write_table(log_path, rows)
         L._load_or_rebuild_live_state!(log_path)
         return rows
     end
@@ -1610,16 +1610,16 @@ end
         # The pruned rows landed in a new segment carrying their own header.
         segment = joinpath(dir, "archive", "live_forecast_log_archive.1.csv")
         @test isfile(segment)
-        segment_rows = L.CSV.read(segment, L.DataFrame)
+        segment_rows = L.read_table(segment)
         @test names(segment_rows) ==
               ["issue_time_utc", "latest_dst_time_utc", "target_time_utc",
                "model_version", "observation_dst_nt", "marker"]
         @test segment_rows.marker == [1, 2]
-        manifest = L.JSON3.read(read(string(segment, ".manifest.json"), String))
+        manifest = L.JSON.parse(read(string(segment, ".manifest.json"), String))
         @test Int(manifest.archived_rows) == 2
         @test Int(manifest.segment_index) == 1
         @test Int(manifest.archive_bytes) == filesize(segment)
-        @test L.CSV.read(log_path, L.DataFrame).marker == [3, 4, 5, 6]
+        @test L.read_table(log_path).marker == [3, 4, 5, 6]
     end
 
     # Full schema-upgrade lifecycle: an archive created under schema A, a hot log upgraded to
@@ -1634,7 +1634,7 @@ end
         make_log(log_path)
         @test L._retain_live_forecast_log!(log_path, 4) == 2
         @test isfile(archive_path)
-        @test L.CSV.read(archive_path, L.DataFrame).marker == [1, 2]
+        @test L.read_table(archive_path).marker == [1, 2]
         base_archive_bytes = read(archive_path)
 
         upgraded = (markers) -> begin
@@ -1647,7 +1647,7 @@ end
                 marker=collect(markers),
                 superlearner_status=fill("ok", length(markers)),   # the routine column-addition drift
             )
-            L.CSV.write(log_path, rows)
+            write_table(log_path, rows)
             rm(L._live_state_path(log_path); force=true)
             L._load_or_rebuild_live_state!(log_path)
             return rows
@@ -1657,21 +1657,21 @@ end
         @test L._retain_live_forecast_log!(log_path, 4) == 4
         @test read(archive_path) == base_archive_bytes
         @test isfile(segment_path)
-        @test L.CSV.read(segment_path, L.DataFrame).marker == collect(10:13)
+        @test L.read_table(segment_path).marker == collect(10:13)
 
         upgraded(20:27)
         @test L._retain_live_forecast_log!(log_path, 4) == 4
         @test read(archive_path) == base_archive_bytes
-        segment_rows = L.CSV.read(segment_path, L.DataFrame)
+        segment_rows = L.read_table(segment_path)
         @test segment_rows.marker == vcat(collect(10:13), collect(20:23))
         @test "superlearner_status" in names(segment_rows)
-        manifest = L.JSON3.read(read(string(segment_path, ".manifest.json"), String))
+        manifest = L.JSON.parse(read(string(segment_path, ".manifest.json"), String))
         @test Int(manifest.archived_rows) == 8
         @test Int(manifest.archive_bytes) == filesize(segment_path)
         @test Int(manifest.last_segment_rows) == 4
         @test Int(manifest.segment_index) == 1
         @test !ispath(joinpath(dir, "archive", "live_forecast_log_archive.2.csv"))
-        @test L.nrow(L.CSV.read(log_path, L.DataFrame)) == 4
+        @test L.nrow(L.read_table(log_path)) == 4
     end
 
     # Retention derives the archive path from the log's own directory and, when no archive exists yet,
@@ -1684,12 +1684,12 @@ end
         @test !ispath(archive_path)
         @test L._retain_live_forecast_log!(log_path, 4) == 2
         @test isfile(archive_path)
-        archived = L.CSV.read(archive_path, L.DataFrame)
+        archived = L.read_table(archive_path)
         @test names(archived) ==
               ["issue_time_utc", "latest_dst_time_utc", "target_time_utc",
                "model_version", "observation_dst_nt", "marker"]
         @test archived.marker == [1, 2]
-        @test L.CSV.read(log_path, L.DataFrame).marker == [3, 4, 5, 6]
+        @test L.read_table(log_path).marker == [3, 4, 5, 6]
         # Isolation: the derived archive stays beside its own log, never the module-const production
         # archive.
         @test dirname(dirname(archive_path)) == dir
@@ -1723,19 +1723,19 @@ end
         @test archive(schema_a(5:6)) == 2
 
         @test isfile(seg(dir, 2))
-        @test L.CSV.read(archive_path, L.DataFrame).a == [1, 2]
-        @test L.CSV.read(seg(dir, 1), L.DataFrame).a == [3, 4]
-        @test L.CSV.read(seg(dir, 2), L.DataFrame).a == [5, 6]
+        @test L.read_table(archive_path).a == [1, 2]
+        @test L.read_table(seg(dir, 1)).a == [3, 4]
+        @test L.read_table(seg(dir, 2)).a == [5, 6]
         # The invariant itself: concatenating the segments in index order is the append order.
-        @test reduce(vcat, [L.CSV.read(p, L.DataFrame).a
+        @test reduce(vcat, [L.read_table(p).a
                             for p in (archive_path, seg(dir, 1), seg(dir, 2))]) == collect(1:6)
 
         # A further schema-A frame extends the LAST segment, never segment 0.
         @test archive(schema_a(7:8)) == 2
-        @test L.CSV.read(seg(dir, 2), L.DataFrame).a == [5, 6, 7, 8]
+        @test L.read_table(seg(dir, 2)).a == [5, 6, 7, 8]
         @test !ispath(seg(dir, 3))
-        @test L.CSV.read(archive_path, L.DataFrame).a == [1, 2]
-        manifest = L.JSON3.read(read(string(seg(dir, 2), ".manifest.json"), String))
+        @test L.read_table(archive_path).a == [1, 2]
+        manifest = L.JSON.parse(read(string(seg(dir, 2), ".manifest.json"), String))
         @test Int(manifest.segment_index) == 2
         @test Int(manifest.archived_rows) == 4
         @test Int(manifest.archive_bytes) == filesize(seg(dir, 2))
@@ -1747,8 +1747,8 @@ end
         archive_path = joinpath(dir, "archive", "live_forecast_log_archive.csv")
         manifest_path = string(archive_path, ".manifest.json")
         mkpath(dirname(archive_path))
-        L.CSV.write(archive_path, schema_a(1:2))
-        L.CSV.write(seg(dir, 2), schema_a(3:4))
+        write_table(archive_path, schema_a(1:2))
+        write_table(seg(dir, 2), schema_a(3:4))
         write(string(seg(dir, 2), ".manifest.json"),
               "{\"archived_rows\":2,\"archive_bytes\":$(filesize(seg(dir, 2)))}")
 
@@ -1756,8 +1756,8 @@ end
         @test L._archive_pruned_rows!(
             schema_a(5:6); archive_path=archive_path, manifest_path=manifest_path) == 2
         @test !ispath(seg(dir, 1))
-        @test L.CSV.read(seg(dir, 2), L.DataFrame).a == [3, 4, 5, 6]
-        @test L.CSV.read(archive_path, L.DataFrame).a == [1, 2]
+        @test L.read_table(seg(dir, 2)).a == [3, 4, 5, 6]
+        @test L.read_table(archive_path).a == [1, 2]
     end
 end
 
@@ -1773,7 +1773,7 @@ end
             observation_dst_nt=fill(missing, 6),
             marker=collect(1:6),
         )
-        L.CSV.write(log_path, rows)
+        write_table(log_path, rows)
         L._load_or_rebuild_live_state!(log_path)
         return rows
     end
@@ -1800,7 +1800,7 @@ end
         @test_throws ErrorException L._retain_live_forecast_log!(log_path, 4)
         @test read(archive_path) == archive_before
         @test !ispath(manifest_path)
-        @test L.CSV.read(log_path, L.DataFrame).marker == collect(1:6)
+        @test L.read_table(log_path).marker == collect(1:6)
         # Absorbing-duplicate check: a second retry still refuses and never grows the archive.
         @test_throws ErrorException L._retain_live_forecast_log!(log_path, 4)
         @test read(archive_path) == archive_before
@@ -1823,7 +1823,7 @@ end
         @test_throws ErrorException L._retain_live_forecast_log!(log_path, 4)
         @test read(archive_path) == archive_before
         @test read(manifest_path) == manifest_before
-        @test L.CSV.read(log_path, L.DataFrame).marker == collect(1:6)
+        @test L.read_table(log_path).marker == collect(1:6)
     end
 
     # Healthy-path regression: when the manifest matches the archive, the append path still works.
@@ -1840,7 +1840,7 @@ end
         @test isfile(manifest_path)
         @test L._archive_pruned_rows!(
             frame2; archive_path=archive_path, manifest_path=manifest_path) == 2
-        archived = L.CSV.read(archive_path, L.DataFrame)
+        archived = L.read_table(archive_path)
         @test archived.a == [1, 2, 3, 4]
         @test archived.b == ["p", "q", "r", "s"]
     end
@@ -1853,7 +1853,7 @@ end
     # comparison report. Before the split every one of those was skipped by an early return, which
     # is what happened in production on 2026-07-29 (cycles 15/16, ECONNRESET).
     make_log = (log_path) -> begin
-        L.CSV.write(log_path, L.DataFrame(
+        write_table(log_path, L.DataFrame(
             issue_time_utc=["2026-07-01T00:00:00", "2026-07-01T01:00:00"],
             latest_dst_time_utc=["2026-07-01T00:00:00", "2026-07-01T01:00:00"],
             target_time_utc=["2026-07-01T01:00:00", "2026-07-01T02:00:00"],
@@ -1978,7 +1978,7 @@ end
         # Residual history only at model steps {2,3,4,7}: the anchor-lag-1 step set. At lag 0 the
         # cycle needs {1,2,3,6}, so exactly the ms=1 and ms=6 streams are immature — the cadence
         # phase alone decides the batch policy, which is the dependence the diagnostic must expose.
-        L.CSV.write(log_path, _mature_aci_log_frame(anchor; model_steps=(2, 3, 4, 7), per_step=40))
+        write_table(log_path, _mature_aci_log_frame(anchor; model_steps=(2, 3, 4, 7), per_step=40))
         L._load_or_rebuild_live_state!(log_path)
 
         issue = anchor + L.Minute(5)                        # anchor lag 0 -> steps {1,2,3,6}
@@ -2022,7 +2022,7 @@ end
         log_path = joinpath(root, "live.csv")
         issue_time = L.DateTime(2026, 7, 15, 12, 30)
         anchor = L.floor(issue_time, L.Hour) - L.Hour(1)     # anchor lag 1 -> steps {2,3,4,7}
-        L.CSV.write(log_path,
+        write_table(log_path,
                     _mature_aci_log_frame(anchor; model_steps=(1, 2, 3, 4, 6, 7), per_step=40))
         L._load_or_rebuild_live_state!(log_path)
 
@@ -2071,7 +2071,7 @@ end
             L.reset_static_stack!(); L.reset_superlearner_serving!()
         end
 
-        df = L.CSV.read(log_path, L.DataFrame)
+        df = L.read_table(log_path)
         cycle = df[(L.nrow(df) - length(L.HORIZONS) + 1):L.nrow(df), :]
         @test L.floor.(L._parse_dt.(cycle.issue_time_utc), L.Hour) ==
               fill(L.floor(issue_time, L.Hour), length(L.HORIZONS))
@@ -2099,7 +2099,7 @@ end
         end
         statuses[end] = "fallback:deployment_absent"
         flipped.superlearner_status = statuses
-        L.CSV.write(flipped_path, flipped)
+        write_table(flipped_path, flipped)
         @test !L._complete_issuance_cycle(flipped_path, issue_time, :aci)
         @test !L._complete_issuance_cycle(flipped_path, issue_time, :static)
     end

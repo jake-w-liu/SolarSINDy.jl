@@ -1,5 +1,5 @@
 module GroundDelayCheckTests
-using Test, Dates, Statistics, JSON3
+using Test, Dates, Statistics, JSON
 include(joinpath(@__DIR__, "../validation/operational/ground_delay_check.jl"))
 using .GroundDelayCheck
 
@@ -54,7 +54,7 @@ using .GroundDelayCheck
     jitter_frame = GroundDelayCheck.evaluate_delay(jittered,derivative,model,0)
     @test !(times[50] in jitter_frame.anchor)
     @test_throws ArgumentError GroundDelayCheck.evaluate_delay(times[1:40],derivative[1:40],model,10)
-    frozen = JSON3.read(read(GroundDelayCheck.MODEL_PATH))
+    frozen = JSON.parse(read(GroundDelayCheck.MODEL_PATH))
     w = Float64.(1:30)
     features = BigFloat[last(w),sum(w)/30,maximum(w),sqrt(sum((w.-sum(w)/30).^2)/29)]
     expected = max(0,Float64(expm1(BigFloat(frozen.beta[1]) + sum(BigFloat(frozen.beta[k+1]) *

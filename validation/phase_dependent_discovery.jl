@@ -2,7 +2,7 @@
 # Canonical phase-dependent SINDy discovery and paired outer evaluation.
 
 using SolarSINDy
-using CSV, DataFrames, Dates, Statistics, Random, LinearAlgebra
+using DataFrames, Dates, Statistics, Random, LinearAlgebra
 
 isdefined(@__MODULE__, :validation_output_paths) ||
     include(joinpath(@__DIR__, "output_paths.jl"))

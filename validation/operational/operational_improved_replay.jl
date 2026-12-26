@@ -128,7 +128,7 @@ function main_improved()
         append!(all_rows, rows)
         @printf("  %-24s rows=%d\n", s.name, nrow(rows))
     end
-    CSV.write(OUT_CSV_IMPROVED, all_rows)
+    write_table(OUT_CSV_IMPROVED, all_rows)
     open(OUT_MD_IMPROVED, "w") do io
         println(io, "# A+B development lineage — fixed look-ahead/envelope composition\n")
         println(io, "Steps k≤floor(Δ) use the actual L1-knowable driver (A, strict-causal); the tail relaxes the last ",

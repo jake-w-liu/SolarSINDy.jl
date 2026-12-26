@@ -87,7 +87,7 @@ end
             @test load_static_stack(copy; expect_sha256 = "").label == STATIC_STACK_SERVED_LABEL
         end
         @test isfile(DEPLOY_MANIFEST)
-        manifest = CSV.read(DEPLOY_MANIFEST, DataFrame)
+        manifest = read_table(DEPLOY_MANIFEST)
         digest_rows = manifest[manifest.entry_type .== "sha256", :]
         @test nrow(digest_rows) == 1
         @test String(digest_rows.name[1]) == STATIC_STACK_SERVED_FILE

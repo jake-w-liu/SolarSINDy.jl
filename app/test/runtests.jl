@@ -1,4 +1,4 @@
-# Tests for the operational app. Run with the research environment (has Test + JSON3 + HTTP)
+# Tests for the operational app. Run with the research environment (has Test + JSON + HTTP)
 # from the package root:
 #   julia --startup-file=no --project=. app/test/runtests.jl
 #
@@ -7,7 +7,7 @@
 # must equal the exported ridge + historical-residual calculation. Feature, scale, and quantile
 # drift is caught here.
 
-using Test, JSON3, Statistics, HTTP, Sockets
+using Test, JSON, Statistics, HTTP, Sockets
 
 isdefined(@__MODULE__, :solarsindy_test_bash) ||
     include(joinpath(@__DIR__, "..", "..", "test", "bash_runtime.jl"))
@@ -43,7 +43,7 @@ usgs_metadata(station="TST", product="adjusted") =
     getter(url;kwargs...) = begin
         push!(calls,url)
         product=endswith(url,"type=adjusted") ? "adjusted" : "variation"
-        HTTP.Response(200,JSON3.write(responses[product]))
+        HTTP.Response(200,JSON.json(responses[product]))
     end
     selected=_fetch_usgs_best("FRD",40;http_get=getter,reference)
     @test _usgs_product(selected)=="variation"
@@ -104,17 +104,17 @@ Base.String(::_InterruptingSWPCText) = throw(InterruptException())
             "integrity" => Dict("gate_pass" => false, "violations" => ["historical mismatch"]),
             "marginal" => Dict("claim_ready" => false, "gates" => Dict("integrity" => false)),
             "storm" => Dict("claim_ready" => false, "gates" => Dict("integrity" => false)))
-        write(path, JSON3.write(assessment))
+        write(path, JSON.json(assessment))
         result = claim_audit_status(log_path; reference=reference)
         @test result.available && !result.assessment.integrity.gate_pass
         @test result.assessment.integrity.violations == ["historical mismatch"]
         @test !claim_audit_status(log_path; reference=reference + Minute(181)).available
         assessment["marginal"]["claim_ready"] = true
-        write(path, JSON3.write(assessment))
+        write(path, JSON.json(assessment))
         @test !claim_audit_status(log_path; reference=reference).available
         assessment["marginal"]["claim_ready"] = false
         assessment["shadow_config_sha256"] = "incorrect"
-        write(path, JSON3.write(assessment))
+        write(path, JSON.json(assessment))
         @test !claim_audit_status(log_path; reference=reference).available
         write(path, "{malformed")
         @test !claim_audit_status(log_path; reference=reference).available
@@ -244,7 +244,7 @@ function write_cycle_csv(path::AbstractString, frame::DataFrame)
         :latest_dst_time_utc_dt => :latest_dst_time_utc,
         :target_time_utc_dt => :target_time_utc,
     )
-    CSV.write(path, raw)
+    write_table(path, raw)
     return path
 end
 
@@ -508,7 +508,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
               "CANCEL WARNING: Geomagnetic K-index of 4 expected"                    # a cancellation stays one
 
         # Null message / product_id (JSON null -> nothing) must not throw MethodError.
-        nullrec = JSON3.read("{\"product_id\":null,\"issue_datetime\":null,\"message\":null}")
+        nullrec = JSON.parse("{\"product_id\":null,\"issue_datetime\":null,\"message\":null}")
         parsed = _parse_alert(nullrec)
         @test parsed.summary == "" && parsed.product_id == "" && parsed.issue_utc === nothing
 
@@ -855,7 +855,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
             @test app_operational_evidence_dir(
                 "storm_replay_report.md", "storm_replay_scored.csv",
             ) == abspath(dir)
-            payload = JSON3.read(String(api_handler("/api/storm_replay", "", log_path).body))
+            payload = JSON.parse(String(api_handler("/api/storm_replay", "", log_path).body))
             @test payload.available == true
             @test payload.n_scored == 3
         end
@@ -906,7 +906,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
           {"time_tag":"2026-07-13T02:39:00","active":true,"source":"SOLAR1","bt":null,"bz_gsm":-0.5},
           {"time_tag":"2026-07-13T02:41:00","active":true,"source":"SOLAR1","bt":9.0e9,"bz_gsm":-1.0}
         ]"""
-        arr = JSON3.read(payload)
+        arr = JSON.parse(payload)
         row = _rtsw_latest(arr, [:bz_gsm, :bt];
                            bounds = Dict(:bt => (0.0, 1.0e3), :bz_gsm => (-1.0e3, 1.0e3)))
         @test row !== nothing
@@ -914,14 +914,14 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         @test _rtsw_field(row, :bz_gsm) == -0.8
         @test _rtsw_active(row) == true
         # only inactive rows present -> fall back to the newest valid inactive source
-        only_inactive = JSON3.read("""[{"time_tag":"2026-07-13T02:30:00","active":false,"source":"ACE","bt":5.0,"bz_gsm":1.2}]""")
+        only_inactive = JSON.parse("""[{"time_tag":"2026-07-13T02:30:00","active":false,"source":"ACE","bt":5.0,"bz_gsm":1.2}]""")
         r2 = _rtsw_latest(only_inactive, [:bz_gsm, :bt])
         @test r2 !== nothing && _rtsw_field(r2, :bz_gsm) == 1.2
         # empty / nothing payloads never throw
-        @test _rtsw_latest(JSON3.read("[]"), [:bz_gsm]) === nothing
+        @test _rtsw_latest(JSON.parse("[]"), [:bz_gsm]) === nothing
         @test _rtsw_latest(nothing, [:bz_gsm]) === nothing
         # wind schema uses different named keys; out-of-bounds speed is rejected
-        wind = JSON3.read("""[{"time_tag":"2026-07-13T02:40:00","active":true,"proton_speed":461.0,"proton_density":2.7}]""")
+        wind = JSON.parse("""[{"time_tag":"2026-07-13T02:40:00","active":true,"proton_speed":461.0,"proton_density":2.7}]""")
         wrow = _rtsw_latest(wind, [:proton_speed, :proton_density];
                             bounds = Dict(:proton_speed => (50.0, 5.0e3)))
         @test _rtsw_field(wrow, :proton_speed) == 461.0
@@ -1247,12 +1247,12 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         dir = mktempdir()
         path = write_cycle_csv(joinpath(dir, "log.csv"), vcat(previous, newest[1:2, :]))
         _LOG_CACHE[] = nothing
-        health = JSON3.read(String(
+        health = JSON.parse(String(
             make_handler(path)(HTTP.Request("GET", "/api/health")).body))
         @test health.cycle_complete == false
         @test health.status == "incomplete"
         @test health.superseded_cycle_incomplete == true
-        forecast = JSON3.read(String(
+        forecast = JSON.parse(String(
             make_handler(path)(HTTP.Request("GET", "/api/forecast")).body))
         @test forecast.available == true && forecast.superseded_cycle_incomplete == true
         # `/api/status` is not driven here: it refreshes the third-party upstream snapshot, and the
@@ -1441,7 +1441,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         @test superlearner_serving_depth_safe_center(-88.0, NaN, NaN) == -88.0
         @test superlearner_serving_depth_safe_center(-88.0, -95.0) ==
               static_stack_serving_depth_safe_center(-88.0, -95.0)
-        @test count(f -> isfile(f), _DEPTH_SAFE_CANDIDATES) >= 1
+        @test isfile(_shared_source("serving_depth_safe.jl"))
     end
 
     @eval @testset "the watch edge is the deepest predecessor edge, not the served band shifted" begin
@@ -1888,7 +1888,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         @test h(HTTP.Request("GET", "/api/forecast")).status == 200
         @test h(HTTP.Request("GET", "/api/history?hours=72")).status == 200
         health = h(HTTP.Request("GET", "/api/health"))
-        health_body = JSON3.read(String(health.body))
+        health_body = JSON.parse(String(health.body))
         @test health.status == 200 && !haskey(health_body, :log_path)
         @test health_body.status == "no_log" && !health_body.cycle_complete
         @test !occursin(abspath(missing_path), String(health.body))
@@ -1906,12 +1906,12 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
             sub_hourly_model_version = [CURRENT_OPERATIONAL_SERVED_MODEL_VERSION],
             interval_source = ["aci"],
         )
-        logfile = joinpath(mktempdir(), "log.csv"); CSV.write(logfile, vdf)
+        logfile = joinpath(mktempdir(), "log.csv"); write_table(logfile, vdf)
         _LOG_CACHE[] = nothing
         h2 = make_handler(logfile)
         rn = h2(HTTP.Request("GET", "/api/history?hours=NaN"))
         @test rn.status == 200
-        body = JSON3.read(String(rn.body))
+        body = JSON.parse(String(rn.body))
         @test body.hours == 72.0 && body.n >= 1                    # NaN -> 72, verified row scored
         _LOG_CACHE[] = nothing                                      # leave the cache clean for other tests
     end
@@ -1925,10 +1925,10 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
                 :latest_dst_time_utc_dt => :latest_dst_time_utc,
                 :target_time_utc_dt => :target_time_utc,
             )
-            CSV.write(path, raw)
+            write_table(path, raw)
             return path
         end
-        health(path) = JSON3.read(String(
+        health(path) = JSON.parse(String(
             make_handler(path)(HTTP.Request("GET", "/api/health")).body,
         ))
 
@@ -1964,7 +1964,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
             :latest_dst_time_utc_dt => :latest_dst_time_utc,
             :target_time_utc_dt => :target_time_utc,
         )
-        p = joinpath(dir, "log.csv"); CSV.write(p, raw)
+        p = joinpath(dir, "log.csv"); write_table(p, raw)
         _LOG_CACHE[] = nothing
         _LATEST_CYCLE_CACHE[] = nothing; _HISTORY_CACHE[] = nothing
         secs = warmup(p)
@@ -1984,7 +1984,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         # "Never throws": an unreadable log must be absorbed by warmup's catch (get_log
         # raises when it has no previously cached frame to serve).
         if Sys.isunix() && ccall(:geteuid, Cint, ()) != 0
-            locked = joinpath(dir, "locked.csv"); CSV.write(locked, raw); chmod(locked, 0o000)
+            locked = joinpath(dir, "locked.csv"); write_table(locked, raw); chmod(locked, 0o000)
             _LOG_CACHE[] = nothing
             @test (@test_logs (:warn, r"warm-up failed") warmup(locked)) >= 0
             chmod(locked, 0o644)
@@ -2017,11 +2017,11 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
                         health = HTTP.get("http://127.0.0.1:$port/api/health";
                                           read_idle_timeout=30, connect_timeout=2, retries=0)
                         @test health.status == 200
-                        @test JSON3.read(health.body).status == "no_log"
+                        @test JSON.parse(health.body).status == "no_log"
                         forecast = HTTP.get("http://127.0.0.1:$port/api/forecast";
                                             read_idle_timeout=30, connect_timeout=2, retries=0)
                         @test forecast.status == 200
-                        @test !JSON3.read(forecast.body).available
+                        @test !JSON.parse(forecast.body).available
                     finally
                         stop_server(server)
                     end
@@ -3021,7 +3021,7 @@ esac
         @test kp_frozen.kp_stale && !kp_frozen.elevated && isempty(kp_frozen.reasons)
 
         # A future-poisoned RTSW row must not displace the newest valid current row.
-        rows = JSON3.read("""[
+        rows = JSON.parse("""[
           {"time_tag":"2026-07-14T12:10:00","active":true,"bt":20.0,"bz_gsm":-30.0},
           {"time_tag":"2026-07-14T11:59:00","active":true,"bt":5.0,"bz_gsm":-2.0}
         ]""")
@@ -3119,7 +3119,7 @@ esac
             _SWPC_REFRESH_TASK[] = nothing
         end
         warm_swpc = api_handler("/api/swpc", "", "unused.csv")
-        @test JSON3.read(String(warm_swpc.body)).available == false
+        @test JSON.parse(String(warm_swpc.body)).available == false
 
         swpc_gate = Channel{Nothing}(0)
         swpc_held = Threads.@spawn (take!(swpc_gate); (source="test", available=false))
@@ -3129,7 +3129,7 @@ esac
         end
         try
             elapsed = @elapsed response = api_handler("/api/swpc", "", "unused.csv")
-            payload = JSON3.read(String(response.body))
+            payload = JSON.parse(String(response.body))
             @test response.status == 200
             @test payload.available == false
             @test elapsed < 1.5
@@ -3153,7 +3153,7 @@ esac
         end
         try
             elapsed = @elapsed response = api_handler("/api/dbdt", "station=FRD", "unused.csv")
-            payload = JSON3.read(String(response.body))
+            payload = JSON.parse(String(response.body))
             @test response.status == 200
             @test payload.available == false
             @test elapsed < 1.5
@@ -3167,7 +3167,7 @@ esac
                 "station=%", "station=%GG", "station=%FF",
             )
                 invalid = handler(HTTP.Request("GET", "/api/dbdt?$query"))
-                invalid_payload = JSON3.read(String(invalid.body))
+                invalid_payload = JSON.parse(String(invalid.body))
                 @test invalid.status == 400
                 @test invalid_payload.available == false
                 expected_error = query in ("station=%", "station=%GG", "station=%FF") ?
@@ -3204,7 +3204,7 @@ esac
         lock(_SWPC_LOCK) do
             _SWPC_CACHE[] = (time(), _unavailable_swpc_snapshot())
         end
-        fallback = JSON3.read(String(api_handler("/api/dbdt", "", "unused.csv").body))
+        fallback = JSON.parse(String(api_handler("/api/dbdt", "", "unused.csv").body))
         @test fallback.available == true
         @test String(fallback.station) == "CMO"
         @test fallback.forecast === nothing
@@ -3228,7 +3228,7 @@ esac
         end
         try
             elapsed = @elapsed response = api_handler("/api/network", "", "unused.csv")
-            payload = JSON3.read(String(response.body))
+            payload = JSON.parse(String(response.body))
             @test response.status == 200
             @test payload.available == false
             @test payload.n_stations == 0
@@ -3246,14 +3246,14 @@ esac
         history_handler = make_handler("unused.csv")
         for query in ("hours=%", "hours=%GG", "hours=%FF")
             malformed = history_handler(HTTP.Request("GET", "/api/history?$query"))
-            malformed_payload = JSON3.read(String(malformed.body))
+            malformed_payload = JSON.parse(String(malformed.body))
             @test malformed.status == 400
             @test malformed_payload.available == false
             @test String(malformed_payload.error) == "malformed query"
         end
         nonfinite = history_handler(HTTP.Request("GET", "/api/history?hours=NaN"))
         @test nonfinite.status == 200
-        @test JSON3.read(String(nonfinite.body)).hours == 72.0
+        @test JSON.parse(String(nonfinite.body)).hours == 72.0
     end
 
     @eval @testset "NOAA and USGS workers share one upstream execution slot" begin
@@ -3337,7 +3337,7 @@ esac
             ];
             console.log(JSON.stringify(out));
             """
-            caps = JSON3.read(read(pipeline(ignorestatus(`$node -e $probe`)), String))
+            caps = JSON.parse(read(pipeline(ignorestatus(`$node -e $probe`)), String))
             @test caps[1] == "ten-forecast fitted combination (SINDy-family floor), conformal interval"
             @test caps[2] == "superlearner+sindy20x11+superlearner10floor+quantumtail"
             @test caps[3] == "superlearner+sindy20x11+toString"
@@ -3372,7 +3372,7 @@ esac
             out.push({ text: el.textContent, hidden: store.hidden === true });
             console.log(JSON.stringify(out));
             """
-            rendered = JSON3.read(read(pipeline(ignorestatus(`$node -e $severity_probe`)), String))
+            rendered = JSON.parse(read(pipeline(ignorestatus(`$node -e $severity_probe`)), String))
             @test occursin("centre -95 nT", rendered[1].text)
             @test occursin("90% lower edge -105 nT", rendered[1].text)
             @test occursin("set by the inertial-SINDy predecessor safety band", rendered[1].text)
@@ -3397,7 +3397,7 @@ esac
               servedRowLabel("super-learner", null, 212),
             ]));
             """
-            labels = JSON3.read(read(pipeline(ignorestatus(`$node -e $label_probe`)), String))
+            labels = JSON.parse(read(pipeline(ignorestatus(`$node -e $label_probe`)), String))
             @test labels[1] == "served pipelines (mixed record; 0 of 212 rows under super-learner)"
             @test labels[2] == "served pipelines (mixed record; 47 of 212 rows under super-learner)"
             @test labels[3] == "super-learner served"
@@ -3427,7 +3427,7 @@ esac
             record();
             console.log(JSON.stringify(out));
             """
-            notice = JSON3.read(read(pipeline(ignorestatus(`$node -e $notice_probe`)), String))
+            notice = JSON.parse(read(pipeline(ignorestatus(`$node -e $notice_probe`)), String))
             @test occursin("most recent hourly issuance has not completed", notice[1].text)
             @test occursin("most recent complete forecast cycle", notice[1].text)
             @test !occursin("<", notice[1].text)
@@ -3461,7 +3461,7 @@ esac
               intervalMethodIsSet({}),
             ]));
             """
-            methods = JSON3.read(read(pipeline(ignorestatus(`$node -e $method_probe`)), String))
+            methods = JSON.parse(read(pipeline(ignorestatus(`$node -e $method_probe`)), String))
             @test methods[1] == "superlearner_conformal_depth"
             @test methods[2] == "aci and superlearner_conformal_depth"
             @test methods[3] == "aci, conformal and superlearner_conformal_depth"
@@ -3483,7 +3483,7 @@ esac
             maybe_notify!((level=1, reasons=["test"]); url=secret_url)
         end
         @test r.fired == false && r.error == "webhook delivery failed"
-        @test !occursin("supersecret", JSON3.write(r)) && !occursin("hunter2", JSON3.write(r))
+        @test !occursin("supersecret", JSON.json(r)) && !occursin("hunter2", JSON.json(r))
         @test _LAST_ALERT_LEVEL[] == 0               # failed transition remains retryable
         reset_notify!()
     end
@@ -3491,7 +3491,7 @@ esac
     @eval @testset "webhook fires once per level transition and never on a repeat" begin
         reset_notify!()
         calls = Any[]
-        ok_post = (u, h, b) -> (push!(calls, JSON3.read(b)); nothing)
+        ok_post = (u, h, b) -> (push!(calls, JSON.parse(b)); nothing)
         url = "https://hooks.example/test"
 
         r = maybe_notify!((level=0, reasons=String[]); url=url, post_fn=ok_post)
@@ -3518,7 +3518,7 @@ esac
     @eval @testset "a raised NOAA or ground input that loses its data is not an all-clear" begin
         reset_notify!()
         kinds = String[]
-        post = (u, h, b) -> (push!(kinds, JSON3.read(b).kind); nothing)
+        post = (u, h, b) -> (push!(kinds, JSON.parse(b).kind); nothing)
         quiet = (available=true, threat=(level=0, watch=false))
         t0 = DateTime(2026, 1, 1)
         function evaluate(hours; bz=nothing, sp=nothing)
@@ -3559,7 +3559,7 @@ esac
     @eval @testset "stale forecast raises an outage alert, never a false all-clear" begin
         reset_notify!()
         calls = Any[]
-        post = (u, h, b) -> (push!(calls, JSON3.read(b)); nothing)
+        post = (u, h, b) -> (push!(calls, JSON.parse(b)); nothing)
         url = "https://h"
 
         maybe_notify!((level=2, reasons=["Dst forecast Moderate storm"], stale=false);
@@ -3597,7 +3597,7 @@ esac
         logf = joinpath(dir, "live_forecast_log.csv")
         state_path = joinpath(dir, "alert_notify_state.json")
         calls = Any[]
-        post = (u, h, b) -> (push!(calls, JSON3.read(b)); nothing)
+        post = (u, h, b) -> (push!(calls, JSON.parse(b)); nothing)
         evaluate(path; sp = state_path) = notify_cycle!(
             path; url = url, state_path = sp, post_fn = post,
             snapshot_fn = () -> nothing, dbdt_fn = () -> nothing,
@@ -3688,7 +3688,7 @@ esac
         @test cold_again.state.stale == false && cold_again.result.fired == false
         @test isempty(calls)
         # ... and the persisted marker stays down until data actually arrives.
-        @test JSON3.read(read(cold_state, String)).seen_data == false
+        @test JSON.parse(read(cold_state, String)).seen_data == false
 
         # Data then arrives quiet: the marker rises without any delivered transition, and it must
         # still reach disk, so a restart into an emptied log is read as an outage, not as quiet.
@@ -3698,7 +3698,7 @@ esac
         @test first_data.state.level == 0 && first_data.state.stale == false
         @test first_data.result.fired == false && first_data.result.reason == "no change"
         @test isempty(calls)
-        persisted = JSON3.read(read(cold_state, String))
+        persisted = JSON.parse(read(cold_state, String))
         @test persisted.seen_data == true
         @test persisted.level == 0 && persisted.stale == false   # delivered state unchanged
         reset_notify!()
@@ -3719,7 +3719,7 @@ esac
     @eval @testset "live-layer escalation fires even while the forecast feed is stale" begin
         reset_notify!()
         calls = Any[]
-        post = (u, h, b) -> (push!(calls, JSON3.read(b)); nothing)
+        post = (u, h, b) -> (push!(calls, JSON.parse(b)); nothing)
         url = "https://h"
         maybe_notify!((level=0, reasons=String[], stale=false); url=url, post_fn=post)   # baseline
         r = maybe_notify!((level=0, reasons=String[], stale=true); url=url, post_fn=post)
@@ -3893,7 +3893,7 @@ esac
             end
             response = make_handler(path)(HTTP.Request("GET", "/api/alerts"))
             @test response.status == 200
-            served_alerts = JSON3.read(String(response.body))
+            served_alerts = JSON.parse(String(response.body))
             @test served_alerts.active == true
             @test occursin("-1.0e30 nT",
                            only(filter(a -> a.kind == "forecast", served_alerts.alerts)).message)
@@ -3990,7 +3990,7 @@ esac
             write(script, prelude * probe_payloads * js * postlude)
             out = read(pipeline(ignorestatus(`$node $script`)), String)
             @test !isempty(out)
-            rendered = JSON3.read(out)
+            rendered = JSON.parse(out)
             @test isempty(rendered.errors)          # every renderer completed against the payload
 
             sinks = Dict(String(k) => String(v) for (k, v) in pairs(rendered.sinks))
@@ -4031,7 +4031,7 @@ esac
                     for field in (:name, :hovertemplate, :text, :hovertext)
                         haskey(trace, field) || continue
                         value = trace[field]
-                        if value isa JSON3.Array
+                        if value isa AbstractVector
                             append!(plot_strings, String[String(v) for v in value])
                         elseif value !== nothing
                             push!(plot_strings, String(value))
@@ -4116,7 +4116,7 @@ esac
         @test served.status == 200
         @test HTTP.header(served, "Content-Type", "") == "application/json; charset=utf-8"
         @test !isempty(served.body)
-        topology = JSON3.read(String(served.body))
+        topology = JSON.parse(String(served.body))
         @test topology.type == "Topology"
         for layer in (:coastlines, :countries, :subunits, :land)
             @test haskey(topology.objects, layer)
@@ -4169,7 +4169,7 @@ esac
         write_cycle_csv(corrupt, live_cycle_fixture(now(UTC) - Minute(20)))
         _LOG_CACHE[] = nothing
         _LOG_PARSE_FAILURE[] = nothing
-        health(p) = JSON3.read(String(
+        health(p) = JSON.parse(String(
             make_handler(p)(HTTP.Request("GET", "/api/health")).body))
         before = health(corrupt)
         @test before.status == "ok" && before.log_readable == true

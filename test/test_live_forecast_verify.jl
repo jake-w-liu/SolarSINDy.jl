@@ -1,7 +1,7 @@
 module LiveForecastVerificationTests
 
 using Test
-using CSV
+using SolarSINDy: read_table, write_table
 using DataFrames
 using Dates
 
@@ -218,9 +218,9 @@ using .SuperlearnerServingFixture
                     issue_forecast(configs[3]; inputs=drifted_inputs, write_trajectory=false, verbose=false)
                 end
             end
-            causal_row = CSV.read(configs[1].log_path, DataFrame)[1, :]
-            skewed_row = CSV.read(configs[2].log_path, DataFrame)[1, :]
-            drifted_row = CSV.read(configs[3].log_path, DataFrame)[1, :]
+            causal_row = read_table(configs[1].log_path)[1, :]
+            skewed_row = read_table(configs[2].log_path)[1, :]
+            drifted_row = read_table(configs[3].log_path)[1, :]
 
             @test DateTime(skewed_row.latest_solar_wind_utc) == issue_time
             @test DateTime(skewed_row.latest_dst_time_utc) == latest_dst_time
@@ -512,7 +512,7 @@ using .SuperlearnerServingFixture
                 issue_forecast(cfg; inputs, write_trajectory=false, verbose=false)
             end
 
-            row = CSV.read(cfg.log_path, DataFrame)[1, :]
+            row = read_table(cfg.log_path)[1, :]
             # The final four target hours lie beyond measured L1 coverage. With
             # dDst/dt = -2 nT/h, the served driver uses the exact four-hour
             # relaxation rather than the frozen-tail driver.
@@ -582,7 +582,7 @@ using .SuperlearnerServingFixture
             redirect_stdout(devnull) do
                 issue_forecast(cfg; inputs, write_trajectory=false, verbose=false)
             end
-            return CSV.read(cfg.log_path, DataFrame)[1, :]
+            return read_table(cfg.log_path)[1, :]
         end
 
         @testset "stack stage serves the published identity" begin
@@ -847,7 +847,7 @@ using .SuperlearnerServingFixture
                     redirect_stderr(devnull) do
                         issue_forecast(cfg; inputs, write_trajectory=false, verbose=false)
                     end
-                    CSV.read(cfg.log_path, DataFrame)[1, :]
+                    read_table(cfg.log_path)[1, :]
                 end
                 reset_static_stack!(); reset_superlearner_serving!()
                 return row
@@ -1335,12 +1335,12 @@ using .SuperlearnerServingFixture
         prepared = prepare_issue_inputs(cfg; issue_time=fixed,
             plasma_fn=() -> nothing, mag_fn=() -> nothing, dst_fn=() -> nothing)
         @test prepared.issue_time == fixed
-        wind = JSON3.write([(; time_tag=string(fixed + Minute(k)), active=true,
+        wind = JSON.json([(; time_tag=string(fixed + Minute(k)), active=true,
             proton_speed=400.0 + k, proton_density=5.0, proton_temperature=100_000.0)
             for k in 0:1])
-        mag = JSON3.write([(; time_tag=string(fixed + Minute(k)), active=true,
+        mag = JSON.json([(; time_tag=string(fixed + Minute(k)), active=true,
             bx_gsm=1.0, by_gsm=2.0, bz_gsm=-3.0, bt=4.0) for k in 0:1])
-        dst = JSON3.write([(; time_tag=string(fixed), dst=-10.0)])
+        dst = JSON.json([(; time_tag=string(fixed), dst=-10.0)])
         calls = String[]
         response(url; kwargs...) = begin
             push!(calls, url)
@@ -1355,7 +1355,7 @@ using .SuperlearnerServingFixture
             @test result.dst == ([fixed], [-10.0])
             @test length(calls) == 3
             path = only(readdir(joinpath(directory, "issues"); join=true))
-            receipt = JSON3.read(read(path, String))
+            receipt = JSON.parse(read(path, String))
             @test DateTime(receipt.issue_time_utc) == result.issue_time
             @test receipt.explicit_replay_time === false
             @test length(receipt.responses) == 3
@@ -1500,7 +1500,7 @@ using .SuperlearnerServingFixture
                 residual_dst_nt = [missing],
                 observed_in_90ci = [missing],
             )
-            CSV.write(log_path, old_row)
+            write_table(log_path, old_row)
 
             new_row = DataFrame(
                 issue_time_utc = ["2026-06-06T04:15:00"],
@@ -1517,7 +1517,7 @@ using .SuperlearnerServingFixture
                 observed_in_90ci = [missing],
             )
             row_idx = _append_forecast!(log_path, new_row)
-            df = CSV.read(log_path, DataFrame)
+            df = read_table(log_path)
 
             @test row_idx == 2
             @test nrow(df) == 2
@@ -1550,7 +1550,7 @@ using .SuperlearnerServingFixture
             second = _append_forecast!(log_path, duplicate; return_status=true)
             @test second.row_idx == 1
             @test !second.appended
-            written = CSV.read(log_path, DataFrame)
+            written = read_table(log_path)
             @test nrow(written) == 1
             @test string(written[1, :issue_time_utc]) == "2026-06-06T04:10:00"
 
@@ -1560,7 +1560,7 @@ using .SuperlearnerServingFixture
             next_cycle.issue_time_utc .= "2026-06-06T05:01:00"
             third = _append_forecast!(log_path, next_cycle; return_status=true)
             @test third == (row_idx=2, appended=true)
-            @test nrow(CSV.read(log_path, DataFrame)) == 2
+            @test nrow(read_table(log_path)) == 2
         end
     end
 
@@ -1577,7 +1577,7 @@ using .SuperlearnerServingFixture
                 pred_dst_ci95_nt=[-10.0],
                 observation_dst_nt=[-22.0],
             )
-            CSV.write(log_path, legacy)
+            write_table(log_path, legacy)
             current = copy(legacy)
             current.issue_time_utc .= "2026-06-06T05:10:00"
             current.target_time_utc .= "2026-06-06T07:00:00"
@@ -1591,7 +1591,7 @@ using .SuperlearnerServingFixture
     @testset "LOG-01: durable append state recovers and remains idempotent" begin
         mktempdir() do tmp
             empty_path = joinpath(tmp, "empty_current.csv")
-            CSV.write(empty_path, DataFrame(
+            write_table(empty_path, DataFrame(
                 issue_time_utc=String[], latest_dst_time_utc=String[],
                 target_time_utc=String[], model_version=String[],
                 pred_dst_nt=Float64[], pred_dst_ci05_nt=Float64[],
@@ -1632,7 +1632,7 @@ using .SuperlearnerServingFixture
             duplicate.issue_time_utc .= "2026-06-06T04:11:00"
             result = _append_forecast!(log_path, duplicate; return_status=true)
             @test result == (row_idx=1, appended=false)
-            @test nrow(CSV.read(log_path, DataFrame)) == 1
+            @test nrow(read_table(log_path)) == 1
             @test _state_matches_log(_read_live_state(log_path), log_path)
 
             # Simulate a process death halfway through the one-row append. The
@@ -1642,7 +1642,7 @@ using .SuperlearnerServingFixture
             state = _load_or_rebuild_live_state!(log_path)
             schema = Tuple(Symbol.(state["columns"]))
             buffer = IOBuffer()
-            CSV.write(buffer, [_project_row(second, schema)]; header=false)
+            write_table(buffer, [_project_row(second, schema)]; header=false)
             row_bytes = take!(buffer)
             pre_size = filesize(log_path)
             _atomic_json(_append_transaction_path(log_path), Dict(
@@ -1655,11 +1655,10 @@ using .SuperlearnerServingFixture
             open(log_path, "a") do io
                 write(io, row_bytes[1:max(1, length(row_bytes) ÷ 2)])
             end
-            GC.gc()          # release mmap'd reads of the log before the recovery truncate
             recovered = _append_forecast!(log_path, second; return_status=true)
             @test recovered == (row_idx=2, appended=false)
             @test !isfile(_append_transaction_path(log_path))
-            @test nrow(CSV.read(log_path, DataFrame)) == 2
+            @test nrow(read_table(log_path)) == 2
 
             # An unreadable transaction is ambiguous and therefore fails closed;
             # the authoritative log is left byte-for-byte unchanged.
@@ -1681,7 +1680,7 @@ using .SuperlearnerServingFixture
             function verified_log(path, n)
                 base = DateTime(2026, 1, 1)
                 issues = base .+ Hour.(0:n-1)
-                CSV.write(path, DataFrame(
+                write_table(path, DataFrame(
                     issue_time_utc=string.(issues),
                     latest_dst_time_utc=string.(issues),
                     target_time_utc=string.(issues .+ Hour(1)),
@@ -1737,7 +1736,7 @@ using .SuperlearnerServingFixture
             log[n, :issue_time_utc] = log[1, :issue_time_utc]
             log[n, :latest_dst_time_utc] = log[1, :latest_dst_time_utc]
             log[n, :target_time_utc] = log[1, :target_time_utc]
-            CSV.write(log_path, log)
+            write_table(log_path, log)
             state = _load_or_rebuild_live_state!(log_path)
             @test length(state["pending"]) == _LIVE_PENDING_CACHE_LIMIT
             @test !state["pending_cache_complete"]
@@ -2028,8 +2027,8 @@ using .SuperlearnerServingFixture
         # unverified row.
         mktempdir() do tmp
             path = joinpath(tmp, "scored.csv")
-            CSV.write(path, scored)
-            reread = CSV.read(path, DataFrame)
+            write_table(path, scored)
+            reread = read_table(path)
             @test ismissing(reread.operational_observed_in_90ci[2])
             @test reread.operational_observed_in_90ci[1] === true
             @test reread.operational_observed_in_90ci[3] === false
@@ -2089,7 +2088,7 @@ using .SuperlearnerServingFixture
             end
             @test written
             @test payload_calls[] == 1
-            @test String(JSON3.read(read(path, String))["generation"]) == "new"
+            @test String(JSON.parse(read(path, String))["generation"]) == "new"
         end
     end
 
@@ -2133,7 +2132,7 @@ using .SuperlearnerServingFixture
             end
             sidecar = joinpath(dir, "subhour_trajectory.json")
             @test isfile(sidecar)
-            payload = JSON3.read(read(sidecar, String))
+            payload = JSON.parse(read(sidecar, String))
             points = payload["points"]
             @test !isempty(points)
             @test DateTime(String(payload["anchor_time_utc"])) == latest_dst_time
@@ -2155,7 +2154,7 @@ using .SuperlearnerServingFixture
                 pred_dst_nt=[-30.0], pred_dst_ci05_nt=[-50.0], pred_dst_ci95_nt=[-10.0],
                 observation_dst_nt=[missing],
             )
-            CSV.write(log_path, row(past))                       # P1, pending
+            write_table(log_path, row(past))                       # P1, pending
 
             # Simulate an in-progress locked writer (e.g. the live monitor appending a forecast) that
             # already holds the directory lock. verify_pending! must block on it, then re-read the log.
@@ -2166,12 +2165,12 @@ using .SuperlearnerServingFixture
             @test !istaskdone(task)                              # blocked on the held lock (did not clobber yet)
 
             # Concurrent append of P2 while the lock is held here.
-            df2 = vcat(CSV.read(log_path, DataFrame), row(future); cols=:union)
+            df2 = vcat(read_table(log_path), row(future); cols=:union)
             _atomic_csv(log_path, df2)
             rm(lock_dir; recursive=true, force=true)             # release: verify now proceeds
             verified = fetch(task)
 
-            out = CSV.read(log_path, DataFrame)
+            out = read_table(log_path)
             @test verified == 1                                  # P1 scored
             @test nrow(out) == 2                                 # P2 survived — no lost update
             # CSV round-trips target_time_utc back to DateTime, so match by parsed time.
@@ -2207,7 +2206,7 @@ using .SuperlearnerServingFixture
                 burton_full_dst_nt=[-30.0],
                 obrien_dst_nt=[-28.0],
             )
-            CSV.write(log_path, log)
+            write_table(log_path, log)
 
             cfg = LiveVerifyConfig(; mode=:refresh_observations, log_path=log_path)
             updated = refresh_observations!(
@@ -2215,7 +2214,7 @@ using .SuperlearnerServingFixture
                 dst_times=[target],
                 dst_vals=[-21.0],
             )
-            df = CSV.read(log_path, DataFrame)
+            df = read_table(log_path)
 
             @test updated == 1
             @test df.pred_dst_nt[1] == -23.4
@@ -2258,7 +2257,7 @@ using .SuperlearnerServingFixture
                 burton_full_dst_nt=[-34.30, -34.20, -33.0],
                 obrien_dst_nt=[-39.91, -39.81, -35.0],
             )
-            CSV.write(log_path, log)
+            write_table(log_path, log)
 
             out = write_live_comparison_report(log_path, report_path)
             text = read(report_path, String)
@@ -2303,14 +2302,14 @@ using .SuperlearnerServingFixture
                 burton_full_residual_dst_nt = [missing],
                 obrien_residual_dst_nt = [missing],
             )
-            CSV.write(log_path, row)
+            write_table(log_path, row)
 
             cfg = LiveVerifyConfig(mode=:verify_pending, log_path=log_path)
             n_verified = verify_pending!(cfg;
                 dst_times=[target],
                 dst_vals=[-63.0],
             )
-            df = CSV.read(log_path, DataFrame)
+            df = read_table(log_path)
 
             @test n_verified == 1
             @test df.observation_dst_nt[1] == -63.0
@@ -2348,10 +2347,10 @@ using .SuperlearnerServingFixture
                 residual_dst_nt = [-15.06433176419278],
                 observed_in_90ci = [false],
             )
-            CSV.write(log_path, row)
+            write_table(log_path, row)
 
             n_backfilled = backfill_baselines!(log_path)
-            df = CSV.read(log_path, DataFrame)
+            df = read_table(log_path)
 
             @test n_backfilled == 1
             @test df.model_step_hours[1] == 1
@@ -2383,9 +2382,9 @@ using .SuperlearnerServingFixture
                 pred_dst_ci95_nt = [-50.0],
                 observation_dst_nt = [-58.0],
             )
-            CSV.write(log_path, row)
+            write_table(log_path, row)
             @test backfill_baselines!(log_path) == 1
-            df = CSV.read(log_path, DataFrame)
+            df = read_table(log_path)
             @test df.model_step_hours[1] == 3
 
             # Independent forward-Euler oracle (dt = 1 hr, same clamps as _advance_baselines).
@@ -2406,7 +2405,7 @@ using .SuperlearnerServingFixture
             # Fill-if-missing (M6): a second backfill must NOT change issued values.
             burton_before = df.burton_dst_nt[1]
             @test backfill_baselines!(log_path) == 0
-            df2 = CSV.read(log_path, DataFrame)
+            df2 = read_table(log_path)
             @test df2.burton_dst_nt[1] == burton_before
         end
     end
@@ -2519,7 +2518,7 @@ using .SuperlearnerServingFixture
                 AL=fill(-50.0, 5),
                 AU=fill(50.0, 5),
             )
-            CSV.write(omni_path, raw)
+            write_table(omni_path, raw)
 
             plasma_omni, mag_omni, dst_times_omni, dst_vals_omni =
                 _omni_replay_inputs(omni_path, 2026, 2026)
@@ -2598,7 +2597,7 @@ using .SuperlearnerServingFixture
                 n_cm3=fill(5.0, length(pred)),
                 Pdyn_npa=fill(1.5, length(pred)),
             )
-            CSV.write(table_path, replay)
+            write_table(table_path, replay)
 
             cfg = LiveVerifyConfig(;
                 mode=:fit_inertial_sindy_calibration,
@@ -2618,8 +2617,8 @@ using .SuperlearnerServingFixture
             @test startswith(cal.label, "operational_inertial_sindy_")
             @test cal.selected_component == :inertial_sindy
             reread = read_inertial_sindy_calibration(cal_path)
-            scored = CSV.read(scored_path, DataFrame)
-            selection = CSV.read(selection_path, DataFrame)
+            scored = read_table(scored_path)
+            selection = read_table(selection_path)
             @test maximum(abs.(scored.operational_residual_dst_nt)) < 0.5
             @test Set(scored.operational_split) == Set(["fit", "validation", "holdout"])
             # Leakage-free audit schema: no ensemble/holdout-shrink columns.
@@ -2701,7 +2700,7 @@ using .SuperlearnerServingFixture
                 n_cm3=fill(5.0, n),
                 Pdyn_npa=fill(1.5, n),
             )
-            CSV.write(table_path, replay)
+            write_table(table_path, replay)
 
             cfg = LiveVerifyConfig(;
                 mode=:fit_inertial_sindy_calibration,
@@ -2713,8 +2712,8 @@ using .SuperlearnerServingFixture
                 operational_ridge=0.0,
             )
             cal = fit_inertial_sindy_calibration!(cfg)
-            scored = CSV.read(replace(cal_path, r"\.csv$" => "_scored.csv"), DataFrame)
-            selection = CSV.read(replace(cal_path, r"\.csv$" => "_selection.csv"), DataFrame)
+            scored = read_table(replace(cal_path, r"\.csv$" => "_scored.csv"))
+            selection = read_table(replace(cal_path, r"\.csv$" => "_selection.csv"))
             # Gate failed → a SINDy-core-equivalent (zero-correction) fallback is deployed.
             @test cal.label == "operational_inertial_sindy_fallback_v1_equiv"
             @test all(cal.coefficients .== 0.0)            # no correction applied
@@ -2756,7 +2755,7 @@ using .SuperlearnerServingFixture
                 n_cm3=fill(5.0, n),
                 Pdyn_npa=fill(1.5, n),
             )
-            CSV.write(table_path, replay)
+            write_table(table_path, replay)
 
             cfg = LiveVerifyConfig(;
                 mode=:fit_inertial_sindy_calibration,
@@ -2768,8 +2767,8 @@ using .SuperlearnerServingFixture
                 operational_ridge=0.0,
             )
             cal = fit_inertial_sindy_calibration!(cfg)
-            scored = CSV.read(replace(cal_path, r"\.csv$" => "_scored.csv"), DataFrame)
-            selection = CSV.read(replace(cal_path, r"\.csv$" => "_selection.csv"), DataFrame)
+            scored = read_table(replace(cal_path, r"\.csv$" => "_scored.csv"))
+            selection = read_table(replace(cal_path, r"\.csv$" => "_selection.csv"))
             holdout = scored[scored.operational_split .== "holdout", :]
             # Honest holdout (scored once for selection, gated once for the served
             # interval) is much worse than validation and undercovers — the served
@@ -2806,7 +2805,7 @@ using .SuperlearnerServingFixture
             )
 
             function fake_issue(issue_cfg)
-                row_idx = isfile(log_path) ? nrow(CSV.read(log_path, DataFrame)) + 1 : 1
+                row_idx = isfile(log_path) ? nrow(read_table(log_path)) + 1 : 1
                 target = collect(targets)[row_idx]
                 pred = -30.0 - row_idx
                 row = DataFrame(
@@ -2839,14 +2838,14 @@ using .SuperlearnerServingFixture
             end
 
             function fake_verify(verify_cfg)
-                df = CSV.read(verify_cfg.log_path, DataFrame)
+                df = read_table(verify_cfg.log_path)
                 n_verified = 0
                 for row_idx in 1:nrow(df)
                     ismissing(df[row_idx, :observation_dst_nt]) || continue
                     _score_row!(df, row_idx, df[row_idx, :pred_dst_nt] + 1.0)
                     n_verified += 1
                 end
-                CSV.write(verify_cfg.log_path, df)
+                write_table(verify_cfg.log_path, df)
                 return n_verified
             end
 
@@ -2856,7 +2855,7 @@ using .SuperlearnerServingFixture
                 verify_fn=fake_verify,
                 sleep_fn=_ -> nothing,
             )
-            df = CSV.read(log_path, DataFrame)
+            df = read_table(log_path)
             text = read(report_path, String)
             @test result.rows == [1, 2]
             @test nrow(df) == 2
@@ -2901,7 +2900,7 @@ using .SuperlearnerServingFixture
                 burton_full_dst_nt=[-41.0, -44.0],
                 obrien_dst_nt=[-46.0, -48.0],
             )
-            CSV.write(log_path, df)
+            write_table(log_path, df)
             write_live_comparison_report(log_path, report_path)
             text = read(report_path, String)
             @test occursin("Current served identity: super-learner (`$(SUPERLEARNER_SERVED_TAIL_VERSION)`)", text)
@@ -2924,7 +2923,7 @@ using .SuperlearnerServingFixture
             mixed_history.sub_hourly_model_version[1] = OPERATIONAL_SERVED_TAIL_VERSION
             mixed_history_path = joinpath(dir, "mixed_served_history.csv")
             mixed_history_report = joinpath(dir, "mixed_served_history.md")
-            CSV.write(mixed_history_path, mixed_history)
+            write_table(mixed_history_path, mixed_history)
             write_live_comparison_report(mixed_history_path, mixed_history_report)
             mixed_text = read(mixed_history_report, String)
             @test occursin("Verified rows used across all served identities: 3", mixed_text)
@@ -2940,7 +2939,7 @@ using .SuperlearnerServingFixture
             select!(historical, Not(:sub_hourly_model_version))
             historical_path = joinpath(dir, "historical_with_served.csv")
             historical_report = joinpath(dir, "historical_with_served.md")
-            CSV.write(historical_path, historical)
+            write_table(historical_path, historical)
             write_live_comparison_report(historical_path, historical_report)
             historical_text = read(historical_report, String)
             @test occursin("Historical SINDy core is the archived operational method", historical_text)
@@ -2950,7 +2949,7 @@ using .SuperlearnerServingFixture
 
             empty_current_path = joinpath(dir, "empty_current.csv")
             empty_current_report = joinpath(dir, "empty_current.md")
-            CSV.write(empty_current_path, first(df, 0))
+            write_table(empty_current_path, first(df, 0))
             write_live_comparison_report(
                 empty_current_path,
                 empty_current_report;
@@ -3009,7 +3008,7 @@ using .SuperlearnerServingFixture
             )
             log_path = joinpath(dir, "fallback_log.csv")
             report_path = joinpath(dir, "fallback_report.md")
-            CSV.write(log_path, df)
+            write_table(log_path, df)
             write_live_comparison_report(log_path, report_path)
             text = read(report_path, String)
             @test occursin("Same-row current-identity comparison rows: 4", text)
@@ -3565,7 +3564,7 @@ using .SuperlearnerServingFixture
                 n_cm3=fill(5.0, n),
                 Pdyn_npa=fill(1.5, n),
             )
-            CSV.write(table_path, replay)
+            write_table(table_path, replay)
 
             cfg = LiveVerifyConfig(;
                 mode=:fit_inertial_sindy_calibration,
@@ -3582,7 +3581,7 @@ using .SuperlearnerServingFixture
             )
             @test nrow(validation) < OPERATIONAL_MIN_VALIDATION_ROWS    # degenerate gate input
             cal = fit_inertial_sindy_calibration!(cfg)
-            selection = CSV.read(replace(cal_path, r"\.csv$" => "_selection.csv"), DataFrame)
+            selection = read_table(replace(cal_path, r"\.csv$" => "_selection.csv"))
             @test cal.label == "operational_inertial_sindy_fallback_v1_equiv"
             @test !any(selection.deployed)
             @test selection.deploy_block_reason[1] == "validation_split_too_thin"
@@ -3609,7 +3608,7 @@ using .SuperlearnerServingFixture
                     By_nt=1.0, n_cm3=5.0, Pdyn_npa=1.5))
             end
             replay = DataFrame(rows)
-            CSV.write(table_path, replay)
+            write_table(table_path, replay)
             cfg = LiveVerifyConfig(;
                 mode=:fit_inertial_sindy_calibration, table_path=table_path, inertial_sindy_calibration_path=cal_path,
                 operational_train_fraction=0.7, operational_validation_fraction=0.15,
@@ -3716,7 +3715,7 @@ using .SuperlearnerServingFixture
                                      inertial_sindy_pred_dst_nt=pred, observation_dst_nt=obs,
                                      latest_dst_nt=ld, issue_time_utc=iss,
                                      model_version=fill(OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION, 2n))
-            CSV.write(log, aci_rows)
+            write_table(log, aci_rows)
             # Quiet query: pools only the ±5 rows -> narrow band (NOT the old ~nothing/fallback).
             q = _aci_interval_from_log(log, 0.0, 7; latest_dst=5.0)
             q_unlimited = _aci_interval_from_log(log, 0.0, 7; latest_dst=5.0,
@@ -3734,7 +3733,7 @@ using .SuperlearnerServingFixture
             legacy_log = joinpath(dir, "legacy.csv")
             legacy_rows = copy(aci_rows)
             legacy_rows.model_version .= "sindy_core"
-            CSV.write(legacy_log, legacy_rows)
+            write_table(legacy_log, legacy_rows)
             @test _aci_interval_from_log(legacy_log, 0.0, 7; latest_dst=5.0) === nothing
         end
     end
@@ -3750,7 +3749,7 @@ using .SuperlearnerServingFixture
             inertial_sindy_pred = [isodd(k) ? -3.0 : 3.0 for k in 1:n]    # |operational residual| = 3
             sindy_core_pred = [isodd(k) ? -15.0 : 15.0 for k in 1:n]  # |SINDy core residual| = 15
             iss = ["2026-01-01T" * lpad(string(i ÷ 60), 2, '0') * ":" * lpad(string(i % 60), 2, '0') * ":00" for i in 1:n]
-            CSV.write(log, DataFrame(model_step_hours=fill(1.0, n),
+            write_table(log, DataFrame(model_step_hours=fill(1.0, n),
                                      sindy_core_pred_dst_nt=sindy_core_pred, inertial_sindy_pred_dst_nt=inertial_sindy_pred,
                                      observation_dst_nt=obs, latest_dst_nt=fill(-10.0, n),
                                      issue_time_utc=iss,
@@ -3762,8 +3761,7 @@ using .SuperlearnerServingFixture
             hw_core = (b_core[2] - b_core[1]) / 2
             @test hw_core > 2 * hw_operational                        # core band tracks the larger core residuals
             # A log lacking the requested column returns nothing (no cross-model borrowing).
-            GC.gc()          # release the mmap'd log before rewriting it (Windows keeps it locked)
-            CSV.write(log, DataFrame(model_step_hours=fill(1.0, n), inertial_sindy_pred_dst_nt=inertial_sindy_pred,
+            write_table(log, DataFrame(model_step_hours=fill(1.0, n), inertial_sindy_pred_dst_nt=inertial_sindy_pred,
                                      observation_dst_nt=obs, latest_dst_nt=fill(-10.0, n),
                                      issue_time_utc=iss))
             @test _aci_interval_from_log(log, 0.0, 1; latest_dst=-10.0, pred_col=:sindy_core_pred_dst_nt) === nothing
@@ -3799,7 +3797,7 @@ using .SuperlearnerServingFixture
                     SUPERLEARNER_CALIBRATION_SHADOW_SERVED_MANIFEST_SHA256, n,
                 ),
             )
-            CSV.write(log, rows)
+            write_table(log, rows)
             cutoff = targets[end]
             issue = cutoff + Hour(1)
             shadow = _superlearner_calibration_shadow_from_log(
@@ -3813,7 +3811,7 @@ using .SuperlearnerServingFixture
 
             wide = copy(rows)
             wide[!, :unrelated_payload] = fill("unused,\"quoted\"", n)
-            CSV.write(log, wide)
+            write_table(log, wide)
             @test _superlearner_calibration_shadow_from_log(
                 log, -10.0, -12.0, -7.0, 1, cutoff, issue,
             ) == shadow
@@ -3827,7 +3825,7 @@ using .SuperlearnerServingFixture
                 else
                     malformed.issue_time_utc[1] = malformed.target_time_utc[1]
                 end
-                CSV.write(log, malformed)
+                write_table(log, malformed)
                 checked = _superlearner_calibration_shadow_from_log(
                     log, -10.0, -12.0, -7.0, 1, cutoff, issue,
                 )
@@ -3842,7 +3840,7 @@ using .SuperlearnerServingFixture
             allowmissing!(stale, :observation_dst_nt)
             stale.observation_dst_nt[end-10:end] .= -1_000.0
             stale.observation_dst_nt[end] = missing
-            CSV.write(log, stale)
+            write_table(log, stale)
             current = _superlearner_calibration_shadow_from_log(
                 log, -10.0, -12.0, -7.0, 1, cutoff, issue;
                 dst_times=targets, dst_vals=point .+ residuals,
@@ -3858,7 +3856,7 @@ using .SuperlearnerServingFixture
             contaminated.latest_dst_time_utc[end] = string(issue - Hour(1))
             contaminated.target_time_utc[end] = string(issue + Hour(6))
             contaminated.observation_dst_nt[end] = 20_000.0
-            CSV.write(log, contaminated)
+            write_table(log, contaminated)
             unchanged = _superlearner_calibration_shadow_from_log(
                 log, -10.0, -12.0, -7.0, 1, cutoff, issue,
             )
@@ -3866,13 +3864,13 @@ using .SuperlearnerServingFixture
 
             wrong_manifest = copy(rows)
             wrong_manifest.superlearner_manifest_sha256 .= "0"^64
-            CSV.write(log, wrong_manifest)
+            write_table(log, wrong_manifest)
             manifest_blocked = _superlearner_calibration_shadow_from_log(
                 log, -10.0, -12.0, -7.0, 1, cutoff, issue,
             )
             @test manifest_blocked.status == "warmup:0/30"
 
-            CSV.write(log, first(rows, 29))
+            write_table(log, first(rows, 29))
             warmup = _superlearner_calibration_shadow_from_log(
                 log, -10.0, -12.0, -7.0, 1, targets[29], issue,
             )
@@ -3901,7 +3899,7 @@ using .SuperlearnerServingFixture
             pred = fill(-20.0, n)
             obs = pred .+ [isodd(i) ? Float64(i % 17) : -Float64(i % 17)
                            for i in 1:n]
-            CSV.write(log, DataFrame(
+            write_table(log, DataFrame(
                 issue_time_utc=string.(issues),
                 latest_dst_time_utc=string.(issues),
                 target_time_utc=string.(issues .+ Hour(1)),

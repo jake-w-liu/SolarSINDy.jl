@@ -27,7 +27,6 @@
 # uses those constants instead of the deployed ones, for a sensitivity run of the whole chain.
 
 using SolarSINDy
-using CSV
 using DataFrames
 using Dates
 using Printf
@@ -302,7 +301,7 @@ end
 "Safeguard constants named by SOLARSINDY_SAFEGUARDS_CSV, or `nothing` for the deployed ones."
 function analog_base_safeguards(path::AbstractString=get(ENV, "SOLARSINDY_SAFEGUARDS_CSV", ""))
     isempty(strip(path)) && return nothing
-    row = only(eachrow(CSV.read(String(strip(path)), DataFrame)))
+    row = only(eachrow(read_table(String(strip(path)))))
     return NamedTuple{keys(LEGACY_SAFEGUARDS)}(Float64(row[k]) for k in keys(LEGACY_SAFEGUARDS))
 end
 
@@ -541,11 +540,11 @@ function analog_base_oracle_join(; table_path::AbstractString=ANALOG_BASE_TABLE,
     )
     # The archived replay may still carry the release-era column spellings; canonicalize before
     # selecting so either serialization joins the rebuilt table.
-    rebuilt = SolarSINDy.canonicalize_static_stack_frozen_table!(CSV.read(
-        String(table_path), DataFrame; types=key_types,
+    rebuilt = SolarSINDy.canonicalize_static_stack_frozen_table!(read_table(
+        String(table_path); types=key_types,
     ))
-    oracle = SolarSINDy.canonicalize_static_stack_frozen_table!(CSV.read(
-        String(oracle_path), DataFrame; types=key_types,
+    oracle = SolarSINDy.canonicalize_static_stack_frozen_table!(read_table(
+        String(oracle_path); types=key_types,
     ))
     select!(rebuilt, wanted)
     select!(oracle, wanted)
@@ -714,10 +713,10 @@ function run_analog_base_table(; rebuild::Bool=false)
         return (; table=nothing, frame=nothing, oracle)
     end
     built = build_analog_base_table()
-    CSV.write(ANALOG_BASE_TABLE, built.table)
-    CSV.write(ANALOG_BASE_HOURLY_FRAME, built.frame)
+    write_table(ANALOG_BASE_TABLE, built.table)
+    write_table(ANALOG_BASE_HOURLY_FRAME, built.frame)
     oracle = isfile(ANALOG_STATIC_STACK_ORACLE_TABLE) ? analog_base_oracle_join() : nothing
-    CSV.write(ANALOG_BASE_MANIFEST, _analog_manifest_rows(built.table, built.frame, built.stats, oracle))
+    write_table(ANALOG_BASE_MANIFEST, _analog_manifest_rows(built.table, built.frame, built.stats, oracle))
     @printf("analog ensemble base table: %d rows, %d issues, %d hourly records in %.1f s\n",
             nrow(built.table), built.stats.issues, nrow(built.frame),
             built.stats.generation_seconds)

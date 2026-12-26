@@ -8,7 +8,7 @@
 # Run:
 #   julia --project=. validation/operational/operational_research_scorecard.jl
 
-using CSV, DataFrames, Dates, Printf, Statistics
+using DataFrames, Dates, Printf, Statistics
 
 isdefined(@__MODULE__, :_selftest_operational) || include(joinpath(@__DIR__, "operational_replay.jl"))
 
@@ -248,7 +248,7 @@ function main()
     rows = _candidate_rows()
     metrics = _metric_table(rows)
     safety = _safety_table(rows)
-    CSV.write(OUT_RESEARCH_ROWS, rows)
+    write_table(OUT_RESEARCH_ROWS, rows)
     decision = _write_report(rows, metrics, safety)
     println("Wrote ", OUT_RESEARCH_ROWS)
     println("Wrote ", OUT_RESEARCH_MD)

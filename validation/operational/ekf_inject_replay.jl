@@ -194,7 +194,7 @@ function main_inject()
     for s in STORMS
         @printf("  %-24s rows=%d\n", s.name, nrow(all_rows[all_rows.storm .== s.name, :]))
     end
-    CSV.write(OUT_CSV_INJ, all_rows)
+    write_table(OUT_CSV_INJ, all_rows)
 
     candidates = NamedTuple[]
     open(OUT_MD_INJ, "w") do io

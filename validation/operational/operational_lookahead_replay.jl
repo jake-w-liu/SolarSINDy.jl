@@ -185,7 +185,7 @@ function main_la()
         @printf("  %-24s rows=%d  median transit=%.2f h\n", s.name, nrow(rows),
                 nrow(rows) > 0 ? median(rows.transit_h) : NaN)
     end
-    CSV.write(OUT_CSV_LA, all_rows)
+    write_table(OUT_CSV_LA, all_rows)
     open(OUT_MD_LA, "w") do io
         println(io, "# Direction A lineage — hourly L1 look-ahead vs inertial-SINDy frozen-tail ablation\n")
         println(io, "The frozen-tail ablation freezes the driver across the rollout; this arm drives the L1-transit window (Δ=L1/V) with the ",

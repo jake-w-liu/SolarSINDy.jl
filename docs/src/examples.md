@@ -71,11 +71,6 @@ println("PE = ", prediction_efficiency(Dst_pred, swd.Dst_star))
 
 ## Research Reproduction Scripts
 
-`examples/duration_mean_synthetic.jl` fits a synthetic duration law, publishes and
-reloads its immutable model, checks as-of causality, and recovers two nonnegative
-gains from independently specified Brownian interval targets using the computed
-mean-only affine design. It consumes no actual archive or forecast outcomes.
-
 The paper-style workflows live in `validation/`, not `examples/`. They write every
 table and figure below one folder, which `SOLARSINDY_OUTPUT_ROOT` must name. Create a
 new folder and copy the frozen OMNI extraction to
@@ -103,4 +98,12 @@ The first two commands, from the repository root:
 export SOLARSINDY_OUTPUT_ROOT=/path/to/new-folder
 julia --project=. validation/download_omni.jl
 julia --project=. validation/real_data_discovery.jl
+```
+
+The program that draws the figures needs the environment with the plotting library. Prepare it once and name it in the
+command:
+
+```bash
+julia --project=validation -e 'using Pkg; Pkg.instantiate()'
+julia --project=validation validation/canonical_figure_generation.jl
 ```

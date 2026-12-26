@@ -8,7 +8,7 @@ _archive_export_sha(path) = open(io -> bytes2hex(sha256(io)), path)
 "Publish a completed CSV with an atomic no-replacement hard link on the same filesystem."
 function _archive_export_publish(table, destination::AbstractString)
     mktemp(dirname(abspath(destination))) do temporary, io
-        CSV.write(io, table)
+        write_table(io, table)
         flush(io)
         close(io)
         # Unlike an existence check followed by CSV.write or rename, link cannot
@@ -31,7 +31,7 @@ function export_archive_dst_provenance(input::AbstractString, output::AbstractSt
     (ispath(destination) || ispath(receipt_path)) && throw(ArgumentError("refusing to overwrite existing export evidence"))
     isdir(dirname(destination)) || throw(ArgumentError("export directory does not exist"))
     source_digest = _archive_export_sha(source)
-    original = CSV.read(source, DataFrame)
+    original = read_table(source)
     annotated = archive_dst_provenance(original; archive_basis, extra_dst_delay_hours,
         require_positive_completion_lead, origin_column, step_column, target_column)
     isequal(annotated[:, names(original)], original) || error("archive export changed an original value")

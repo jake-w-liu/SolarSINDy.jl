@@ -3,6 +3,7 @@ module SuperlearnerAnnualSchema
 using CSV
 using DataFrames
 using SHA
+using SolarSINDy: read_table
 
 export HeaderPlan, AnnualInputPlan, header_plan, read_header_plan,
        prepare_annual_inputs, adapt_annual_columns!, read_annual_frame
@@ -140,7 +141,7 @@ function read_annual_frame(plan::AnnualInputPlan)::DataFrame
     _require(_same_header(read_header_plan(plan.path), plan.header), "annual CSV header plan changed")
     # These are the builder's original payload read options. Header-probe types,
     # missing handling and threading options do not affect payload columns.
-    frame = CSV.read(plan.path, DataFrame; select=Symbol.(collect(plan.header.selected_source_names)))
+    frame = read_table(plan.path; select=Symbol.(collect(plan.header.selected_source_names)))
     _require(Tuple(names(frame)) == plan.header.selected_source_names,
              "annual selected source column order differs")
     adapt_annual_columns!(frame)

@@ -5,7 +5,6 @@
 # plus the explicit seven-storm development stress cohort. Broad test metrics
 # are computed only after the candidate is locked.
 
-using CSV
 using DataFrames
 using Printf
 using Statistics
@@ -233,11 +232,11 @@ function write_rate_guard_report(path::AbstractString, selected, splits::DataFra
 end
 
 function main_rate_guard_selection()
-    broad = CSV.read(RATE_GUARD_BROAD_CSV, DataFrame)
-    severe = CSV.read(RATE_GUARD_SEVERE_CSV, DataFrame)
+    broad = read_table(RATE_GUARD_BROAD_CSV)
+    severe = read_table(RATE_GUARD_SEVERE_CSV)
     candidates, splits, selected = select_inertial_sindy_rate_guard(broad, severe)
-    CSV.write(RATE_GUARD_CANDIDATES_CSV, candidates)
-    CSV.write(RATE_GUARD_SPLITS_CSV, splits)
+    write_table(RATE_GUARD_CANDIDATES_CSV, candidates)
+    write_table(RATE_GUARD_SPLITS_CSV, splits)
     write_rate_guard_report(RATE_GUARD_REPORT, selected, splits, candidates)
     println("Selected Operational inertial-SINDy rate projection: factor=$(selected.factor), " *
             "caps=$(selected.max_drop_nt)/$(selected.extreme_max_drop_nt) nT, " *

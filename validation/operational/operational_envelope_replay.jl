@@ -110,7 +110,7 @@ function main_env()
     cal = _load_calibration_for_model(LiveVerifyConfig(model = :inertial_sindy))
     println("Direction B lineage — fixed driver envelope vs inertial-SINDy frozen-tail + persistence, leads ", LEADS, "\n", "="^80)
     best_rows = _run_tau(lib, ξ0, cal, 3.0)     # τ=3 h primary (mid of the principled range); artifact written for it
-    CSV.write(OUT_CSV_B, best_rows)
+    write_table(OUT_CSV_B, best_rows)
     open(OUT_MD_B, "w") do io
         println(io, "# Direction B lineage — fixed driver envelope vs inertial-SINDy frozen-tail ablation\n")
         println(io, "The frozen-tail ablation freezes the driver; this arm relaxes Bz/By toward 0 with timescale τ (persisting V/n/Pdyn) ",

@@ -12,7 +12,6 @@
 # Run from the package root, then pass the output to analog_base_table.jl in SOLARSINDY_SAFEGUARDS_CSV:
 #   julia --project=. validation/operational/early_storm_safeguards.jl OUTPUT.csv
 
-using CSV
 using DataFrames
 using Dates
 using Printf
@@ -154,6 +153,6 @@ if abspath(PROGRAM_FILE) == @__FILE__
     length(ARGS) == 1 || error("usage: early_storm_safeguards.jl OUTPUT.csv")
     chosen = select_early_storm_safeguards(early_storm_cases())
     mkpath(dirname(abspath(ARGS[1])))
-    CSV.write(ARGS[1], DataFrame([chosen]))
+    write_table(ARGS[1], DataFrame([chosen]))
     foreach(k -> println(rpad(k, 24), "deployed ", rpad(LEGACY_SAFEGUARDS[k], 8), " early storms ", chosen[k]), keys(chosen))
 end

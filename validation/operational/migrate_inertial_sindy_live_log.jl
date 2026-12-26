@@ -4,7 +4,6 @@
 # Rows are copied byte-for-byte into the tracked historical tree before the
 # current hot log is replaced by an empty schema for inertial-SINDy accrual.
 
-using CSV
 using DataFrames
 using SHA
 
@@ -37,7 +36,7 @@ function _atomic_empty_schema!(path::AbstractString, schema::DataFrame)
     tmp, io = mktemp(dirname(path))
     close(io)
     try
-        CSV.write(tmp, first(schema, 0))
+        write_table(tmp, first(schema, 0))
         mv(tmp, path; force=true)
     finally
         isfile(tmp) && rm(tmp; force=true)
@@ -47,7 +46,7 @@ end
 
 function migrate_inertial_sindy_live_log!()
     isfile(INERTIAL_SINDY_HOT_LOG) || error("current hot log is missing: $INERTIAL_SINDY_HOT_LOG")
-    hot = CSV.read(INERTIAL_SINDY_HOT_LOG, DataFrame)
+    hot = read_table(INERTIAL_SINDY_HOT_LOG)
     "model_version" in names(hot) || error("hot log omits model_version")
 
     if nrow(hot) == 0
@@ -95,10 +94,10 @@ function migrate_inertial_sindy_live_log!()
         sha256=[archive_sha],
         migration_target=["fresh_inertial-sindy_hot_log_schema"],
     )
-    CSV.write(SindyCore_ARCHIVE_MANIFEST, manifest)
+    write_table(SindyCore_ARCHIVE_MANIFEST, manifest)
     _atomic_empty_schema!(INERTIAL_SINDY_HOT_LOG, hot)
 
-    empty = CSV.read(INERTIAL_SINDY_HOT_LOG, DataFrame)
+    empty = read_table(INERTIAL_SINDY_HOT_LOG)
     nrow(empty) == 0 || error("inertial-SINDy hot log reset did not produce zero rows")
     names(empty) == names(hot) || error("inertial-SINDy hot log schema changed during reset")
     _sha256_file(SindyCore_ARCHIVE_LOG) == archive_sha || error(

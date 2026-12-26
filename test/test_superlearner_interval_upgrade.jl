@@ -1,6 +1,7 @@
 module SuperlearnerIntervalUpgradeTests
 
-using Test, CSV, DataFrames, Dates, Random, SHA
+using Test, DataFrames, Dates, Random, SHA
+using SolarSINDy: read_table, write_table
 include(joinpath(@__DIR__, "..", "validation", "operational", "superlearner_interval_upgrade.jl"))
 const U = SuperlearnerIntervalUpgrade
 
@@ -224,7 +225,7 @@ end
 
     mktempdir() do dir
         path = joinpath(dir, "input.csv")
-        CSV.write(path, fixture(n=120))
+        write_table(path, fixture(n=120))
         digest = bytes2hex(sha256(read(path)))
         output = joinpath(dir, "development")
         study = U.run_upgrade(path, output; stage=:development, expected_sha=digest)
@@ -232,7 +233,7 @@ end
         @test study.selected === nothing
         @test !study.receipt.prospective
         @test !study.receipt.deployment_authorized
-        @test CSV.read(joinpath(output, "summary.csv"), DataFrame).candidate == [U.CANDIDATES...; U.CONTROLS...]
+        @test read_table(joinpath(output, "summary.csv")).candidate == [U.CANDIDATES...; U.CONTROLS...]
         @test isfile(joinpath(output, "witness_support.csv"))
         @test isfile(joinpath(output, "diagnostics.csv"))
         @test_throws ArgumentError U.run_upgrade(path, output; stage=:development, expected_sha=digest)
@@ -253,13 +254,13 @@ end
             :superlearner_cal_shadow_ci95_nt=>:v24_cal_shadow_ci95_nt)
         legacy.v24_cal_shadow_model_version .=
             "v2.4e-cal-shadow-A3+median24+width1h1.50+widthOther1.20+warm30"
-        CSV.write(legacy_path, legacy)
+        write_table(legacy_path, legacy)
         legacy_digest = bytes2hex(sha256(read(legacy_path)))
         legacy_study = U.run_upgrade(legacy_path, joinpath(dir, "legacy-dev");
             stage=:development, expected_sha=legacy_digest)
         @test nrow(legacy_study.result.rows) == nrow(study.result.rows)
         @test legacy_study.receipt.input_sha256 == legacy_digest
-        @test CSV.read(joinpath(dir, "legacy-dev", "summary.csv"), DataFrame).candidate ==
+        @test read_table(joinpath(dir, "legacy-dev", "summary.csv")).candidate ==
               [U.CANDIDATES...; U.CONTROLS...]
     end
 end

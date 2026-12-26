@@ -2,13 +2,13 @@
 
 module SuperlearnerLiveClaimAudit
 
-using CSV
 using DataFrames
 using Dates
-using JSON3
+using JSON
 using Random
 using Statistics
 using SHA, TOML
+using SolarSINDy: read_table, write_table
 include(joinpath(@__DIR__, "..", "..", "src", "calibration_shadow_trials.jl"))
 
 include(joinpath(@__DIR__, "..", "..", "examples", "live_log_lock.jl"))
@@ -363,7 +363,7 @@ function _claim_source_rows(path::String)
         receipt = segment * ".manifest.json"
         all(file -> isfile(file) && !islink(file), (segment, receipt)) ||
             error("cold archive segment or manifest is missing or not a regular file: $segment")
-        manifest = JSON3.read(read(receipt, String), Dict{String,Any})
+        manifest = JSON.parse(read(receipt, String); dicttype=Dict{String,Any})
         recorded_rows = get(manifest, "archived_rows", nothing)
         recorded_bytes = get(manifest, "archive_bytes", nothing)
         recorded_index = get(manifest, "segment_index", nothing)
@@ -378,11 +378,11 @@ function _claim_source_rows(path::String)
         digest = get(manifest, "last_segment_sha256", nothing)
         digest isa AbstractString && occursin(r"^[0-9a-f]{64}$", digest) ||
             error("cold archive manifest has a malformed append digest: $receipt")
-        frame = CSV.read(segment, DataFrame; strict=true)
+        frame = read_table(segment; strict=true)
         nrow(frame) == recorded_rows || error("cold archive row count disagrees with manifest: $receipt")
         push!(frames, frame)
     end
-    push!(frames, CSV.read(path, DataFrame; strict=true))
+    push!(frames, read_table(path; strict=true))
     return length(frames) == 1 ? only(frames) : vcat(frames...; cols=:union)
 end
 
@@ -848,7 +848,7 @@ end
 function run_claim_audit(log_path::AbstractString, json_path::AbstractString,
                          report_path::AbstractString; kwargs...)
     status = prospective_status(log_path; kwargs...)
-    _atomic_text(json_path, JSON3.write(status))
+    _atomic_text(json_path, JSON.json(status))
     _atomic_text(report_path, _report(status))
     return status
 end
@@ -880,8 +880,8 @@ function seal_legacy_trial!(log_path::AbstractString,trial;
         source=joinpath(paths.seal,"source_rows.csv")
         assessment=joinpath(paths.seal,"assessment.json")
         report=joinpath(paths.seal,"assessment.md")
-        CSV.write(source,rows)
-        write(assessment,JSON3.write(status))
+        write_table(source,rows)
+        write(assessment,JSON.json(status))
         write(report,_report(status))
         # The assessment and copied members are complete before their seal date.
         sealed_at=max(reference,now(UTC))
@@ -911,7 +911,7 @@ function run_trial_claim_audit(log_path::AbstractString,trial;kwargs...)
     status=merge(status,(trial_id=trial.trial_id,trial_start_utc=string(trial.start_utc)*"Z",
         legacy_seal_sha256=seal.receipt_sha256))
     paths=CalibrationShadowTrials.trial_paths(log_path,trial)
-    _atomic_text(paths.status,JSON3.write(status))
+    _atomic_text(paths.status,JSON.json(status))
     _atomic_text(paths.report,_report(status))
     status
 end

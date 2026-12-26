@@ -1,6 +1,7 @@
 module ExternalDstReceiptTimingTests
 
 using Test, Dates, DataFrames, CSV
+using SolarSINDy: read_table, write_table
 include(joinpath(@__DIR__, "..", "examples", "external_dst_snapshot_collector.jl"))
 
 const SOURCE = (name="receipt-fixture", kind="swpc_geospace_json", url="forecast")
@@ -37,8 +38,8 @@ end
     @testset "all-missing score columns survive CSV round trip" begin
         mktempdir() do dir
             path = joinpath(dir, "unscored.csv")
-            CSV.write(path, fixture_rows())
-            unscored = CSV.read(path, DataFrame)
+            write_table(path, fixture_rows())
+            unscored = read_table(path)
             @test eltype(unscored.observed_dst_nt) === Missing
             @test score_external_dst_rows!(unscored, observations();
                 scored_utc=DateTime(2026, 9, 7, 12)) == 1
@@ -168,18 +169,18 @@ end
                 receipt_clock=() -> DateTime(2026, 9, 7, 9, 58, 1),
                 observations=observations())
             @test first_capture.summary.n_eligible == [2]
-            original = CSV.read(cfg.log_path, DataFrame)
+            original = read_table(cfg.log_path)
             raw_bytes = read(joinpath(cfg.repo_root, original.raw_path[1]))
             again = capture_and_score_external_dst_snapshot!(cfg;
                 fetched_utc=DateTime(2026, 9, 7, 9, 59), http_get=fixture_get,
                 receipt_clock=() -> DateTime(2026, 9, 7, 10, 30),
                 observations=observations())
             @test again.rows_added == 0
-            @test isequal(CSV.read(cfg.log_path, DataFrame), original)
+            @test isequal(read_table(cfg.log_path), original)
             @test read(joinpath(cfg.repo_root, original.raw_path[1])) == raw_bytes
 
             legacy = select(original, Not(:receipt_completed_utc))
-            CSV.write(cfg.log_path, legacy)
+            write_table(cfg.log_path, legacy)
             old_log, old_report = read(cfg.log_path), read(cfg.report_path)
             migrated = _load_external_log(cfg.log_path)
             @test all(ismissing, migrated.receipt_completed_utc)
@@ -194,7 +195,7 @@ end
                 fetched_utc=DateTime(2026, 9, 7, 12), http_get=fixture_get,
                 receipt_clock=() -> DateTime(2026, 9, 7, 12, 0, 1),
                 observations=observations())
-            final = CSV.read(cfg.log_path, DataFrame)
+            final = read_table(cfg.log_path)
             @test again.rows_added == again.rows_scored_now == 0
             @test isequal(select(final, Not(:receipt_completed_utc)), legacy)
             @test all(ismissing, final.receipt_completed_utc)

@@ -1,6 +1,5 @@
 #!/usr/bin/env julia
 
-using CSV
 using DataFrames
 using SHA
 using SolarSINDy
@@ -97,7 +96,7 @@ function write_inertial_sindy_issue_identity(path::AbstractString=INERTIAL_SINDY
         ],
     )
     mkpath(dirname(path))
-    CSV.write(path, out)
+    write_table(path, out)
     println("Wrote ", path)
     return out
 end

@@ -1,5 +1,6 @@
 module ReceiptMaturityIntegrationTests
-using Dates,SHA,CSV,DataFrames,JSON3,Test
+using Dates, SHA, DataFrames, JSON, Test
+using SolarSINDy: write_table
 const ROOT=mktempdir(realpath(tempdir());cleanup=false)
 include(joinpath(@__DIR__,"..","examples","live_receipt_maturity.jl"))
 const E=LiveReceiptMaturity.LiveObservationEvidence
@@ -24,11 +25,11 @@ function fixture()
         synthetic_row(ORIGIN+Minute(30),T+Hour(2),3,1),
         synthetic_row(ORIGIN+Minute(40),T+Hour(1),2,-20;manifest=repeat("b",64))])
     table.observation_dst_nt=Union{Missing,Float64}[missing,-4.,missing,missing]
-    CSV.write(log,table)
+    write_table(log,table)
     (;root,log,store,table)
 end
 function capture_commit!(f,row,value,received;verified=received+Millisecond(2),write_csv=true)
-    body=JSON3.write([Dict("time_tag"=>string(DateTime(f.table.target_time_utc[row]))*"Z","dst"=>value)])
+    body=JSON.json([Dict("time_tag"=>string(DateTime(f.table.target_time_utc[row]))*"Z","dst"=>value)])
     reference=E.capture_response!(f.store,(;status=200,body,headers=["x-fixture"=>"explicit synthetic mock; not historical evidence"]);
         request_started_utc=received,receipt_completed_utc=received,
         monotonic_started_ns=UInt64(Dates.value(received)),monotonic_completed_ns=UInt64(Dates.value(received)),
@@ -38,7 +39,7 @@ function capture_commit!(f,row,value,received;verified=received+Millisecond(2),w
     intent=E.prepare_verification!(f.store,reference,[(;binding,previous_observation=prior,observation=value)];
         log_path=f.log,verification_started_utc=verified-Millisecond(1))
     if write_csv
-        f.table.observation_dst_nt[row]=value;CSV.write(f.log,f.table)
+        f.table.observation_dst_nt[row]=value;write_table(f.log,f.table)
     else
         @test prior==value
     end
@@ -139,33 +140,33 @@ end
     write(f.log,csvbytes)
     @test_throws ArgumentError report(f,asof;before_recheck=()->write(joinpath(f.store,"head.json"),vcat(head,UInt8(0x20))))
     write(joinpath(f.store,"head.json"),head)
-    f.table.observation_dst_nt[1]=99.;CSV.write(f.log,f.table)
+    f.table.observation_dst_nt[1]=99.;write_table(f.log,f.table)
     @test_throws ArgumentError report(f,asof)
     write(f.log,csvbytes);f.table.observation_dst_nt[1]=15.
-    f.table.served_pred_dst_nt[1]+=1;CSV.write(f.log,f.table)
+    f.table.served_pred_dst_nt[1]+=1;write_table(f.log,f.table)
     @test_throws ArgumentError report(f,asof)
     write(f.log,csvbytes);f.table.served_pred_dst_nt[1]-=1
     raw=only(readdir(joinpath(f.store,"raw");join=true));rawbytes=read(raw);write(raw,vcat(rawbytes,UInt8(0x20)))
     @test_throws ArgumentError report(f,asof)
     write(raw,rawbytes)
-    duplicate=vcat(f.table,f.table[2:2,:]);CSV.write(f.log,duplicate)
+    duplicate=vcat(f.table,f.table[2:2,:]);write_table(f.log,duplicate)
     dupreport=report(f,asof)
     @test dupreport.counts["invalid_or_conflicting_evidence"]==2
     @test dupreport.counts["completed_actual_receipt"]==1
     @test sum(values(dupreport.counts))+dupreport.pending==5
     write(f.log,csvbytes)
-    f.table.observation_dst_nt[2]=NaN;CSV.write(f.log,f.table)
+    f.table.observation_dst_nt[2]=NaN;write_table(f.log,f.table)
     nanreport=report(f,asof)
     @test nanreport.counts["invalid_or_conflicting_evidence"]==1
     @test !nanreport.claim_gate_ready
     f.table.observation_dst_nt[2]=-4.;write(f.log,csvbytes)
-    f.table.persistence_dst_nt[1]=NaN;CSV.write(f.log,f.table)
+    f.table.persistence_dst_nt[1]=NaN;write_table(f.log,f.table)
     missingcomparison=report(f,asof)
     cmp=only(c for c in missingcomparison.completed_primary_current_matched_comparators if c.method=="persistence")
     @test cmp.served.n==cmp.comparator.n==0
     @test cmp.missing_keys==baseline.completed_primary_current_identity.forecast_keys
     f.table.persistence_dst_nt[1]=9.;write(f.log,csvbytes)
-    body=JSON3.write([Dict("time_tag"=>string(T)*"Z","dst"=>15.)])
+    body=JSON.json([Dict("time_tag"=>string(T)*"Z","dst"=>15.)])
     ref=E.capture_response!(f.store,(;status=200,body,headers=[]);request_started_utc=asof,
         receipt_completed_utc=asof,monotonic_started_ns=UInt64(Dates.value(asof)),monotonic_completed_ns=UInt64(Dates.value(asof)))
     binding=E.forecast_binding(f.table[1,:])
@@ -268,7 +269,7 @@ end
     publication=R.publish_report(actual,destination)
     @test R.verify_publication(destination;expected_completion_sha256=publication.completion_sha256)
     @test isfile(joinpath(destination,"COMPLETED.json"))
-    @test JSON3.read(read(joinpath(destination,"legacy057_claim_cohort.json"))).support==0
+    @test JSON.parse(read(joinpath(destination,"legacy057_claim_cohort.json"))).support==0
     @test_throws ArgumentError R.publish_report(actual,destination)
     @test_throws ArgumentError R.publish_report(actual,joinpath(f.store,"report"))
     @test_throws ArgumentError R.verify_publication(destination;expected_completion_sha256=repeat("0",64))
@@ -285,10 +286,10 @@ end
     claimpath=joinpath(destination,"legacy057_claim_cohort.json");completionpath=joinpath(destination,"COMPLETED.json")
     claimbytes=read(claimpath);completionbytes=read(completionpath)
     function rebound_claim!(edit)
-        claim=JSON3.read(claimbytes,Dict{String,Any});edit(claim);write(claimpath,JSON3.write(claim))
-        completion=JSON3.read(completionbytes,Dict{String,Any})
+        claim=JSON.parse(claimbytes; dicttype=Dict{String,Any});edit(claim);write(claimpath,JSON.json(claim))
+        completion=JSON.parse(completionbytes; dicttype=Dict{String,Any})
         completion["outputs"]["legacy057_claim_cohort.json"]=R.hashfile(claimpath)
-        write(completionpath,JSON3.write(completion))
+        write(completionpath,JSON.json(completion))
     end
     rebound_claim!(c->c["forecast_keys"]=["invented_forecast"])
     @test_throws ArgumentError R.verify_publication(destination)

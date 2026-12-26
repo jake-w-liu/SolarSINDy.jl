@@ -60,7 +60,7 @@ function run_static_stack_served_identity(; stack_path::AbstractString,
     stack = load_static_stack(String(stack_path))
     _static_stack_identity_log("  stack $(stack.label) steps $(join(stack.supported_model_steps, ","))")
     isfile(table_path) || error("analog ensemble base table is missing: $table_path")
-    table = CSV.read(table_path, DataFrame; select = static_stack_identity_table_columns(),
+    table = read_table(table_path; select = static_stack_identity_table_columns(),
                      types = Dict("issue_time_utc" => DateTime))
     keep = [r for r in 1:nrow(table)
             if String(table.partition[r]) in ("DEV", "TEST") &&
@@ -139,7 +139,7 @@ function run_static_stack_served_identity(; stack_path::AbstractString,
     push!(summary, (scope = "all", key = "physical_projection", n = projected_rows,
                     max_abs_delta_nt = worst_projected))
     mkpath(dirname(String(out)))
-    CSV.write(String(out), DataFrame(summary))
+    write_table(String(out), DataFrame(summary))
 
     passed = worst <= STATIC_STACK_IDENTITY_TOL_NT && worst_coupling <= STATIC_STACK_IDENTITY_TOL_NT &&
              length(rows) >= min_rows

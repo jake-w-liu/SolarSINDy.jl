@@ -9,7 +9,7 @@
 #
 # Depends on jnum/jdt helpers from forecast_api.jl (included before this file).
 
-using HTTP, JSON3, Dates
+using HTTP, JSON, Dates
 
 const SWPC_BASE = "https://services.swpc.noaa.gov"
 const SWPC_TTL = 50.0                       # seconds; SWPC products update ~1/min
@@ -84,7 +84,7 @@ function _swpc_get(path; readtimeout=1, connect_timeout=1,
                      connect_timeout=connect_timeout, retries=0, status_exception=true)
         # NOAA RTSW occasionally emits bare NaN tokens for missing measurements. Accept that
         # non-standard spelling here; _rtsw_field/jnum still reject non-finite physical inputs.
-        return JSON3.read(r.body; allow_inf=true)
+        return JSON.parse(r.body; allownan=true)
     catch e
         e isa InterruptException && rethrow()
         @warn "SWPC fetch failed" path exception=e
@@ -102,7 +102,7 @@ end
 # physically-valid rows and take the newest by time_tag, so a trailing null row does not blank
 # the panel and a stale/secondary record cannot masquerade as the current reading.
 
-# Named-key numeric field from a JSON object (JSON3.Object or Dict), or nothing on
+# Named-key numeric field from a JSON object, or nothing on
 # missing key / null / non-finite value.
 function _rtsw_field(obj, key::Symbol)
     obj === nothing && return nothing

@@ -579,9 +579,9 @@ function analog_t1r_params(outdir::AbstractString, config::AbstractString)
     )
     source_summary = joinpath(outdir, "summary_$(config).csv")
     if isfile(source_summary)
-        summary = CSV.read(source_summary, DataFrame; limit=1)
+        summary = read_table(source_summary; limit=1)
         if nrow(summary) == 1 && String(:params_json) in names(summary)
-            for (k, v) in JSON3.read(String(summary.params_json[1]))
+            for (k, v) in JSON.parse(String(summary.params_json[1]))
                 key = String(k)
                 key == "tail" && continue
                 params[key] = v
@@ -612,7 +612,7 @@ function analog_t1r_run_config!(config::AbstractString, table::DataFrame,
     t0 = time()
     source_oof = joinpath(outdir, "oof_$(config).csv")
     isfile(source_oof) || error("analog out-of-fold artifact is missing: $source_oof")
-    oof = CSV.read(source_oof, DataFrame; types=Dict("issue_time_utc" => DateTime))
+    oof = read_table(source_oof; types=Dict("issue_time_utc" => DateTime))
     nrow(oof) > 0 || error("analog out-of-fold artifact $source_oof is empty")
     rows_index = Vector{Int}(undef, nrow(oof))
     for r in 1:nrow(oof)
@@ -672,7 +672,7 @@ function analog_t1r_run_config!(config::AbstractString, table::DataFrame,
     end
     scored_rows = findall(seen)
     mkpath(outdir)
-    CSV.write(analog_t1r_oof_path(outdir, config), DataFrame(written))
+    write_table(analog_t1r_oof_path(outdir, config), DataFrame(written))
 
     params = analog_t1r_params(outdir, config)
     seconds = time() - t0
@@ -683,12 +683,12 @@ function analog_t1r_run_config!(config::AbstractString, table::DataFrame,
             push!(metrics, merge(row, (
                 family=ANALOG_T1R_FAMILY,
                 safeguards=safeguards,
-                params_json=JSON3.write(params),
+                params_json=JSON.json(params),
                 seconds=Float64(seconds),
             )))
         end
     end
-    CSV.write(analog_t1r_summary_path(outdir, config), DataFrame(metrics))
+    write_table(analog_t1r_summary_path(outdir, config), DataFrame(metrics))
 
     # Confirmatory-path layer: one fit on every out-of-fold row of all six blocks.
     full = analog_t1r_fit(features[.!fallback, :];
@@ -826,7 +826,7 @@ function analog_t1r_run(; outdir::AbstractString=ANALOG_DEV_DIR,
         ))
     end
 
-    CSV.write(analog_t1r_report_path(outdir), DataFrame(report_rows))
+    write_table(analog_t1r_report_path(outdir), DataFrame(report_rows))
     manifest = NamedTuple[]
     push!(manifest, (kind="input", name="base_table", path=table_path,
                      sha256=_analog_t1r_sha256(table_path), bytes=filesize(table_path)))
@@ -854,7 +854,7 @@ function analog_t1r_run(; outdir::AbstractString=ANALOG_DEV_DIR,
                      path=analog_t1r_report_path(outdir),
                      sha256=_analog_t1r_sha256(analog_t1r_report_path(outdir)),
                      bytes=filesize(analog_t1r_report_path(outdir))))
-    CSV.write(analog_t1r_manifest_path(outdir), DataFrame(manifest))
+    write_table(analog_t1r_manifest_path(outdir), DataFrame(manifest))
 
     elapsed = time() - t_start
     _analog_log(@sprintf("T1r development cross-fit complete in %.1f s (cells: %s)",

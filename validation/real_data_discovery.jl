@@ -2,7 +2,7 @@
 # Canonical real-data SINDy discovery and untouched outer evaluation.
 
 using SolarSINDy
-using CSV, DataFrames, Dates, Statistics, Random, LinearAlgebra
+using DataFrames, Dates, Statistics, Random, LinearAlgebra
 
 isdefined(@__MODULE__, :validation_output_paths) ||
     include(joinpath(@__DIR__, "output_paths.jl"))
@@ -124,7 +124,7 @@ function _real_persist_selection(context, selection, prefix;
         SolarSINDy._with_selection_csv_set_lock(paths) do
             for field in propertynames(paths)
                 path = getproperty(paths, field)
-                frame = CSV.read(path, DataFrame)
+                frame = read_table(path)
                 write_output_manifest(path;
                     producer_script=@__FILE__,
                     input_paths=_real_merge_inputs(context, extra_inputs),

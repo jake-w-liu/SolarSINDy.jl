@@ -10,7 +10,7 @@
 #   julia --project=. validation/operational/run_conformal_coverage_test.jl
 
 using SolarSINDy
-using CSV, DataFrames, Statistics, Dates
+using DataFrames, Statistics, Dates
 
 include(joinpath(@__DIR__, "paths.jl"))
 isdefined(@__MODULE__, :LiveVerifyConfig) || include(joinpath(OPERATIONAL_PACKAGE_ROOT, "examples", "live_forecast_verify.jl"))
@@ -35,7 +35,7 @@ function main()
     plasma, mag, dst_times, dst_vals = _omni_replay_inputs(OMNI, YEAR_START, YEAR_END)
     df = replay_recent_table(plasma, mag, dst_times, dst_vals;
                              replay_hours=REPLAY_HOURS, horizons=HORIZONS, model=:sindy_core)
-    CSV.write(TABLE, df)
+    write_table(TABLE, df)
     println("    replay rows: $(nrow(df)); wrote $TABLE")
 
     println("[2/3] Fitting leakage-free operational + conformal calibration...")
@@ -47,7 +47,7 @@ function main()
     fit_inertial_sindy_calibration!(cfg)
 
     println("[3/3] Measuring holdout coverage (interval-scale vs static conformal vs ACI)...")
-    scored = CSV.read(replace(CALIB, r"\.csv$" => "_scored.csv"), DataFrame)
+    scored = read_table(replace(CALIB, r"\.csv$" => "_scored.csv"))
     cc = read_conformal_calibration(_conformal_path(CALIB))
 
     # Online ACI is run over the full chronologically-ordered operational-prediction stream
@@ -129,7 +129,7 @@ function main()
     end
     row("quiet (Dst > -30)", latest .> -30.0)
     row("disturbed (Dst <= -30)", latest .<= -30.0)
-    CSV.write(joinpath(OUTDIR, "coverage_by_stratum.csv"), DataFrame(cov_rows))
+    write_table(joinpath(OUTDIR, "coverage_by_stratum.csv"), DataFrame(cov_rows))
 
     push!(lines, "")
     push!(lines, "Interpretation: static conformal is well-behaved but can sit below ",

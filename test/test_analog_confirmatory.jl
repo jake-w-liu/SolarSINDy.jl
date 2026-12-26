@@ -10,7 +10,6 @@ module AnalogConfirmatoryTests
 # check that the decision states map from the verdicts as the plan defines them.
 
 using Test
-using CSV
 using DataFrames
 using Dates
 using Statistics
@@ -230,7 +229,7 @@ end
                         rmse_nt=0.0) for step in ANALOG_MODEL_STEPS])
         append!(rows, [(config="$(id)_Son", model_step_hours=step, cell="latest_le_m50",
                         n=100, rmse_nt=0.0) for step in ANALOG_MODEL_STEPS])
-        CSV.write(joinpath(directory, "summary_$(id).csv"), DataFrame(rows))
+        write_table(joinpath(directory, "summary_$(id).csv"), DataFrame(rows))
     end
     shallow = Dict(1 => 4.0, 2 => 6.0, 3 => 8.0, 4 => 9.0, 6 => 11.0, 7 => 12.0)
     deep = Dict(1 => 5.0, 2 => 5.5, 3 => 8.5, 4 => 8.5, 6 => 11.5, 7 => 11.0)
@@ -283,7 +282,7 @@ function contract_fixture()
         "oof_analog_lat_sha256" => _analog_sha256_file(composition_path),
     ), Dict{String,Any}(String(k) => v for (k, v) in overrides))
     write_record(record) = write(joinpath(directory, "selected_configuration.json"),
-                                 JSON3.write(record))
+                                 JSON.json(record))
     return (directory=directory, calibration=calibration, trace=trace_path,
             composition=composition_path, base_record=base_record,
             write_record=write_record)
@@ -450,11 +449,11 @@ end
     plan = AnalogRunPlan("test", directory, false, Int[], 0, collect(ANALOG_WEIGHT_SETS),
                       collect(ANALOG_T1_K_GRID), collect(GBM_DRIVER_GRID), collect(DIRECT_GBM_GRID))
     decision_path = joinpath(directory, "decision.csv")
-    CSV.write(decision_path, DataFrame(decision_state=["NO_GO"], failing_gates=["A1"]))
+    write_table(decision_path, DataFrame(decision_state=["NO_GO"], failing_gates=["A1"]))
 
     _analog_append_rerun_log(plan, "recomputed after a corrected base table";
                           stage="intent", decision_path=decision_path)
-    log = CSV.read(joinpath(directory, "rerun_log.csv"), DataFrame)
+    log = read_table(joinpath(directory, "rerun_log.csv"))
     @test nrow(log) == 1
     @test log.stage[1] == "intent"
     @test occursin("NO_GO", log.overwritten_decision[1])
@@ -464,7 +463,7 @@ end
     # which is what distinguishes an attempt from an overwrite.
     _analog_append_rerun_log(plan, "recomputed after a corrected base table";
                           stage="completed", replacement="SHADOW_READY|")
-    log = CSV.read(joinpath(directory, "rerun_log.csv"), DataFrame)
+    log = read_table(joinpath(directory, "rerun_log.csv"))
     @test nrow(log) == 2
     @test log.stage[2] == "completed"
     @test log.replacement_decision[2] == "SHADOW_READY|"
@@ -563,7 +562,7 @@ end
     directory = mktempdir()
     path = joinpath(directory, "base.csv")
     frame = synthetic_partitioned_table(30; test_from=21)
-    CSV.write(path, frame)
+    write_table(path, frame)
     issues = unique(frame.issue_time_utc)
     @test length(issues) == 30
     anchors = table_anchors(collect(issues); served=fill(-6.0, 30, ANALOG_STEP_COUNT))
@@ -604,7 +603,7 @@ end
     directory = mktempdir()
     path = joinpath(directory, "base.csv")
     frame = synthetic_partitioned_table(24; test_from=13)
-    CSV.write(path, frame)
+    write_table(path, frame)
     issues = collect(unique(frame.issue_time_utc))
     served = fill(-6.0, 24, ANALOG_STEP_COUNT)
     anchors = table_anchors(issues; served=served)
@@ -702,7 +701,7 @@ end
     directory = mktempdir()
     path = joinpath(directory, "e1_step6.csv")
     _analog_write_e1_artifact(path, model, ["innovation_1h", "innovation_2h"], analog_e_cap(6))
-    table = CSV.read(path, DataFrame)
+    table = read_table(path)
     @test table.feature_name == ["innovation_1h", "innovation_2h"]
     @test table.feature_mean ≈ model.mean
     @test table.feature_scale ≈ model.sd

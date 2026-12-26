@@ -25,7 +25,7 @@ Private = false
 
 ```@autodocs
 Modules = [SolarSINDy]
-Pages = ["analog_gbm.jl"]
+Pages = ["analog_gbm.jl", "boosted_trees.jl"]
 Private = false
 ```
 

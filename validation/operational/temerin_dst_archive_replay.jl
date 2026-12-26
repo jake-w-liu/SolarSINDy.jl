@@ -1,11 +1,11 @@
 #!/usr/bin/env julia
 
-using CSV
 using DataFrames
 using Dates
 using Downloads
 using Printf
 using Statistics
+using SolarSINDy: read_table, write_table
 
 include(joinpath(@__DIR__, "paths.jl"))
 
@@ -431,7 +431,7 @@ function main_temerin_dst(args = ARGS)
     cfg = _parse_temerin_args(args)
     _selftest_temerin_dst()
     cfg.self_test_only && return nothing
-    broad = CSV.read(cfg.broad_replay, DataFrame)
+    broad = read_table(cfg.broad_replay)
     targets = _parse_archive_datetime.(broad.target_utc)
     months = _needed_months_for_targets(targets, cfg.start_utc, cfg.end_utc)
     isempty(months) && (months = _month_grid(cfg.start_utc, cfg.end_utc))
@@ -447,8 +447,8 @@ function main_temerin_dst(args = ARGS)
     mkpath(dirname(cfg.out_rows))
     mkpath(dirname(cfg.out_summary))
     mkpath(dirname(cfg.out_report))
-    CSV.write(cfg.out_rows, scored)
-    CSV.write(cfg.out_summary, summary)
+    write_table(cfg.out_rows, scored)
+    write_table(cfg.out_summary, summary)
     _write_temerin_report(cfg.out_report, scored, summary, cfg)
     println("Temerin-Li Dst archive comparison: scored rows=", nrow(scored),
             ", storms=", length(unique(scored.storm_id)))

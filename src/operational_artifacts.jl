@@ -307,7 +307,7 @@ function validate_operational_core_artifacts(artifacts::OperationalCoreArtifacts
         "expected $(artifacts.candidate_count)",
     ))
 
-    coefficient_df = CSV.read(artifacts.coefficients_csv, DataFrame; buffer_in_memory = true)
+    coefficient_df = read_table(artifacts.coefficients_csv)
     all(in(names(coefficient_df)), ("term", "coefficient")) || throw(ArgumentError(
         "coefficient artifact must contain term and coefficient columns",
     ))
@@ -324,7 +324,7 @@ function validate_operational_core_artifacts(artifacts::OperationalCoreArtifacts
         "expected $(artifacts.active_count)",
     ))
 
-    ensemble_df = CSV.read(artifacts.ensemble_csv, DataFrame; buffer_in_memory = true)
+    ensemble_df = read_table(artifacts.ensemble_csv)
     "term" in names(ensemble_df) || throw(ArgumentError(
         "ensemble-summary artifact must contain a term column",
     ))
@@ -332,7 +332,7 @@ function validate_operational_core_artifacts(artifacts::OperationalCoreArtifacts
         "$(canonical) ensemble-summary terms do not exactly match the expected library order",
     ))
 
-    draws_df = CSV.read(artifacts.draws_csv, DataFrame; buffer_in_memory = true)
+    draws_df = read_table(artifacts.draws_csv)
     names(draws_df) == expected_terms || throw(ArgumentError(
         "$(canonical) joint-draw columns do not exactly match the expected library order",
     ))

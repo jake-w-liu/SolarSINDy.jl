@@ -176,7 +176,7 @@ function main_subA()
         @printf("  %-24s rows=%d  median transit=%.2f h\n", s.name, nrow(rows),
                 nrow(rows) > 0 ? median(rows.transit_h) : NaN)
     end
-    CSV.write(OUT_CSV_SA, all_rows)
+    write_table(OUT_CSV_SA, all_rows)
     open(OUT_MD_SA, "w") do io
         println(io, "# Sub-hourly Direction A (1-min OMNI HRO) vs inertial-SINDy frozen-tail ablation + persistence\n")
         println(io, "At issue t, each rollout step is driven by the AVERAGE 1-min HRO wind over its L1-KNOWN ",

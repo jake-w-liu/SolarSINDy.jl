@@ -1,6 +1,7 @@
 module SuperlearnerPointUpgradeTests
 
-using Test, CSV, DataFrames, Dates, Random, SHA, Statistics
+using Test, DataFrames, Dates, Random, SHA, Statistics
+using SolarSINDy: write_table
 include(joinpath(@__DIR__, "..", "validation", "operational", "superlearner_point_upgrade.jl"))
 const P = SuperlearnerPointUpgrade
 
@@ -191,7 +192,7 @@ end
         path = joinpath(directory,"fold.csv")
         source = copy(panel)
         rename!(source,:static_lo_nt=>:superlearner_e_lo_nt,:static_hi_nt=>:superlearner_e_hi_nt)
-        CSV.write(path,source)
+        write_table(path,source)
         sha = bytes2hex(sha256(read(path)))
         mapped = P.historical_panel(path,sha,2026)
         @test mapped.superlearner_e == panel.superlearner_e
@@ -208,7 +209,7 @@ end
                 :static_stack=>:static_v2_2, :served_inertial_sindy=>:served_v2_1,
                 :frozen_inertial_sindy=>:frozen_v2_1, :analog_shadow=>:v2_3_shadow)
         legacy_path = joinpath(directory,"fold-legacy.csv")
-        CSV.write(legacy_path,legacy)
+        write_table(legacy_path,legacy)
         legacy_sha = bytes2hex(sha256(read(legacy_path)))
         mapped_legacy = P.historical_panel(legacy_path,legacy_sha,2026)
         @test mapped_legacy.superlearner_e == panel.superlearner_e
@@ -218,7 +219,7 @@ end
         ambiguous = copy(source)
         ambiguous[!,:v2_4e] = fill(9.0,nrow(ambiguous))
         ambiguous_path = joinpath(directory,"fold-ambiguous.csv")
-        CSV.write(ambiguous_path,ambiguous)
+        write_table(ambiguous_path,ambiguous)
         ambiguous_sha = bytes2hex(sha256(read(ambiguous_path)))
         @test_throws ArgumentError P.historical_panel(ambiguous_path,ambiguous_sha,2026)
     end

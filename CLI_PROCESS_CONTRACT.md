@@ -1,12 +1,12 @@
-# Isolated CLI process repair contract (before implementation)
+# How `bin/solarsindy` recognises its own processes
 
 Scope: `bin/solarsindy`, its shipped stdlib-only process helper, and network-free inert
 process tests. No monitor/dashboard numerical source or live instance is exercised.
 
 Windows uses native PID + creation FILETIME + executable identity. Numeric legacy
 pidfiles have an ambiguous PID domain and are UNKNOWN, preserved, and never adopted.
-Julia on this host drops its OS-visible arguments after startup (both supported native
-versions were probed). The `-L` bootstrap therefore attests its actual `PROGRAM_FILE`,
+Julia on Windows drops its OS-visible arguments after startup, as probes of the native
+versions up to 1.13.1 showed. The `-L` bootstrap therefore attests its actual `PROGRAM_FILE`,
 physical clone, executable and native process identity into a nonce-bound CLI-owned
 receipt. This is startup provenance supplied by the CLI, not independently recovered
 OS argv and not protection against a malicious same-user writer.
@@ -152,6 +152,4 @@ and macOS execution, full Pkg/examples/harness and independent review are separa
 root-owned gates; Windows-only evidence does not establish those platform passes.
 
 Official API contracts: OpenProcess, GetProcessTimes, QueryFullProcessImageNameW,
-TerminateProcess and WaitForSingleObject (Microsoft Learn). Native probes are under
-`C:/Temp/solarsindy-platform-audit-20261018`; those local evidence paths are historical
-witnesses, never runtime defaults.
+TerminateProcess and WaitForSingleObject (Microsoft Learn).

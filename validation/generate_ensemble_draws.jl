@@ -37,7 +37,7 @@ function _ensemble_verify_observation_audit(context, audit)
         package_root=_REAL_PACKAGE_ROOT,
         require_canonical=context.mode == :canonical,
     )
-    persisted = CSV.read(path, DataFrame)
+    persisted = read_table(path)
     expected = DataFrame(audit.storm_records)
     names(persisted) == names(expected) ||
         error("persisted and regenerated storm-audit schemas differ")
@@ -69,7 +69,7 @@ function _ensemble_read_point_coefficients(context, term_names, design, lambda)
         package_root=_REAL_PACKAGE_ROOT,
         require_canonical=context.mode == :canonical,
     )
-    frame = CSV.read(path, DataFrame)
+    frame = read_table(path)
     names(frame) == ["term", "coefficient"] ||
         error("point-coefficient schema is not canonical")
     string.(frame.term) == term_names ||
@@ -113,7 +113,7 @@ function _persist_regenerated_ensemble_outputs!(
             selection_record=record, seed,
             extra_inputs=base_inputs, producer_script=@__FILE__,
         )
-        Matrix{Float64}(CSV.read(draw_path, DataFrame)) == permutedims(draws) ||
+        Matrix{Float64}(read_table(draw_path)) == permutedims(draws) ||
             error("raw coefficient draws changed during persistence")
         _after_artifact_hook(:draws, draw_path)
         draw_inputs = merge(base_inputs, Dict("raw_joint_draws" => draw_path))

@@ -16,7 +16,6 @@ module SuperlearnerLearnTests
 # the scored year's observations.
 
 using Test
-using CSV
 using DataFrames
 using Dates
 using LinearAlgebra
@@ -1622,13 +1621,13 @@ end
 @testset "the fold reader fails closed on a broken contract" begin
     source = mktempdir()
     superlearner_synthesize_fixture(source; years=2013:2013, hours_per_year=120)
-    template = CSV.read(joinpath(source, "oof_year_2013.csv"), DataFrame;
+    template = read_table(joinpath(source, "oof_year_2013.csv");
                         types=Dict("issue_time_utc" => DateTime))
     function rejected(mutate!)
         dir = mktempdir()
         frame = copy(template)
         mutate!(frame)
-        CSV.write(joinpath(dir, "oof_year_2013.csv"), frame)
+        write_table(joinpath(dir, "oof_year_2013.csv"), frame)
         return dir
     end
     @test_throws ErrorException superlearner_read_year(2013;
@@ -1698,7 +1697,7 @@ end
         outdir = mktempdir()
         deployment = superlearner_write_deployment(outdir, bundle_with(layer))
         directory = joinpath(outdir, SUPERLEARNER_DEPLOY_SUBDIR)
-        guard_json = JSON3.read(read(joinpath(directory, "guard.json"), String))
+        guard_json = JSON.parse(read(joinpath(directory, "guard.json"), String))
         @test collect(String, guard_json.residual_model_files) == expected
         @test sort(filter(name -> endswith(name, ".bson"), readdir(directory))) ==
               sort(expected)
@@ -1736,7 +1735,7 @@ end
     @test base.years == [2014, 2015, 2016]
     @test base.selected in SUPERLEARNER_SELECTABLE_VARIANTS
     @test base.decision.state in ("SERVE_PENDING_G4", "SHADOW", "NO_GO")
-    manifest = CSV.read(joinpath(base_out, "superlearner_learn_manifest.csv"), DataFrame)
+    manifest = read_table(joinpath(base_out, "superlearner_learn_manifest.csv"))
     @test any(row -> row.entry_type == "output_sha256" && row.name == "superlearner_gates.csv",
               eachrow(manifest))
     @test any(row -> row.entry_type == "input_sha256" &&
@@ -1751,7 +1750,7 @@ end
         @test isfile(joinpath(deploy, name))
         @test filesize(joinpath(deploy, name)) > 0
     end
-    deployed_stack = CSV.read(joinpath(deploy, "stack_weights.csv"), DataFrame)
+    deployed_stack = read_table(joinpath(deploy, "stack_weights.csv"))
     @test unique(deployed_stack.fold_year) == [2016]
     @test Set(deployed_stack.variant) == Set(["L1", "L1a", "L1e"])
     # Exactly the stack the selected variant is built from is flagged served.
@@ -1762,12 +1761,12 @@ end
                                        SUPERLEARNER_EXPERT_COUNT), eachrow(deployed_stack))
     @test all(row -> row.variant == "L1e" || row.w_static_stack == 0.0,
               eachrow(deployed_stack))
-    deployed_features = CSV.read(joinpath(deploy, "residual_features.csv"), DataFrame)
+    deployed_features = read_table(joinpath(deploy, "residual_features.csv"))
     @test deployed_features.feature_name == superlearner_l2_feature_names()
     @test deployed_features.column_index == collect(1:SUPERLEARNER_L2_FEATURE_COUNT)
-    deployed_caps = CSV.read(joinpath(deploy, "residual_cap.csv"), DataFrame)
+    deployed_caps = read_table(joinpath(deploy, "residual_cap.csv"))
     @test deployed_caps.residual_cap_nt == [superlearner_residual_cap(s) for s in SUPERLEARNER_STEPS]
-    guard_json = JSON3.read(read(joinpath(deploy, "guard.json"), String))
+    guard_json = JSON.parse(read(joinpath(deploy, "guard.json"), String))
     @test guard_json.selected_variant == String(base.selected)
     @test guard_json.guard_applied == (base.selected in (:superlearner_c, :superlearner_d, :superlearner_f))
     @test guard_json.guard_reference ==
@@ -1794,22 +1793,22 @@ end
     @test !isempty(residual_files)
     for name in residual_files
         model = SolarSINDy.gbm_load(joinpath(deploy, name))
-        @test String.(model.info[:feature_names]) == superlearner_l2_feature_names()
+        @test model.names == superlearner_l2_feature_names()
     end
     # The bundled half-widths are exactly the ones the last fold was scored with.
-    deployed_conformal = CSV.read(joinpath(deploy, "conformal.csv"), DataFrame)
+    deployed_conformal = read_table(joinpath(deploy, "conformal.csv"))
     bundle_half = Dict((row.model_step_hours, row.depth_bin) => row.half_width_nt
                        for row in eachrow(deployed_conformal))
     @test Set(deployed_conformal.depth_bin) ==
           Set(String.((SUPERLEARNER_POOLED_DEPTH, SUPERLEARNER_DEPTH_BINS...)))
-    last_fold = CSV.read(joinpath(base_out, "learn_year_2016.csv"), DataFrame)
+    last_fold = read_table(joinpath(base_out, "learn_year_2016.csv"))
     selected_half = Symbol(String(base.selected) * "_half_width_nt")
     for row in eachrow(last_fold)
         depth = String(superlearner_depth_bin(row.latest_dst_nt))
         @test row.depth_bin == depth
         @test bundle_half[(row.model_step_hours, depth)] ≈ row[selected_half]
     end
-    deployed_manifest = CSV.read(joinpath(deploy, "deploy_manifest.csv"), DataFrame)
+    deployed_manifest = read_table(joinpath(deploy, "deploy_manifest.csv"))
     @test Set(deployed_manifest.file) ==
           Set(vcat(["stack_weights.csv", "residual_features.csv", "residual_cap.csv",
                     "conformal.csv", "guard.json"], residual_files))
@@ -1818,7 +1817,7 @@ end
     end
 
     # --- the embargo is recorded per fold, over the earlier years only ---
-    folds_table = CSV.read(joinpath(base_out, "superlearner_folds.csv"), DataFrame)
+    folds_table = read_table(joinpath(base_out, "superlearner_folds.csv"))
     @test DateTime.(folds_table.pool_target_cutoff_utc) ==
           [superlearner_pool_cutoff(y) for y in (2014, 2015, 2016)]
     # Fold 2014's pool is the seed year alone, and the fixture's 720 h of hourly
@@ -1827,7 +1826,7 @@ end
     @test all(folds_table.n_prior_pool_rows_embargoed .< folds_table.n_rows)
 
     # --- the A3 serve rule and the per-variant gate table ---
-    serve = CSV.read(joinpath(base_out, "superlearner_serve_rule.csv"), DataFrame)
+    serve = read_table(joinpath(base_out, "superlearner_serve_rule.csv"))
     @test all(serve.comparator .== String(SUPERLEARNER_SERVE_REFERENCE))
     @test Set(serve.check) ⊆ Set(["pooled_gain", "storm_cell", "intervals_G3",
                                   "era_verdict", "serve_rule"])
@@ -1842,19 +1841,19 @@ end
         @test row.n >= SUPERLEARNER_G2_MIN_CELL_ROWS
         @test row.pass == !(row.lower_nt > 0.0)
     end
-    variant_gates = CSV.read(joinpath(base_out, "superlearner_gates_by_variant.csv"), DataFrame)
+    variant_gates = read_table(joinpath(base_out, "superlearner_gates_by_variant.csv"))
     @test Set(variant_gates.variant) == Set(String.(SUPERLEARNER_VARIANTS))
     @test Set(variant_gates[variant_gates.served_candidate, :variant]) ==
           Set([String(base.selected)])
     # The served candidate's rows in the per-variant table are the gate table itself.
-    gate_table = CSV.read(joinpath(base_out, "superlearner_gates.csv"), DataFrame)
+    gate_table = read_table(joinpath(base_out, "superlearner_gates.csv"))
     served_rows = variant_gates[variant_gates.variant .== String(base.selected), :]
     @test nrow(served_rows) == nrow(gate_table)
     @test served_rows.pass == gate_table.pass
     @test served_rows.observed == gate_table.observed
 
     # --- L1 weights are feasible everywhere and the floor variant honours its floor ---
-    weights = CSV.read(joinpath(base_out, "superlearner_l1_weights.csv"), DataFrame)
+    weights = read_table(joinpath(base_out, "superlearner_l1_weights.csv"))
     @test nrow(weights) > 0
     @test all(w -> abs(w - 1.0) <= 1e-9, weights.weight_sum)
     @test all(<=(1e-7), weights.kkt_stationarity)
@@ -1879,7 +1878,7 @@ end
     @test any(row -> row.variant == "L1e" && row.w_static_stack > 0.0, eachrow(weights))
 
     # --- the residual layer, its cap, and the guard as persisted ---
-    l2 = CSV.read(joinpath(base_out, "superlearner_l2_selection.csv"), DataFrame)
+    l2 = read_table(joinpath(base_out, "superlearner_l2_selection.csv"))
     @test Set(l2.fold_year) == Set([2014, 2015, 2016])
     @test !any(l2[l2.fold_year .== 2014, :available])
     @test all(l2[l2.fold_year .== 2016, :available])
@@ -1905,7 +1904,7 @@ end
     @test all(l2[l2.fold_year .== 2014, :n_inner_embargoed] .== 0)
     # Amendment A1: acceptance is decided per step on the inner validation, and the
     # table says so for every fold and step.
-    acceptance = CSV.read(joinpath(base_out, "superlearner_l2_acceptance.csv"), DataFrame)
+    acceptance = read_table(joinpath(base_out, "superlearner_l2_acceptance.csv"))
     @test Set(acceptance.fold_year) == Set([2014, 2015, 2016])
     @test nrow(acceptance) == 3 * length(SUPERLEARNER_STEPS)
     @test !any(acceptance[acceptance.fold_year .== 2014, :accepted])
@@ -1924,7 +1923,7 @@ end
         l2[(l2.fold_year .== 2016) .& l2.selected, :accepted_steps])), "|"))) ==
         accepted_2016
     for year in (2014, 2015, 2016)
-        rows = CSV.read(joinpath(base_out, "learn_year_$(year).csv"), DataFrame)
+        rows = read_table(joinpath(base_out, "learn_year_$(year).csv"))
         @test all(isfinite, rows.superlearner_a)
         @test all(isfinite, rows.superlearner_b)
         @test all(isfinite, rows.superlearner_c)
@@ -1961,7 +1960,7 @@ end
         @test issubset(Set(rows.l1_cell_depth),
                        Set(String.((SUPERLEARNER_DEPTH_BINS..., SUPERLEARNER_POOLED_DEPTH, :served))))
     end
-    guarded = CSV.read(joinpath(base_out, "learn_year_2016.csv"), DataFrame)
+    guarded = read_table(joinpath(base_out, "learn_year_2016.csv"))
     @test any(guarded.deepening_cell)
     @test all(row -> !row.deepening_cell || row.superlearner_c <= row.superlearner_a + 1e-12,
               eachrow(guarded))
@@ -1969,25 +1968,25 @@ end
     # --- mutation A: the scored year's pure targets cannot move anything fitted ---
     target_in = joinpath(root, "target")
     cp(base_in, target_in)
-    frame = CSV.read(joinpath(target_in, "oof_year_2016.csv"), DataFrame;
+    frame = read_table(joinpath(target_in, "oof_year_2016.csv");
                      types=Dict("issue_time_utc" => DateTime))
     later = frame.model_step_hours .>= 2
     @test count(later) > 0
     frame.observation_dst_nt[later] .+= 1_000.0
-    CSV.write(joinpath(target_in, "oof_year_2016.csv"), frame)
+    write_table(joinpath(target_in, "oof_year_2016.csv"), frame)
     target_out = joinpath(root, "target_out")
     run_superlearner_learn(; indir=target_in, outdir=target_out, settings...)
     unchanged(name, columns) = begin
-        left = CSV.read(joinpath(base_out, name), DataFrame)
-        right = CSV.read(joinpath(target_out, name), DataFrame)
+        left = read_table(joinpath(base_out, name))
+        right = read_table(joinpath(target_out, name))
         all(column -> isequal(left[!, column], right[!, column]), columns)
     end
     @test unchanged("superlearner_l1_weights.csv", names(
-        CSV.read(joinpath(base_out, "superlearner_l1_weights.csv"), DataFrame)))
+        read_table(joinpath(base_out, "superlearner_l1_weights.csv"))))
     @test unchanged("superlearner_conformal.csv", names(
-        CSV.read(joinpath(base_out, "superlearner_conformal.csv"), DataFrame)))
+        read_table(joinpath(base_out, "superlearner_conformal.csv"))))
     @test unchanged("superlearner_l2_selection.csv", names(
-        CSV.read(joinpath(base_out, "superlearner_l2_selection.csv"), DataFrame)))
+        read_table(joinpath(base_out, "superlearner_l2_selection.csv"))))
     for year in (2014, 2015, 2016)
         @test unchanged("learn_year_$(year).csv",
                         ["superlearner_a", "superlearner_b", "superlearner_c", "superlearner_a_floor",
@@ -1995,35 +1994,35 @@ end
                          "superlearner_c_half_width_nt", "served_inertial_sindy_half_width_nt"])
     end
     # The mutation must still have been felt somewhere, or the test proves nothing.
-    mutated_summary = CSV.read(joinpath(target_out, "superlearner_summary.csv"), DataFrame)
-    base_summary = CSV.read(joinpath(base_out, "superlearner_summary.csv"), DataFrame)
+    mutated_summary = read_table(joinpath(target_out, "superlearner_summary.csv"))
+    base_summary = read_table(joinpath(base_out, "superlearner_summary.csv"))
     @test !isequal(mutated_summary.rmse_nt, base_summary.rmse_nt)
 
     # --- mutation B: every observation of the scored year, against the fits only ---
     every_in = joinpath(root, "every")
     cp(base_in, every_in)
-    frame = CSV.read(joinpath(every_in, "oof_year_2016.csv"), DataFrame;
+    frame = read_table(joinpath(every_in, "oof_year_2016.csv");
                      types=Dict("issue_time_utc" => DateTime))
     frame.observation_dst_nt .+= 1_000.0
-    CSV.write(joinpath(every_in, "oof_year_2016.csv"), frame)
+    write_table(joinpath(every_in, "oof_year_2016.csv"), frame)
     every_out = joinpath(root, "every_out")
     run_superlearner_learn(; indir=every_in, outdir=every_out, settings...)
     for (name, columns) in (
         ("superlearner_l1_weights.csv",
-         names(CSV.read(joinpath(base_out, "superlearner_l1_weights.csv"), DataFrame))),
+         names(read_table(joinpath(base_out, "superlearner_l1_weights.csv")))),
         ("superlearner_conformal.csv",
-         names(CSV.read(joinpath(base_out, "superlearner_conformal.csv"), DataFrame))),
+         names(read_table(joinpath(base_out, "superlearner_conformal.csv")))),
         ("superlearner_l2_selection.csv",
-         names(CSV.read(joinpath(base_out, "superlearner_l2_selection.csv"), DataFrame))),
+         names(read_table(joinpath(base_out, "superlearner_l2_selection.csv")))),
     )
-        left = CSV.read(joinpath(base_out, name), DataFrame)
-        right = CSV.read(joinpath(every_out, name), DataFrame)
+        left = read_table(joinpath(base_out, name))
+        right = read_table(joinpath(every_out, name))
         @test all(column -> isequal(left[!, column], right[!, column]), columns)
     end
     # Folds before the mutated year keep their centers as well.
     for year in (2014, 2015)
-        left = CSV.read(joinpath(base_out, "learn_year_$(year).csv"), DataFrame)
-        right = CSV.read(joinpath(every_out, "learn_year_$(year).csv"), DataFrame)
+        left = read_table(joinpath(base_out, "learn_year_$(year).csv"))
+        right = read_table(joinpath(every_out, "learn_year_$(year).csv"))
         @test isequal(left.superlearner_c, right.superlearner_c)
     end
 end
@@ -2038,7 +2037,7 @@ end
                             bootstrap_replicates=100)
     @test result.years == [2014, 2015]
     @test !isfile(joinpath(outdir, "learn_year_2016.csv"))
-    manifest = CSV.read(joinpath(outdir, "superlearner_learn_manifest.csv"), DataFrame)
+    manifest = read_table(joinpath(outdir, "superlearner_learn_manifest.csv"))
     @test any(row -> row.name == "folds_scored" && row.value == "2014|2015",
               eachrow(manifest))
     @test any(row -> row.name == "folds_requested" && row.value == "2014|2015|2016",

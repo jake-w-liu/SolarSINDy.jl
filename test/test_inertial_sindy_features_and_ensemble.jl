@@ -147,7 +147,7 @@ end
             supported_model_steps=[3, 1, 2],
         )
         write_inertial_sindy_calibration(path, cal)
-        artifact = CSV.read(path, DataFrame)
+        artifact = read_table(path)
         @test read_inertial_sindy_calibration(path).supported_model_steps == [1, 2, 3]
         # A single supported step is written as a bare "1"; it must still read back (G03-01).
         single_path = joinpath(dir, "single_step.csv")
@@ -156,7 +156,7 @@ end
         )
         @test read_inertial_sindy_calibration(single_path).supported_model_steps == [1]
         artifact.feature[3] = artifact.feature[2]
-        CSV.write(path, artifact)
+        write_table(path, artifact)
         @test_throws ArgumentError read_inertial_sindy_calibration(path)
 
         @test_throws ArgumentError InertialSindyCalibration(
@@ -266,15 +266,15 @@ end
 
     mktempdir() do dir
         coef = joinpath(dir, "coef.csv")
-        CSV.write(coef, DataFrame(term = [a1, a2], coefficient = [-0.5, -0.05]))
+        write_table(coef, DataFrame(term = [a1, a2], coefficient = [-0.5, -0.05]))
         ens = joinpath(dir, "ens.csv")
-        CSV.write(ens, DataFrame(term = [a1, a2], inclusion_prob = [1.0, 1.0],
+        write_table(ens, DataFrame(term = [a1, a2], inclusion_prob = [1.0, 1.0],
                                  median_coef = [-0.5, -0.05],
                                  ci_025 = [-1.0, -0.06], ci_975 = [-0.8, -0.04]))
         a1_draws = [-0.85, -0.95, -0.90, -0.80, -1.00]     # mean -0.90
         a2_draws = [-0.040, -0.060, -0.050, -0.055, -0.045] # mean -0.050
         draws = joinpath(dir, "draws.csv")
-        CSV.write(draws, DataFrame(Symbol(a1) => a1_draws, Symbol(a2) => a2_draws))
+        write_table(draws, DataFrame(Symbol(a1) => a1_draws, Symbol(a2) => a2_draws))
 
         # --- Joint-draws path: resample rows, recenter on the deployed coefficients ---
         st = init_forecast(coefficients_csv = coef, ensemble_csv = ens, draws_csv = draws,
@@ -313,7 +313,7 @@ end
         # remains fixed at its deployed point value; it must not be zeroed merely
         # because the uncertainty artifact is incomplete.
         partial_draws = joinpath(dir, "partial_draws.csv")
-        CSV.write(partial_draws, DataFrame(Symbol(a1) => a1_draws))
+        write_table(partial_draws, DataFrame(Symbol(a1) => a1_draws))
         stp = init_forecast(coefficients_csv = coef, ensemble_csv = ens,
                             draws_csv = partial_draws,
                             t0 = DateTime(2024, 1, 1), dst0 = -20.0)
@@ -460,11 +460,11 @@ end
 @testset "init_forecast rejects corrupt coefficient artifacts" begin
     mktempdir() do dir
         ens = joinpath(dir, "ens.csv")
-        CSV.write(ens, DataFrame(term=["Bs"], inclusion_prob=[1.0],
+        write_table(ens, DataFrame(term=["Bs"], inclusion_prob=[1.0],
                                  ci_025=[-1.1], ci_975=[-0.9]))
         function rejects(df)
             coef = joinpath(dir, "coef.csv")
-            CSV.write(coef, df)
+            write_table(coef, df)
             @test_throws ArgumentError init_forecast(coefficients_csv=coef,
                                                       ensemble_csv=ens,
                                                       draws_csv=joinpath(dir, "missing.csv"),
@@ -484,7 +484,7 @@ end
     # that were unreferenced and had drifted from the served set.
     cal_path = joinpath(@__DIR__, "..", "deploy", "inertial_sindy_calibration.csv")
     @test isfile(cal_path)
-    served = Symbol.(CSV.read(cal_path, DataFrame).feature)
+    served = Symbol.(read_table(cal_path).feature)
     @test :intercept in served
     regressors = filter(!=(:intercept), served)
     @test !isempty(regressors)

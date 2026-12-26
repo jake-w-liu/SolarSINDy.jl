@@ -1,8 +1,8 @@
 using Test
 using SolarSINDy
+using SolarSINDy: BSON
 using DataFrames
 using Dates
-using EvoTrees
 using Random
 using Statistics
 
@@ -75,7 +75,6 @@ _gbm_rmse(a, b) = sqrt(mean(abs2, a .- b))
         @test DIRECT_GBM_FEATURE_COUNT == 29
         @test DIRECT_GBM_FEATURE_COUNT == 18 + length(DIRECT_GBM_EXTRA_FEATURE_NAMES)
         @test allunique(DIRECT_GBM_EXTRA_FEATURE_NAMES)
-        @test GBM_EVOTREES_VERSION == string(Base.pkgversion(EvoTrees))
         @test GBM_DEFAULT_SEED == 22022026
     end
 
@@ -347,11 +346,12 @@ _gbm_rmse(a, b) = sqrt(mean(abs2, a .- b))
         @test train_rmse < 0.05 * signal_sd
         @test test_rmse < 0.05 * signal_sd
 
-        # A single depth-1 stump cannot explain the function: this is what makes
+        # A single split cannot explain the function: this is what makes
         # the tolerance above informative rather than automatic.
         stump = gbm_fit(
-            problem.X_train, problem.y_train; max_depth=1, nrounds=1, nbins=255,
+            problem.X_train, problem.y_train; max_depth=2, nrounds=1, nbins=255,
         )
+        @test length(stump.trees) == 1 && sum(only(stump.trees).split) == 1
         stump_rmse = _gbm_rmse(gbm_predict(stump, problem.X_test), problem.y_test)
         @test stump_rmse > 0.5 * signal_sd
         @test test_rmse < 0.1 * stump_rmse
@@ -385,7 +385,7 @@ _gbm_rmse(a, b) = sqrt(mean(abs2, a .- b))
         # Named features are carried into the fitted schema.
         named = gbm_fit(X, y; max_depth=4, nrounds=8,
                             feature_names=["a", "b", "c", "d"])
-        @test Symbol.(named.info[:feature_names]) == [:a, :b, :c, :d]
+        @test named.names == ["a", "b", "c", "d"]
         @test gbm_predict(base, X) ==
               gbm_predict(gbm_fit(X, y; max_depth=4, nrounds=64,
                                       feature_names=["x1", "x2", "x3", "x4"]), X)
@@ -403,9 +403,9 @@ _gbm_rmse(a, b) = sqrt(mean(abs2, a .- b))
             @test gbm_save(model, path) == path
             @test isfile(path)
             restored = gbm_load(path)
-            @test restored isa EvoTrees.EvoTree
+            @test restored isa BoostedTrees
             @test gbm_predict(restored, X) == expected
-            @test restored.info[:feature_names] == model.info[:feature_names]
+            @test restored.names == model.names && restored.edges == model.edges
 
             link = joinpath(dir, "gdc-link.bson")
             # Windows requires Administrator/Developer Mode to create symlinks; when the OS
@@ -424,6 +424,56 @@ _gbm_rmse(a, b) = sqrt(mean(abs2, a .- b))
                 @warn "symlink creation denied by the OS; skipping symlink evidence checks"
             end
             @test_throws ArgumentError gbm_load(joinpath(dir, "absent.bson"))
+
+            # A file that holds something else is refused and creates nothing.
+            other = joinpath(dir, "other.bson")
+            BSON.bson(other, Dict(:format => "something else"))
+            @test_throws ArgumentError gbm_load(other)
+            wrong = joinpath(dir, "wrong.bson")
+            document = BSON.parse(path)
+            document[:trees][1][:value] = document[:trees][1][:feature]
+            open(io -> BSON.bson(io, document), wrong, "w")
+            @test_throws ArgumentError gbm_load(wrong)
+        end
+    end
+
+    @testset "The served models predict what EvoTrees 0.18.7 predicted" begin
+        # The reference was computed on 27 December 2026 with the library that had fitted the models. It
+        # holds values at the bin limits and next to them, extreme values and 36 real designs.
+        folder = joinpath(pkgdir(SolarSINDy), "deploy", "dst_superlearner")
+        reference = read_table(joinpath(@__DIR__, "reference", "boosted_trees", "served_predictions.csv"); types=Float64)
+        @test nrow(reference) == 60
+        for step in (1, 2, 3, 4, 6, 7)
+            model = gbm_load(joinpath(folder, "direct_gbm_step$step.bson"))
+            @test Symbol.(model.names) == direct_gbm_feature_names() && length(model.trees) == 400
+            X = Matrix(reference[:, model.names])
+            @test gbm_predict(model, X) == reference[!, "prediction_step$step"]
+            @test gbm_predict(model, X[7:7, :]) == reference[7:7, "prediction_step$step"]
+        end
+    end
+
+    @testset "Depth and node order of the trees" begin
+        # One input, three levels: x <= 1 and x <= 3 at the second level, by hand.
+        tree = SolarSINDy.BoostedTree([1, 1, 1, 0, 0, 0, 0], UInt8[2, 1, 3, 0, 0, 0, 0],
+            [true, true, true, false, false, false, false], Float32[0, 0, 0, 10, 20, 30, 40])
+        model = BoostedTrees(["x"], [[1.0, 2.0, 3.0]], 0.5f0, [tree])
+        # The bins are (-inf, 1], (1, 2], (2, 3] and (3, inf).
+        X = reshape([0.0, 1.0, nextfloat(1.0), 2.0, nextfloat(2.0), 3.0, nextfloat(3.0), 99.0], :, 1)
+        @test gbm_predict(model, X) == [10.5, 10.5, 20.5, 20.5, 30.5, 30.5, 40.5, 40.5]
+        @test_throws ArgumentError BoostedTrees(["x"], [[2.0, 1.0]], 0f0, [tree])
+        @test_throws ArgumentError BoostedTrees(["x"], [[1.0]], NaN32, [tree])
+        @test_throws ArgumentError BoostedTrees(["x"], Vector{Float64}[], 0f0, [tree])
+        @test_throws ArgumentError BoostedTrees(["x"], [[1.0]], 0f0,
+            [SolarSINDy.BoostedTree([2, 0, 0], UInt8[1, 0, 0], [true, false, false], zeros(Float32, 3))])
+        @test_throws ArgumentError BoostedTrees(["x"], [[1.0]], 0f0,
+            [SolarSINDy.BoostedTree([1], UInt8[1], [true], zeros(Float32, 1))])
+        # `max_depth` counts the levels with the leaves.
+        x = reshape(collect(1.0:512.0), :, 1)
+        for depth in 2:5
+            fitted = gbm_fit(x, sin.(vec(x)); max_depth=depth, nrounds=2, min_weight=1)
+            @test all(tree -> length(tree.split) == 2^depth - 1, fitted.trees)
+            @test all(tree -> !any(tree.split[2^(depth-1):end]), fitted.trees)
+            @test any(tree -> any(tree.split[2^(depth-2):2^(depth-1)-1]), fitted.trees)
         end
     end
 
@@ -447,15 +497,15 @@ _gbm_rmse(a, b) = sqrt(mean(abs2, a .- b))
         zero_model = gbm_fit(X, zeros(128); options...)
         @test all(iszero, gbm_predict(zero_model, X))
 
-        nonfinite = deepcopy(model)
-        nonfinite.trees[1].pred[1, 1] = Inf32
-        @test_throws ArgumentError gbm_predict(nonfinite, X)
+        nonfinite = deepcopy(model.trees)
+        nonfinite[1].value[1] = Inf32
+        @test_throws ArgumentError BoostedTrees(model.names, model.edges, model.bias, nonfinite)
 
         overflowing = deepcopy(model)
         for tree in overflowing.trees
-            tree.pred .= floatmax(Float32)
+            tree.value .= floatmax(Float32)
         end
-        @test all(tree -> all(isfinite, tree.pred), overflowing.trees)
+        @test all(tree -> all(isfinite, tree.value), overflowing.trees)
         @test_throws ArgumentError gbm_predict(overflowing, X)
         @test gbm_predict(model, X) == expected
     end
@@ -466,7 +516,8 @@ _gbm_rmse(a, b) = sqrt(mean(abs2, a .- b))
         y = vec(sum(X; dims=2))
 
         @test_throws DimensionMismatch gbm_fit(X, y[1:end-1]; max_depth=3, nrounds=8)
-        @test_throws ArgumentError gbm_fit(X, y; max_depth=0, nrounds=8)
+        @test_throws ArgumentError gbm_fit(X, y; max_depth=1, nrounds=8)
+        @test_throws ArgumentError gbm_fit(X, y; max_depth=13, nrounds=8)
         @test_throws ArgumentError gbm_fit(X, y; max_depth=3, nrounds=0)
         @test_throws ArgumentError gbm_fit(X, y; max_depth=3, nrounds=8, nbins=1)
         @test_throws ArgumentError gbm_fit(X, y; max_depth=3, nrounds=8, eta=0.0)
@@ -489,7 +540,7 @@ _gbm_rmse(a, b) = sqrt(mean(abs2, a .- b))
         model = gbm_fit(X, y; max_depth=3, nrounds=8)
         @test_throws DimensionMismatch gbm_predict(model, X[:, 1:2])
         @test_throws ArgumentError gbm_predict(model, holed)
-        @test_throws ArgumentError gbm_predict("not a model", X)
-        @test_throws ArgumentError gbm_save("not a model", tempname())
+        @test_throws MethodError gbm_predict("not a model", X)
+        @test_throws MethodError gbm_save("not a model", tempname())
     end
 end

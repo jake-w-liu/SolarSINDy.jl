@@ -14,7 +14,7 @@
 #   data/ensemble_inclusion.csv          — Ensemble inclusion probabilities
 
 using SolarSINDy
-using CSV, DataFrames
+using DataFrames
 using PlotlySupply
 using Statistics, Random, LinearAlgebra
 
@@ -52,7 +52,7 @@ df_data = DataFrame(
     Dst_star_nT = swd.Dst_star,
     dDst_star_dt_nThr = dDst
 )
-CSV.write(joinpath(DATA_DIR, "validation_data.csv"), df_data)
+write_table(joinpath(DATA_DIR, "validation_data.csv"), df_data)
 println("  Saved data/validation_data.csv")
 
 # ============================================================
@@ -77,7 +77,7 @@ df_coeff = DataFrame(
     coefficient = ξ,
     active = abs.(ξ) .> 0
 )
-CSV.write(joinpath(DATA_DIR, "sindy_coefficients.csv"), df_coeff)
+write_table(joinpath(DATA_DIR, "sindy_coefficients.csv"), df_coeff)
 println("  Saved data/sindy_coefficients.csv")
 
 # ============================================================
@@ -145,7 +145,7 @@ df_metrics = DataFrame(
     n_points = [ms_sindy.n_points, ms_burton.n_points, ms_obrien.n_points,
                 ms_sindy_fwd.n_points, ms_burton_fwd.n_points, ms_obrien_fwd.n_points]
 )
-CSV.write(joinpath(DATA_DIR, "model_metrics.csv"), df_metrics)
+write_table(joinpath(DATA_DIR, "model_metrics.csv"), df_metrics)
 println("  Saved data/model_metrics.csv")
 
 # ============================================================
@@ -163,7 +163,7 @@ df_sweep = DataFrame(
     n_terms = n_terms_sweep,
     rmse = rmse_sweep
 )
-CSV.write(joinpath(DATA_DIR, "lambda_sweep.csv"), df_sweep)
+write_table(joinpath(DATA_DIR, "lambda_sweep.csv"), df_sweep)
 println("  Saved data/lambda_sweep.csv")
 
 # ============================================================
@@ -178,7 +178,7 @@ df_ensemble = DataFrame(
     median_coefficient = median_ξ,
     inclusion_probability = inclusion_prob
 )
-CSV.write(joinpath(DATA_DIR, "ensemble_inclusion.csv"), df_ensemble)
+write_table(joinpath(DATA_DIR, "ensemble_inclusion.csv"), df_ensemble)
 println("  Saved data/ensemble_inclusion.csv")
 
 # ============================================================

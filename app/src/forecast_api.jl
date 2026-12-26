@@ -10,35 +10,24 @@
 #   * Calibration (coverage, RMSE) is recomputed from the log itself, so the dashboard
 #     cannot drift from a stale report file.
 #
-# No new heavy dependencies: CSV, DataFrames, Dates, Statistics are already in the stack.
 
-using CSV, DataFrames, Dates, Statistics, JSON3
+using CSV, DataFrames, Dates, Statistics
 
-if !isdefined(@__MODULE__, :CalibrationShadowTrials)
-    candidates=(joinpath(@__DIR__,"..","..","src","calibration_shadow_trials.jl"),
-                joinpath(@__DIR__,"..","src_shared","calibration_shadow_trials.jl"))
-    source=findfirst(isfile,candidates)
-    source===nothing && error("shared calibration-shadow trial definition is missing")
-    include(candidates[source])
+# This application runs in its own environment and cannot load the package. It includes three definitions of
+# the package instead of repeating them, because a second copy of a rule would drift from the served
+# contract: the registered calibration trials, the depth-safe alerting center and the reading of tables. The
+# container image holds these files in `src_shared`.
+function _shared_source(name)
+    for folder in (joinpath(@__DIR__, "..", "..", "src"), joinpath(@__DIR__, "..", "src_shared"))
+        path = normpath(joinpath(folder, name))
+        isfile(path) && return path
+    end
+    error("the shared definition $name was not found; the dashboard publishes nothing that it cannot derive " *
+          "from the served contract")
 end
-
-# The depth-safe alerting center is defined once, in the package's dependency-free
-# `src/serving_depth_safe.jl`. This application runs in its own environment and cannot load the
-# package, so it includes that file: a second copy of the rule here is exactly how the published
-# severity would drift from the served contract. The container image copies the file next to the
-# application sources, hence the second candidate path.
-const _DEPTH_SAFE_CANDIDATES = (
-    normpath(joinpath(@__DIR__, "..", "..", "src", "serving_depth_safe.jl")),
-    normpath(joinpath(@__DIR__, "..", "src_shared", "serving_depth_safe.jl")),
-)
-let source = findfirst(isfile, collect(_DEPTH_SAFE_CANDIDATES))
-    source === nothing && error(
-        "the shared depth-safe-center definition was not found at any of " *
-        join(_DEPTH_SAFE_CANDIDATES, ", ") *
-        "; the dashboard refuses to publish a severity it cannot derive from the served contract",
-    )
-    include(_DEPTH_SAFE_CANDIDATES[source])
-end
+isdefined(@__MODULE__, :CalibrationShadowTrials) || include(_shared_source("calibration_shadow_trials.jl"))
+include(_shared_source("serving_depth_safe.jl"))
+isdefined(@__MODULE__, :read_table) || include(_shared_source("tables.jl"))
 
 # ---- Dst storm-intensity threat scale --------------------------------------------------
 # Verified against the geomagnetic-storm literature: the widely adopted Dst classification
@@ -218,11 +207,8 @@ end
 
 function _load_log(path::AbstractString)
     # Read time columns as String and parse ourselves (robust to fractional-second variation).
-    # Buffered read: CSV can memory-map a path, and on Windows a mapped file cannot be truncated
-    # by the monitor's next atomic rewrite — or by a repair write — while the map is open.
-    df = CSV.read(IOBuffer(read(path)), DataFrame;
-                  types=Dict(c => String for c in _TIME_COLS),
-                  validate=false, missingstring=["", "NaN", "missing"], silencewarnings=true)
+    df = read_table(path; types=Dict(c => String for c in _TIME_COLS), validate=false,
+                    missingstring=["", "NaN", "missing"], on_error=:collect)
     for c in _TIME_COLS
         if hasproperty(df, Symbol(c))
             df[!, Symbol(c * "_dt")] = parse_dt.(df[!, Symbol(c)])
@@ -1315,7 +1301,7 @@ function build_storm_replay(log_path::AbstractString; evidence_dir=nothing)
     n = 0; storms = String[]
     if isfile(scored)
         try
-            df = CSV.read(IOBuffer(read(scored)), DataFrame)
+            df = read_table(scored)
             n = nrow(df)
             "storm" in names(df) && (storms = unique(string.(skipmissing(df.storm))))
         catch e

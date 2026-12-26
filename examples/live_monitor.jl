@@ -64,9 +64,6 @@ const OUTAGE_SENTINEL = joinpath(MONITOR_DIR, "OUTAGE.md")
 const LOG_DIR = joinpath(MONITOR_DIR, "logs")
 const DIAG_LOG = joinpath(LOG_DIR, "monitor.log")
 
-# Buffer the bytes before parsing: a memory-mapped read pins the source file, which blocks the
-# atomic retention rewrite on filesystems that lock mapped files.
-_csv_read(path::AbstractString, sink; kwargs...) = CSV.read(IOBuffer(read(path)), sink; kwargs...)
 const DIAG_LOG_MAX_BYTES = parse(Int, get(ENV, "LIVE_MONITOR_LOG_MAX_BYTES", string(5 * 1024 * 1024)))
 const DIAG_LOG_MAX_FILES = parse(Int, get(ENV, "LIVE_MONITOR_LOG_MAX_FILES", "5"))
 const LAUNCHD_OUT = joinpath(LOG_DIR, "launchd.out")
@@ -229,7 +226,7 @@ function _resolve_archive_segment(archive_path::AbstractString, manifest_path::A
 
     path, manifest = _archive_segment_paths(archive_path, manifest_path, last_index)
     header = try
-        names(_csv_read(path, DataFrame; limit=0))
+        names(read_table(path; limit=0))
     catch e
         e isa InterruptException && rethrow()
         error("cold archive header unreadable at $path: $(sprint(showerror, e))")
@@ -272,7 +269,7 @@ function _archive_append_plan(pruned::DataFrame;
     prev_bytes = 0
     if isfile(segment_manifest)
         m = try
-            JSON3.read(read(segment_manifest, String))
+            JSON.parse(read(segment_manifest, String))
         catch e
             e isa InterruptException && rethrow()
             nothing
@@ -301,7 +298,7 @@ function _archive_append_plan(pruned::DataFrame;
 
     # Serialize the segment once (header only when creating).
     buf = IOBuffer()
-    CSV.write(buf, pruned; append=existed, header=!existed)
+    write_table(buf, pruned; append=existed, header=!existed)
     seg = take!(buf)
     seg_sha = bytes2hex(sha256(seg))
     base_bytes = existed ? prev_bytes : 0
@@ -585,7 +582,7 @@ function _retain_live_forecast_log!(log_path::AbstractString, max_rows::Int)
         _live_require_regular_target(path)
         state = _valid_live_state(path)
         state !== nothing && Int(state["row_count"]) <= max_rows && return recovered
-        df = _csv_read(path, DataFrame)
+        df = read_table(path)
         n = nrow(df)
         n <= max_rows && return recovered
         retained = df[(n - max_rows + 1):n, :]
@@ -779,7 +776,7 @@ function cycle!(; prepare_fn::Function=cfg -> prepare_issue_inputs(cfg;
         () -> snapshot_fn(external_cfg; observations=observations),
     )
     guarded("comparison_report_and_summary", () -> begin
-        df = _csv_read(cfg.log_path, DataFrame)
+        df = read_table(cfg.log_path)
         report_fn(
             cfg.log_path,
             cfg.report_path;

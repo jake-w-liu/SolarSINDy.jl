@@ -989,10 +989,10 @@ function read_static_stack(path::AbstractString)
     # "2026") parses as a number, and `String(cell)` then throws a bare `MethodError` — or, for a
     # zero-padded label, silently round-trips to a different string. `validate = false` keeps a
     # missing column reporting through the schema check below rather than through the parser.
-    df = CSV.read(IOBuffer(read(source)), DataFrame;
-                  types = Dict(:schema_version => String, :label => String, :regime => String,
-                               :supported_model_steps => String),
-                  validate = false)
+    df = read_table(source;
+                    types = Dict(:schema_version => String, :label => String, :regime => String,
+                                 :supported_model_steps => String),
+                    validate = false)
     canonicalize_static_stack_frozen_table!(df)
     names(df) == collect(String.(_STATIC_STACK_CSV_COLUMNS)) || throw(ArgumentError(
         "static stack CSV schema does not exactly match " *

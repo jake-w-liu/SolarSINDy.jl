@@ -1,6 +1,5 @@
 using Test
 using SolarSINDy
-using CSV
 using DataFrames
 
 include(joinpath(@__DIR__, "..", "validation", "synthetic_robustness.jl"))

@@ -2,7 +2,7 @@
 module CMELiveInputsTests
 # Tests of LiveInputs.jl. No request leaves this computer. Expected values: worked out in plain Python from the same saved answers (reference/live), read off the public Kyoto table, or
 # set by hand in small made-up answers. The download is tested against a small server that runs inside this program.
-using Test, Dates, JSON3, Random, Sockets
+using Test, Dates, JSON, Random, Sockets
 using SolarSINDy.CMEStormOdds, SolarSINDy.LiveInputs
 sample(name) = read(joinpath(@__DIR__, "reference", "cme_storm_odds", "live", name), String)
 analysis(id, filed, v; lat=0.0, lon=0.0, half=40.0, t21="2026-12-20T12:00Z", number=7, version=1, marked=true, feature="LE") =
@@ -43,7 +43,7 @@ end
 end
 
 @testset "State from saved answers" begin
-    e = JSON3.read(sample("expected.json")); issue = DateTime(String(e.issue)); answers = (; wind=JSON3.read(sample("wind.json")), field=JSON3.read(sample("mag.json")), ions=JSON3.read(sample("ions.json")), dst_week=JSON3.read(sample("dst.json")))
+    e = JSON.parse(sample("expected.json")); issue = DateTime(String(e.issue)); answers = (; wind=JSON.parse(sample("wind.json")), field=JSON.parse(sample("mag.json")), ions=JSON.parse(sample("ions.json")), dst_week=JSON.parse(sample("dst.json")))
     state, problems, newest = read_state(issue; answers..., dst_months=[sample("dst2610.txt"), sample("dst2611.txt")], yearly_field=7.5)
     @test state.dst ≈ e.dst && state.field ≈ e.field && state.wind_speed ≈ e.wind_speed && state.southward ≈ e.southward && state.ions ≈ e.ions
     @test state.storm_share ≈ e.storm_share && state.storm_share > 0 && state.yearly_field == 7.5
@@ -53,12 +53,12 @@ end
     late, p, _ = read_state(issue + Hour(6); answers...)
     @test isnan(late.wind_speed) && isnan(late.southward) && any(contains("older than three hours"), p)      # a feed that stopped is not used as if it were fresh
     # records without the components of the field: the mean of the strengths of the minutes, which is larger here by 0.094 nT, and a word about it
-    bare = [Dict{Symbol,Any}(k => v for (k, v) in pairs(r) if !(k in (:bx_gsm, :by_gsm))) for r in answers.field]; s, p, _ = read_state(issue; answers..., field=bare, dst_months=[sample("dst2610.txt"), sample("dst2611.txt")], yearly_field=7.5)
+    bare = [Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(r) if !(k in ("bx_gsm", "by_gsm"))) for r in answers.field]; s, p, _ = read_state(issue; answers..., field=bare, dst_months=[sample("dst2610.txt"), sample("dst2611.txt")], yearly_field=7.5)
     @test s.field ≈ 2.5787222222222224 && s.southward ≈ e.southward && length(p) == 1 && occursin("no components", p[1])
     # own series of the caller take the place of the sources, also with another spacing; the record of the newest value then has no entry
     own = ([issue - Minute(5k) for k in 0:100], fill(505.0, 101)); s, p, newest = read_state(issue; answers..., given=(; wind_speed=own))
     @test s.wind_speed == 505 && s.field ≈ e.field && !haskey(newest, "solar wind speed") && !any(contains("solar wind speed"), p)
-    flagged = [merge(Dict{Symbol,Any}(pairs(r)), Dict{Symbol,Any}(:dsflag_p7 => 9)) for r in answers.ions]; @test isnan(read_state(issue; answers..., ions=flagged).state.ions)      # ions that NOAA itself calls bad
+    flagged = [merge(r, Dict("dsflag_p7" => 9)) for r in answers.ions]; @test isnan(read_state(issue; answers..., ions=flagged).state.ions)      # ions that NOAA itself calls bad
     s, p, _ = read_state(issue; answers..., given=(; field=([issue], [1.0, 2.0]), bz=[], dst="none", wind_speed=own))      # own series with mistakes: each costs its input and nothing else
     @test isnan(s.field) && isnan(s.southward) && isnan(s.dst) && s.wind_speed == 505 && s.ions ≈ e.ions && all(name -> any(contains(name), p), ("solar wind field", "southward field", "Dst"))
 end

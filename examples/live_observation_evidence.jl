@@ -1,6 +1,7 @@
 module LiveObservationEvidence
 
-using Dates, SHA, JSON3, CSV, DataFrames, Random
+using Dates, SHA, JSON, DataFrames, Random
+using SolarSINDy: read_table
 include(joinpath(@__DIR__,"live_log_lock.jl"))
 
 export evidence_root, capture_response!, capture_transport_failure!, load_receipt,
@@ -15,10 +16,16 @@ const _SERIAL=Threads.Atomic{UInt64}(0)
 _sha(bytes)=bytes2hex(sha256(bytes))
 const CAPTURE_SOURCE_SHA256=_sha(read(@__FILE__))
 const CAPTURE_SESSION_ID=bytes2hex(rand(RandomDevice(),UInt8,32))
-# JSON3 preserves a JSON number's value but may read an integral Float64 as Int.
-# Normalize through the reader before hashing so a persisted reference retains
-# the same scientific identity after a normal JSON round trip.
-_bytes(value)=Vector{UInt8}(codeunits(JSON3.write(JSON3.read(JSON3.write(value)))))
+# A record keeps its digest when it is stored and read again, because the digest is formed after one
+# round trip through the reader. Whole numbers count as integers there, also when they were computed as
+# Float64 (12.0 is written as 12). The records since October 2026 follow this rule, and their digests
+# are checked again in every cycle. They hold no list of numbers. The JSON library that wrote the first
+# of them would have kept 2.0 in a list that begins with 1.5.
+_whole(x::AbstractFloat)=isinteger(x) && -2.0^63<=x<2.0^63 ? Int64(x) : x
+_whole(x::AbstractDict)=(for (key,value) in x;x[key]=_whole(value);end;x)
+_whole(x::AbstractVector)=Any[_whole(value) for value in x]
+_whole(x)=x
+_bytes(value)=Vector{UInt8}(codeunits(JSON.json(_whole(JSON.parse(JSON.json(value))))))
 _time(value::DateTime)=value
 _time(value)=DateTime(chopsuffix(String(value),"Z"))
 _utc(value::DateTime)=string(value)
@@ -104,7 +111,7 @@ function _read(root,ref)
     bytes=read(path)
     _sha(bytes)==digest || throw(ArgumentError("observation evidence checksum changed"))
     try
-        return JSON3.read(bytes)
+        return JSON.parse(bytes)
     catch error
         throw(ArgumentError("invalid observation evidence JSON: "*sprint(showerror,error)))
     end
@@ -193,7 +200,7 @@ function _observation_source(root,reference)
     receipt_clock_eligible(record) || throw(ArgumentError("observation receipt has ineligible actual clocks; raw evidence retained"))
     record.capture_outcome=="http_response" && record.http_status==200 || throw(ArgumentError("observation receipt is not HTTP200"))
     rows=try
-        JSON3.read(loaded.body)
+        JSON.parse(loaded.body)
     catch
         throw(ArgumentError("observation response is not valid JSON"))
     end
@@ -267,7 +274,7 @@ function _table_snapshot(log_path)
     path=_regular_path(log_path)
     isfile(path) || throw(ArgumentError("forecast log is missing"))
     bytes=read(path)
-    return (;sha256=_sha(bytes),table=CSV.read(IOBuffer(bytes),DataFrame))
+    return (;sha256=_sha(bytes),table=read_table(IOBuffer(bytes)))
 end
 function _find_row(table,binding)
     issue=_time(binding.issue_time_utc);origin=_time(binding.origin_tag_utc);target=_time(binding.target_tag_utc)
@@ -315,7 +322,7 @@ _journal_relative(sequence)=_relative("journal",lpad(string(sequence),20,'0')*".
 function _head(root)
     path=_path(root,"head.json")
     isfile(path) || return (;sequence=0,sha256=ZERO)
-    value=try JSON3.read(read(path)) catch; throw(ArgumentError("invalid observation journal head")) end
+    value=try JSON.parse(read(path)) catch; throw(ArgumentError("invalid observation journal head")) end
     Int(value.sequence)>=1 && occursin(r"^[0-9a-f]{64}$",String(value.sha256)) || throw(ArgumentError("invalid observation journal head fields"))
     return (;sequence=Int(value.sequence),sha256=String(value.sha256))
 end
@@ -422,7 +429,7 @@ function _verify_unlocked(root;require_complete=false,head_override=nothing)
             resolution_path=_path(root,_relative("resolutions",digest*".json"))
             if isfile(resolution_path)
                 digest in committed && throw(ArgumentError("intent cannot be both a committed verification and failed attempt"))
-                resolution=try JSON3.read(read(resolution_path)) catch;throw(ArgumentError("invalid failed-attempt reference")) end
+                resolution=try JSON.parse(read(resolution_path)) catch;throw(ArgumentError("invalid failed-attempt reference")) end
                 failure=_read(root,resolution)
                 failure.schema_version==SCHEMA && String(failure.intent.sha256)==digest &&
                     String(failure.disposition)=="failed_attempt_no_verification_claim" || throw(ArgumentError("failed-attempt intent or disposition changed"))
@@ -518,7 +525,7 @@ function record_verification_failure!(root,intent_ref,error;log_path::AbstractSt
         resolution_relative=_relative("resolutions",String(intent_ref.sha256)*".json")
         resolution_path=_path(storage,resolution_relative)
         if isfile(resolution_path)
-            prior=JSON3.read(read(resolution_path));_read(storage,prior)
+            prior=JSON.parse(read(resolution_path));_read(storage,prior)
             return prior
         end
         regular=isfile(log_path)&&!islink(log_path)

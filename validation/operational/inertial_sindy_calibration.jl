@@ -7,7 +7,6 @@
 # after the unchanged selection and held-out coverage gates pass.
 
 using SolarSINDy
-using CSV
 using DataFrames
 using Dates
 using SHA
@@ -260,7 +259,7 @@ function fit_and_promote_inertial_sindy_calibration!(table_path::AbstractString=
     )
 
     selection_path = _selection_path(INERTIAL_SINDY_CALIBRATION_POINT)
-    selection = CSV.read(selection_path, DataFrame)
+    selection = read_table(selection_path)
     any(Bool.(selection.deployed)) || error(
         "inertial-SINDy selection audit contains no deployed candidate",
     )
@@ -270,7 +269,7 @@ function fit_and_promote_inertial_sindy_calibration!(table_path::AbstractString=
         error("inertial-SINDy conformal holdout coverage is below the unchanged floor")
 
     scored_path = replace(INERTIAL_SINDY_CALIBRATION_POINT, r"\.csv$" => "_scored.csv")
-    scored = CSV.read(scored_path, DataFrame)
+    scored = read_table(scored_path)
     split_audit = _inertial_split_audit(scored)
     split_audit[!, :point_calibration_sha256] =
         fill(bytes2hex(sha256(read(INERTIAL_SINDY_CALIBRATION_POINT))), nrow(split_audit))
@@ -278,7 +277,7 @@ function fit_and_promote_inertial_sindy_calibration!(table_path::AbstractString=
         fill(bytes2hex(sha256(read(String(table_path)))), nrow(split_audit))
     split_audit[!, :conformal_holdout_coverage] =
         fill(Float64(selected.conformal_holdout_coverage[1]), nrow(split_audit))
-    CSV.write(INERTIAL_SINDY_CALIBRATION_SPLIT, split_audit)
+    write_table(INERTIAL_SINDY_CALIBRATION_SPLIT, split_audit)
 
     current = operational_calibration_artifacts(OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION)
     _inertial_atomic_promote(INERTIAL_SINDY_CALIBRATION_POINT, current.point_csv)
@@ -298,7 +297,7 @@ function main_inertial_sindy_calibration()
     mkpath(INERTIAL_SINDY_CALIBRATION_DIR)
     started = time_ns()
     table = build_inertial_sindy_calibration_table()
-    CSV.write(INERTIAL_SINDY_CALIBRATION_TABLE, table)
+    write_table(INERTIAL_SINDY_CALIBRATION_TABLE, table)
     source_audit = DataFrame(
         model_version=[OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION],
         candidate_count=[20],
@@ -315,7 +314,7 @@ function main_inertial_sindy_calibration()
         seed_half_width_nt=[INERTIAL_SINDY_SEED_HALF_WIDTH_NT],
         generation_seconds=[(time_ns() - started) / 1e9],
     )
-    CSV.write(INERTIAL_SINDY_CALIBRATION_SOURCE_AUDIT, source_audit)
+    write_table(INERTIAL_SINDY_CALIBRATION_SOURCE_AUDIT, source_audit)
     cal, split = fit_and_promote_inertial_sindy_calibration!()
     println("Operational inertial-SINDy calibration promoted: $(cal.label)")
     println(split)

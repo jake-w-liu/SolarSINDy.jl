@@ -2,7 +2,7 @@
 
 @testset "Current discovery coefficients: revised 20/11 provenance" begin
     current = operational_core_artifacts()
-    df = CSV.read(current.coefficients_csv, DataFrame)
+    df = read_table(current.coefficients_csv)
 
     @test names(df) == ["term", "coefficient"]
     terms = get_term_names(build_solar_wind_library())

@@ -17,7 +17,7 @@
 
     __JULIA_BIN__     absolute path to the julia launcher. Use the STABLE juliaup shim
                       (~/.juliaup/bin/julia), NOT a version-pinned juliaup directory such as
-                      ~/.julia/juliaup/julia-1.12.6+0.../bin/julia — `juliaup gc`/`juliaup update`
+                      ~/.julia/juliaup/julia-1.13.5+0.../bin/julia — `juliaup gc`/`juliaup update`
                       deletes version directories and would leave a silent 60 s crash loop.
     __CLONE_DIR__     absolute path to the SolarSINDy.jl clone (the --project environment)
     __MONITOR_DIR__   output/state directory (default __CLONE_DIR__/var/monitor)

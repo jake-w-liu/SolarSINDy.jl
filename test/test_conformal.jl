@@ -6,7 +6,6 @@
 
 using Test
 using SolarSINDy
-using CSV
 using DataFrames
 using Random
 using Statistics
@@ -341,23 +340,23 @@ end
 
             # Corrupt coverage (meta half_width column holds coverage).
             bad_cov = joinpath(tmp, "bad_cov.csv")
-            df = CSV.read(good, DataFrame)
+            df = read_table(good)
             df.half_width[1] = 1.5                       # coverage > 1
-            CSV.write(bad_cov, df)
+            write_table(bad_cov, df)
             @test_throws ArgumentError read_conformal_calibration(bad_cov)
 
             # Corrupt (descending) horizon edges.
             bad_edges = joinpath(tmp, "bad_edges.csv")
-            df2 = CSV.read(good, DataFrame)
+            df2 = read_table(good)
             df2.horizon_edges[1] = "0.0;3.0;1.0;Inf"     # not ascending
-            CSV.write(bad_edges, df2)
+            write_table(bad_edges, df2)
             @test_throws ArgumentError read_conformal_calibration(bad_edges)
 
             # Corrupt min_stratum_n (< 1).
             bad_min = joinpath(tmp, "bad_min.csv")
-            df3 = CSV.read(good, DataFrame)
+            df3 = read_table(good)
             df3.min_stratum_n .= 0
-            CSV.write(bad_min, df3)
+            write_table(bad_min, df3)
             @test_throws ArgumentError read_conformal_calibration(bad_min)
 
             # Corrupt per-stratum support and interval geometry.
@@ -367,22 +366,22 @@ end
                 ("zero_support", :n, 0),
             )
                 bad = joinpath(tmp, label * ".csv")
-                dfx = CSV.read(good, DataFrame)
+                dfx = read_table(good)
                 dfx[2, column] = value
-                CSV.write(bad, dfx)
+                write_table(bad, dfx)
                 @test_throws ArgumentError read_conformal_calibration(bad)
             end
 
             duplicate = joinpath(tmp, "duplicate.csv")
-            dfd = CSV.read(good, DataFrame)
+            dfd = read_table(good)
             append!(dfd, dfd[2:2, :])
-            CSV.write(duplicate, dfd)
+            write_table(duplicate, dfd)
             @test_throws ArgumentError read_conformal_calibration(duplicate)
 
             bad_horizon = joinpath(tmp, "bad_horizon.csv")
-            dfh = CSV.read(good, DataFrame)
+            dfh = read_table(good)
             dfh.max_horizon .= NaN
-            CSV.write(bad_horizon, dfh)
+            write_table(bad_horizon, dfh)
             @test_throws ArgumentError read_conformal_calibration(bad_horizon)
         end
     end

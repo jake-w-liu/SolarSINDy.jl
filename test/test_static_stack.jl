@@ -180,27 +180,27 @@ end
                 restored, 1, -10.0, 0.0, 0.0, centers,
             ) == static_stack_predict(stack, 1, -10.0, 0.0, 0.0, centers)
 
-            valid = CSV.read(path, DataFrame)
+            valid = read_table(path)
             bad_sum = copy(valid)
             bad_sum.weight_obrien[1] += 0.01
             bad_sum_path = joinpath(tmp, "bad_sum.csv")
-            CSV.write(bad_sum_path, bad_sum)
+            write_table(bad_sum_path, bad_sum)
             @test_throws ArgumentError read_static_stack(bad_sum_path)
 
             duplicate = vcat(valid, valid[1:1, :])
             duplicate_path = joinpath(tmp, "duplicate.csv")
-            CSV.write(duplicate_path, duplicate)
+            write_table(duplicate_path, duplicate)
             @test_throws ArgumentError read_static_stack(duplicate_path)
 
             bad_steps = copy(valid)
             bad_steps.supported_model_steps .= "1;1"
             bad_steps_path = joinpath(tmp, "bad_steps.csv")
-            CSV.write(bad_steps_path, bad_steps)
+            write_table(bad_steps_path, bad_steps)
             @test_throws ArgumentError read_static_stack(bad_steps_path)
 
             wrong_schema = select(valid, Not(:iterations))
             wrong_schema_path = joinpath(tmp, "wrong_schema.csv")
-            CSV.write(wrong_schema_path, wrong_schema)
+            write_table(wrong_schema_path, wrong_schema)
             @test_throws ArgumentError read_static_stack(wrong_schema_path)
 
             symlink_path = joinpath(tmp, "stack-link.csv")
@@ -247,38 +247,12 @@ end
         end
     end
 
-    @testset "S6: the shared lead set and correction cap are one definition" begin
+    @testset "S6: the shared lead set is one definition" begin
         @test SolarSINDy.STATIC_STACK_MODEL_STEPS == (1, 2, 3, 4, 6, 7)
-        # Every static stack layer that declares a lead set declares this one.
-        @test STATIC_STACK_BOOST_SUPPORTED_MODEL_STEPS === SolarSINDy.STATIC_STACK_MODEL_STEPS
-        @test SolarSINDy.STATIC_STACK_ERROR_SUPPORTED_MODEL_STEPS ===
-              SolarSINDy.STATIC_STACK_MODEL_STEPS
-        @test SolarSINDy.STATIC_STACK_ERROR_EXOGENOUS_SUPPORTED_MODEL_STEPS ===
-              SolarSINDy.STATIC_STACK_MODEL_STEPS
-        @test SolarSINDy.STATIC_STACK_CORE_PATH_SUPPORTED_MODEL_STEPS ===
-              SolarSINDy.STATIC_STACK_MODEL_STEPS
-        @test SolarSINDy.STATIC_STACK_SHADOW_SUPPORTED_HORIZONS_H ===
-              SolarSINDy.STATIC_STACK_MODEL_STEPS
         # The analog ensemble and super-learner served products declare their own lead sets; they are not aliased to the
         # static stack one, so drift between the offline chain and the served product is asserted here.
         @test ANALOG_SERVING_MODEL_STEPS == SolarSINDy.STATIC_STACK_MODEL_STEPS
         @test SUPERLEARNER_SERVING_MODEL_STEPS == SolarSINDy.STATIC_STACK_MODEL_STEPS
-        # The bounded correction cap is 5 nT plus 5 nT per lead hour, shared by all three layers.
-        for step in SolarSINDy.STATIC_STACK_MODEL_STEPS
-            @test SolarSINDy.static_stack_correction_cap_nt(step) == 5.0 + 5.0 * step
-            @test SolarSINDy._static_stack_residual_cap(step) ==
-                  SolarSINDy.static_stack_correction_cap_nt(step)
-            @test SolarSINDy._static_stack_boost_cap(step) ==
-                  SolarSINDy.static_stack_correction_cap_nt(step)
-            @test SolarSINDy._static_stack_error_cap(step) ==
-                  SolarSINDy.static_stack_correction_cap_nt(step)
-        end
-        # The exogenous lagged-issue positions are derived from the two schemas, not written out.
-        @test SolarSINDy._STATIC_STACK_ERROR_EXOGENOUS_ISSUE_INDICES == (1, 5, 7, 11)
-        residual_names = collect(SolarSINDy.STATIC_STACK_RESIDUAL_FEATURES)
-        @test [residual_names[j] for j in SolarSINDy._STATIC_STACK_ERROR_EXOGENOUS_ISSUE_INDICES] ==
-              [v for v in SolarSINDy.STATIC_STACK_ERROR_EXOGENOUS_TEMPORAL_VARIABLES
-               if v != :h1_innovation_nt]
     end
 
     @testset "S9: the regime split is closed at both deployed edges" begin

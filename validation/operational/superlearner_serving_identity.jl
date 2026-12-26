@@ -212,7 +212,7 @@ function run_superlearner_serving_identity(; bundle::AbstractString=SUPERLEARNER
         "$(length(artifacts.cells)) stack cells, tau $(round(artifacts.climatology_tau_hours; digits=4)) h",
     )
 
-    scored = CSV.read(scored_path, DataFrame; types=Dict("issue_time_utc" => DateTime))
+    scored = read_table(scored_path; types=Dict("issue_time_utc" => DateTime))
     for column in ("issue_time_utc", "model_step_hours", "usable", "fallback",
                    "superlearner_e", "superlearner_e_lo_nt", "superlearner_e_hi_nt", "t1_analog_raw", "t1r_analog",
                    "direct_gbm", "climatology", "static_stack", "served_inertial_sindy", "frozen_inertial_sindy",
@@ -221,11 +221,11 @@ function run_superlearner_serving_identity(; bundle::AbstractString=SUPERLEARNER
         column in names(scored) || error("$scored_path lacks the $column column")
     end
 
-    frame = CSV.read(frame_path, DataFrame; types=Dict("time_utc" => DateTime))
+    frame = read_table(frame_path; types=Dict("time_utc" => DateTime))
     frame_index = Dict(frame.time_utc[i] => i for i in 1:nrow(frame))
     frame_lookup = analog_serving_frame_lookup(frame)
 
-    table = CSV.read(table_path, DataFrame; select=superlearner_identity_table_columns(),
+    table = read_table(table_path; select=superlearner_identity_table_columns(),
                      types=Dict("issue_time_utc" => DateTime))
     state = Dict{DateTime,Any}()
     per_step = Dict{Tuple{DateTime,Int},NamedTuple}()
@@ -436,7 +436,7 @@ function run_superlearner_serving_identity(; bundle::AbstractString=SUPERLEARNER
     isempty(rows) && error("the identity oracle reproduced no scored center")
     result = DataFrame(rows)
     mkpath(dirname(String(out)))
-    CSV.write(String(out), result)
+    write_table(String(out), result)
 
     per_column, worst, worst_column = superlearner_identity_column_worst(result)
     per_step_rows = NamedTuple[]

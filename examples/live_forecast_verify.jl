@@ -12,7 +12,7 @@ using CSV
 using DataFrames
 using Dates
 using HTTP
-using JSON3
+using JSON
 using SHA
 using Statistics
 using FileWatching: Pidfile
@@ -387,7 +387,7 @@ function _fetch_dst(; max_retries::Int=3, retry_delay_sec::Real=1.0,
                     throw(ArgumentError("Kyoto Dst response retained with ineligible actual clocks"))
             end
             resp.status == 200 || error("Kyoto Dst HTTP status $(resp.status)")
-            rows = JSON3.read(String(resp.body))
+            rows = JSON.parse(String(resp.body))
             times = DateTime[]; dst = Float64[]
             for r in rows
                 tt = get(r, :time_tag, nothing); tt === nothing && continue
@@ -632,7 +632,6 @@ end
 # Buffer the bytes before parsing: a memory-mapped read pins the source file, which blocks the
 # atomic retention/rewrite path on filesystems that lock mapped files.
 _csv_rows(path::AbstractString; kwargs...) = CSV.Rows(IOBuffer(read(path)); kwargs...)
-_csv_read(path::AbstractString, sink; kwargs...) = CSV.read(IOBuffer(read(path)), sink; kwargs...)
 
 function _atomic_csv(path::AbstractString, table)
     parent = dirname(abspath(path))
@@ -641,7 +640,7 @@ function _atomic_csv(path::AbstractString, table)
     tmp, io = mktemp(parent; cleanup=false)
     close(io)
     try
-        CSV.write(tmp, table)
+        write_table(tmp, table)
         _sync_file(tmp)
         _live_atomic_replace(tmp, path)
         _sync_parent_directory(path)
@@ -660,7 +659,7 @@ function _atomic_json(path::AbstractString, value)
     close(initial_io)
     try
         open(tmp, "w") do io
-            JSON3.write(io, value)
+            JSON.json(io, value)
             _durable_flush(io)
         end
         _live_atomic_replace(tmp, path)
@@ -1168,13 +1167,13 @@ function _read_live_state(path::AbstractString)
     state_path = _live_state_path(path)
     isfile(state_path) || return nothing
     try
-        envelope = JSON3.read(read(state_path, String), Dict{String,Any})
+        envelope = JSON.parse(read(state_path, String); dicttype=Dict{String,Any})
         payload = get(envelope, "payload", nothing)
         checksum = get(envelope, "sha256", nothing)
         payload isa AbstractString || return nothing
         checksum isa AbstractString || return nothing
         bytes2hex(sha256(Vector{UInt8}(payload))) == checksum || return nothing
-        return JSON3.read(String(payload), Dict{String,Any})
+        return JSON.parse(String(payload); dicttype=Dict{String,Any})
     catch e
         e isa InterruptException && rethrow()
         return nothing
@@ -1183,7 +1182,7 @@ end
 
 function _write_live_state!(path::AbstractString, state)
     state["fingerprint"] = _log_fingerprint(path)
-    payload = JSON3.write(state)
+    payload = JSON.json(state)
     envelope = Dict{String,Any}(
         "sha256" => bytes2hex(sha256(Vector{UInt8}(payload))),
         "payload" => payload,
@@ -1212,7 +1211,7 @@ end
 
 function _rebuild_live_state(path::AbstractString)
     rows = _csv_rows(path; strict=true, reusebuffer=true)
-    columns = Symbol.(rows.names)
+    columns = Symbol.(names(rows))
     column_set = Set(columns)
     pending = Dict{String,Int}()
     pending_cache_complete = true
@@ -1244,7 +1243,7 @@ end
 
 function _find_pending_row(path::AbstractString, wanted_key::String)
     rows = _csv_rows(path; strict=true, reusebuffer=true)
-    columns = Set(Symbol.(rows.names))
+    columns = Set(Symbol.(names(rows)))
     for (row_idx, row) in enumerate(rows)
         _csv_pending_key(row, columns) == wanted_key && return row_idx
     end
@@ -1346,7 +1345,7 @@ function _recover_retention_transaction!(log_path::AbstractString)
         "conflicting append and retention transactions at $path; inspect both receipts before retrying",
     )
     transaction = try
-        JSON3.read(read(transaction_path, String), Dict{String,Any})
+        JSON.parse(read(transaction_path, String); dicttype=Dict{String,Any})
     catch e
         e isa InterruptException && rethrow()
         error("corrupt forecast retention transaction $transaction_path: $(sprint(showerror, e))")
@@ -1397,7 +1396,7 @@ function _recover_retention_transaction!(log_path::AbstractString)
         old_digest = get(transaction, "pre_manifest_sha256", nothing)
         _retention_prefix_sha256(manifest_path, filesize(manifest_path)) == old_digest ||
             try
-                JSON3.read(read(manifest_path, String), Dict{String,Any}) == manifest
+                JSON.parse(read(manifest_path, String); dicttype=Dict{String,Any}) == manifest
             catch e
                 e isa InterruptException && rethrow()
                 false
@@ -1438,7 +1437,7 @@ function _recover_append_transaction!(path::AbstractString)
     transaction_path = _append_transaction_path(path)
     isfile(transaction_path) || return false
     transaction = try
-        JSON3.read(read(transaction_path, String), Dict{String,Any})
+        JSON.parse(read(transaction_path, String); dicttype=Dict{String,Any})
     catch e
         e isa InterruptException && rethrow()
         error("corrupt forecast append transaction $transaction_path: $(sprint(showerror, e))")
@@ -1575,7 +1574,7 @@ function _append_forecast!(log_path::String, row::DataFrame; return_status::Bool
         schema = Tuple(vcat(old_columns, extras))
         if isempty(extras)
             buffer = IOBuffer()
-            CSV.write(buffer, [_project_row(row, schema)]; header=false)
+            write_table(buffer, [_project_row(row, schema)]; header=false)
             row_bytes = take!(buffer)
             if filesize(log_path) > 0
                 final_byte = open(log_path, "r") do io
@@ -2559,7 +2558,7 @@ function _build_aci_entry(path::AbstractString, pred_col::Symbol,
                           target_coverage::Real, gamma::Real,
                           warmup::Integer, history_window::Integer)
     rows = _csv_rows(path; strict=true, reusebuffer=true)
-    columns = Set(Symbol.(rows.names))
+    columns = Set(Symbol.(names(rows)))
     required = (:model_step_hours, pred_col, :observation_dst_nt,
                 :issue_time_utc, :latest_dst_nt)
     required_model = _aci_required_model_version(pred_col)
@@ -2821,7 +2820,7 @@ function _superlearner_calibration_shadow_from_log(log_path::AbstractString,
                         :sub_hourly_model_version, :superlearner_status, :superlearner_manifest_sha256)
             trial_fields=(:superlearner_cal_shadow_model_version,:superlearner_cal_shadow_config_sha256)
             selected=shadow_trial.legacy ? collect(required) : vcat(collect(required),collect(trial_fields))
-            df = _csv_read(log_path, DataFrame; select=selected)
+            df = read_table(log_path; select=selected)
             all(String(column) in names(df) for column in selected) || return nothing
             chosen = Dict{Tuple{DateTime,DateTime,String},NamedTuple}()
             for row_idx in 1:nrow(df)
@@ -3334,7 +3333,7 @@ function run_replay_recent(cfg::LiveVerifyConfig)
 
     dir = dirname(cfg.table_path)
     !isempty(dir) && mkpath(dir)
-    CSV.write(cfg.table_path, df)
+    write_table(cfg.table_path, df)
     md_path = _markdown_path(cfg.table_path)
     write_markdown_table(md_path, df; limit=cfg.table_limit)
 
@@ -3424,7 +3423,7 @@ function run_replay_omni(cfg::LiveVerifyConfig)
 
     dir = dirname(cfg.table_path)
     !isempty(dir) && mkpath(dir)
-    CSV.write(cfg.table_path, df)
+    write_table(cfg.table_path, df)
     md_path = _markdown_path(cfg.table_path)
     write_markdown_table(md_path, df; limit=cfg.table_limit)
 
@@ -3851,7 +3850,7 @@ end
 
 function fit_inertial_sindy_calibration!(cfg::LiveVerifyConfig)
     isfile(cfg.table_path) || error("Replay table not found: $(cfg.table_path)")
-    raw_table = _operational_base_prediction_table(_csv_read(cfg.table_path, DataFrame))
+    raw_table = _operational_base_prediction_table(read_table(cfg.table_path))
     # Force a fresh, timestamp-based recompute of the derived memory features: add_inertial_sindy_
     # features! skips columns already present, so a persisted table written before the row-lag→hour-lag
     # fix would otherwise deploy hour-mislabeled coefficients. Dropping them guarantees fit-time and
@@ -3970,7 +3969,7 @@ function fit_inertial_sindy_calibration!(cfg::LiveVerifyConfig)
     selection_audit[!, :holdout_mae_nt] = fill(holdout_operational.mae, nrow(selection_audit))
     selection_audit[!, :holdout_coverage] = fill(holdout_coverage, nrow(selection_audit))
     selection_path = _selection_path(cfg.inertial_sindy_calibration_path)
-    CSV.write(selection_path, selection_audit)
+    write_table(selection_path, selection_audit)
 
     train_scored[!, :operational_split] = fill("fit", nrow(train_scored))
     validation_scored[!, :operational_split] = fill("validation", nrow(validation_scored))
@@ -3979,7 +3978,7 @@ function fit_inertial_sindy_calibration!(cfg::LiveVerifyConfig)
     scored_path = replace(cfg.inertial_sindy_calibration_path, r"\.csv$" => "_scored.csv")
     scored_path == cfg.inertial_sindy_calibration_path &&
         (scored_path = cfg.inertial_sindy_calibration_path * "_scored.csv")
-    CSV.write(scored_path, scored)
+    write_table(scored_path, scored)
 
     # Conformal predictive-interval calibration (N1). Fit from the DEPLOYED model's
     # validation residuals (out-of-sample for β), persist a sidecar, and report
@@ -4207,7 +4206,7 @@ function prepare_issue_inputs(cfg::LiveVerifyConfig;
                 sha256=digest, bytes=length(bytes), path=relative))
             # Persist each response before parsing: failed or partial preparation remains
             # diagnosable even when there will be no issued forecast or completed receipt.
-            receipt_bytes = Vector{UInt8}(codeunits(JSON3.write(last(receipts))))
+            receipt_bytes = Vector{UInt8}(codeunits(JSON.json(last(receipts))))
             receipt_name = Dates.format(received, "yyyymmddTHHMMSSsss") * "-" * digest * ".json"
             _persist_issue_bytes(joinpath(snapshot_dir, "retrievals", receipt_name), receipt_bytes)
         end
@@ -4237,7 +4236,7 @@ function prepare_issue_inputs(cfg::LiveVerifyConfig;
         receipt = (; issue_time_utc=string(prepared.issue_time), model=string(cfg.model),
             explicit_replay_time=issue_time !== nothing, responses=receipts,
             calibration_path=prepared.calibration_path)
-        bytes = Vector{UInt8}(codeunits(JSON3.write(receipt)))
+        bytes = Vector{UInt8}(codeunits(JSON.json(receipt)))
         name = Dates.format(prepared.issue_time, "yyyymmddTHHMMSSsss") * ".json"
         _persist_issue_bytes(joinpath(snapshot_dir, "issues", name), bytes)
     end
@@ -5017,7 +5016,7 @@ function verify_pending!(cfg::LiveVerifyConfig; dst_times=nothing, dst_vals=noth
     verified = _with_forecast_log_lock(cfg.log_path) do
         _recover_append_transaction!(cfg.log_path)
         previous_state = _valid_live_state(cfg.log_path)
-        df = _csv_read(cfg.log_path, DataFrame)
+        df = read_table(cfg.log_path)
         n = 0
         changed_rows = Int[]
         evidence_entries = NamedTuple[]
@@ -5072,7 +5071,7 @@ function refresh_observations!(cfg::LiveVerifyConfig; dst_times=nothing, dst_val
         previous_state = _valid_live_state(cfg.log_path)
         evidence_state = dst_receipt === nothing ? nothing :
             LiveObservationEvidence.current_observation_evidence(evidence_root, audited)
-        df = _csv_read(cfg.log_path, DataFrame)
+        df = read_table(cfg.log_path)
         u = 0; c = 0
         changed_rows = Int[]
         evidence_entries = NamedTuple[]
@@ -5144,7 +5143,7 @@ function backfill_baselines!(log_path::String)
     # Read-modify-write under the shared log lock so a concurrent locked append is not clobbered.
     updated = _with_forecast_log_lock(log_path) do
         _recover_append_transaction!(log_path)
-        df = _csv_read(log_path, DataFrame)
+        df = read_table(log_path)
         u = 0
         for row_idx in 1:nrow(df)
             required = (:anchor_dst_star_nt, :latest_dst_nt, :target_time_utc,
@@ -5196,7 +5195,7 @@ function wait_for_observation(cfg::LiveVerifyConfig, forecast; fetch_fn=HTTP.get
             scored = _with_forecast_log_lock(cfg.log_path) do
                 _recover_append_transaction!(cfg.log_path)
                 previous_state = _valid_live_state(cfg.log_path)
-                df = _csv_read(cfg.log_path, DataFrame)
+                df = read_table(cfg.log_path)
                 ridx = _locate_forecast_row(df, forecast.issue_time, target,
                                             forecast.model_version)
                 ridx === nothing && error(
@@ -5280,7 +5279,7 @@ end
 
 function _campaign_all_verified(log_path::String, forecasts)
     isfile(log_path) || return false
-    df = _csv_read(log_path, DataFrame)
+    df = read_table(log_path)
     String(:observation_dst_nt) in names(df) || return false
     for f in forecasts
         ridx = _forecast_row_index(df, f)
@@ -5292,7 +5291,7 @@ end
 # Positions (1-based, into `forecasts`) of campaign forecasts whose target is still unscored.
 function _campaign_pending_positions(log_path::String, forecasts)
     isfile(log_path) || return collect(1:length(forecasts))
-    df = _csv_read(log_path, DataFrame)
+    df = read_table(log_path)
     String(:observation_dst_nt) in names(df) || return collect(1:length(forecasts))
     out = Int[]
     for (i, f) in enumerate(forecasts)
@@ -5721,7 +5720,7 @@ function write_live_comparison_report(
     empty_identity::Union{Nothing,Symbol}=nothing,
 )
     isfile(log_path) || error("No forecast log exists at $log_path")
-    df = df === nothing ? _csv_read(log_path, DataFrame) : df
+    df = df === nothing ? read_table(log_path) : df
     verified = _verified_indices(df)
     strictly_future = [i for i in verified if _row_is_strictly_future(df, i)]
     invalid_verified = setdiff(verified, strictly_future)
@@ -6026,7 +6025,7 @@ end
 
 function summarize_log(log_path::String)
     isfile(log_path) || error("No forecast log exists at $log_path")
-    df = _csv_read(log_path, DataFrame)
+    df = read_table(log_path)
     println("Live forecast log: $log_path")
     identity = _operational_log_identity(df)
     current_labels = _current_served_labels(df)

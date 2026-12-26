@@ -1,13 +1,10 @@
 using Test
-using CSV
 using DataFrames
 using Dates
-using JSON3
+using JSON
 using SHA
 
-isdefined(Main, :SuperlearnerLiveClaimAudit) ||
-    include(joinpath(@__DIR__, "..", "validation", "operational",
-                     "superlearner_live_claim_audit.jl"))
+include(joinpath(@__DIR__, "..", "validation", "operational", "superlearner_live_claim_audit.jl"))
 
 function _claim_audit_fixture(; digest::String=SuperlearnerLiveClaimAudit.SHADOW_CONFIG_SHA256,
                               statuses=["ok", "ok", "warmup:16/30", "warmup:13/30"])
@@ -314,13 +311,13 @@ end
         log_path = joinpath(dir, "live.csv")
         json_path = joinpath(dir, "status.json")
         report_path = joinpath(dir, "status.md")
-        CSV.write(log_path, _claim_audit_fixture())
+        write_table(log_path, _claim_audit_fixture())
         status = SuperlearnerLiveClaimAudit.run_claim_audit(
             log_path, json_path, report_path; bootstrap_reps=100,
         )
         @test isfile(json_path)
         @test isfile(report_path)
-        parsed = JSON3.read(read(json_path, String))
+        parsed = JSON.parse(read(json_path, String))
         @test parsed.shadow_config_sha256 == SuperlearnerLiveClaimAudit.SHADOW_CONFIG_SHA256
         @test endswith(String(parsed.generated_utc), "Z")
         @test !parsed.marginal.claim_ready
@@ -378,11 +375,11 @@ function _write_claim_archive(dir, index, frame)
     name = index == 0 ? "live_forecast_log_archive.csv" :
                        "live_forecast_log_archive.$index.csv"
     path = joinpath(archive_dir, name)
-    CSV.write(path, frame)
+    write_table(path, frame)
     manifest = Dict("archived_rows" => nrow(frame), "archive_bytes" => filesize(path),
                     "segment_index" => index, "last_segment_rows" => nrow(frame),
                     "last_segment_sha256" => bytes2hex(sha256(read(path))))
-    write(path * ".manifest.json", JSON3.write(manifest))
+    write(path * ".manifest.json", JSON.json(manifest))
     return path
 end
 
@@ -411,7 +408,7 @@ end
         good = _claim_ready_fixture()
         bad = copy(good[1:1, :])
         bad.superlearner_manifest_sha256[1] = "0"^64
-        CSV.write(path, good)
+        write_table(path, good)
         _write_claim_archive(dir, 0, bad)
         status = SuperlearnerLiveClaimAudit.prospective_status(path; bootstrap_reps=100)
         @test !status.integrity.gate_pass
@@ -430,7 +427,7 @@ end
             frame[!, Symbol("extra_$index")] = fill("quoted,\nvalue", 100)
             _write_claim_archive(dir, index, frame)
         end
-        CSV.write(path, fixture[1101:end, :])
+        write_table(path, fixture[1101:end, :])
         actual = SuperlearnerLiveClaimAudit.prospective_status(path; bootstrap_reps=100)
         expected = SuperlearnerLiveClaimAudit.prospective_status(fixture; bootstrap_reps=100)
         @test actual.integrity == expected.integrity
@@ -459,7 +456,7 @@ end
         fault == :archive_symlink && !can_symlink && continue
         mktempdir() do dir
             path = joinpath(dir, "live.csv")
-            CSV.write(path, _claim_audit_fixture())
+            write_table(path, _claim_audit_fixture())
             archive = _write_claim_archive(dir, 0, _claim_audit_fixture())
             receipt = archive * ".manifest.json"
             if fault == :missing_hot
@@ -474,11 +471,11 @@ end
             elseif fault == :corrupt_manifest
                 write(receipt, "{broken")
             elseif fault in (:wrong_bytes, :wrong_rows, :wrong_index)
-                manifest = JSON3.read(read(receipt, String), Dict{String,Any})
+                manifest = JSON.parse(read(receipt, String); dicttype=Dict{String,Any})
                 key = fault == :wrong_bytes ? "archive_bytes" :
                       fault == :wrong_rows ? "archived_rows" : "segment_index"
                 manifest[key] += 1
-                write(receipt, JSON3.write(manifest))
+                write(receipt, JSON.json(manifest))
             elseif fault == :missing_segment
                 _write_claim_archive(dir, 2, _claim_audit_fixture())
             elseif fault == :orphan_manifest
@@ -498,7 +495,7 @@ end
             @test !status.marginal.claim_ready
             @test !status.storm.claim_ready
             @test !isempty(status.integrity.violations)
-            @test !JSON3.read(read(json_path, String)).marginal.claim_ready
+            @test !JSON.parse(read(json_path, String)).marginal.claim_ready
             @test (isfile(path) ? read(path) : nothing) == before
         end
     end

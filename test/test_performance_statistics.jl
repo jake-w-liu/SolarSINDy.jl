@@ -124,15 +124,15 @@ using Statistics
             first_holm = write_holm_adjustment(holm, first_root; prefix="headline")
             second_holm = write_holm_adjustment(holm, second_root; prefix="headline")
             @test read(first_holm) == read(second_holm)
-            summary = CSV.read(first_paths.summary, DataFrame)
+            summary = read_table(first_paths.summary)
             @test summary.bootstrap_draws == fill(10_000, 2)
             @test summary.seed == fill(17, 2)
             @test Set(summary.unit) == Set(("nT", "fraction"))
-            pairs = CSV.read(first_paths.pairs, DataFrame)
+            pairs = read_table(first_paths.pairs)
             @test Set((:model_rmse_nt, :reference_rmse_nt,
                        :rmse_difference_nt, :relative_difference_fraction)) <=
                   Set(propertynames(pairs))
-            bootstrap = CSV.read(first_paths.bootstrap, DataFrame)
+            bootstrap = read_table(first_paths.bootstrap)
             @test Set((:mean_rmse_difference_nt,
                        :mean_relative_difference_fraction)) <=
                   Set(propertynames(bootstrap))

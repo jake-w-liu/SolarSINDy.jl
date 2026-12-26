@@ -3,7 +3,6 @@
 # Select the one-hour inertial-SINDy inertia blend without consulting the broad-replay
 # test partition or the exact G-scale/severe evaluation cohorts.
 
-using CSV
 using DataFrames
 using Printf
 using Statistics
@@ -105,7 +104,7 @@ function _h1_evaluation_row(label::AbstractString, rows::DataFrame, weight::Real
 end
 
 function main_one_hour_inertia()
-    broad = CSV.read(H1_BROAD_CSV, DataFrame)
+    broad = read_table(H1_BROAD_CSV)
     candidates, selected = select_one_hour_inertia(broad)
     weight = Float64(selected.weight)
 
@@ -115,15 +114,15 @@ function main_one_hour_inertia()
         _h1_evaluation_row("broad_validation", broad[String.(broad.storm_split) .== "val", :], weight),
         _h1_evaluation_row("broad_test", broad[String.(broad.storm_split) .== "test", :], weight),
         _h1_evaluation_row("broad_all", broad, weight),
-        _h1_evaluation_row("exact_G3plus", CSV.read(H1_GSCALE_CSV, DataFrame), weight),
-        _h1_evaluation_row("severe_development_stress", CSV.read(H1_SEVERE_CSV, DataFrame), weight),
+        _h1_evaluation_row("exact_G3plus", read_table(H1_GSCALE_CSV), weight),
+        _h1_evaluation_row("severe_development_stress", read_table(H1_SEVERE_CSV), weight),
     ]); cols=:union)
 
     all(evaluation.improvement_vs_best_nt .> 0.0) || error(
         "selected one-hour inertia weight fails an evaluation cohort",
     )
-    CSV.write(H1_CANDIDATES_CSV, candidates)
-    CSV.write(H1_EVALUATION_CSV, evaluation)
+    write_table(H1_CANDIDATES_CSV, candidates)
+    write_table(H1_EVALUATION_CSV, evaluation)
     open(H1_REPORT, "w") do io
         println(io, "# Operational inertial-SINDy one-hour inertia selection\n")
         @printf(io, "A fixed weight of %.3f was selected by minimum validation RMSE among %d/%d candidates that beat both historical SINDy core and persistence on the broad-replay training and validation partitions. The broad test partition, exact GFZ Kp >= 7o replay (legacy key exact_G3plus; NOAA G3 starts at Kp 7-), and severe-storm cohort were scored only after selection.\n\n",

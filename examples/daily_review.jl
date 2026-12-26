@@ -1,6 +1,6 @@
 module DailyOperationalReview
 
-using Dates, HTTP, JSON3, SHA
+using Dates, HTTP, JSON, SHA
 include(joinpath(@__DIR__, "live_log_lock.jl"))
 
 utc(t) = string(t)*"Z"
@@ -13,7 +13,7 @@ function capture_file(path; reference=now(UTC), check_age=false)
     try
         filesize(path) <= 16*1024*1024 || error("review input exceeds 16 MiB")
         bytes = read(path); body = String(copy(bytes)); sha = digest(bytes)
-        payload = endswith(path,".json") ? JSON3.read(body,Dict{String,Any}) : nothing
+        payload = endswith(path,".json") ? JSON.parse(body; dicttype=Dict{String,Any}) : nothing
         age_minutes = nothing
         if check_age
             stamp = String(payload["generated_utc"])
@@ -49,7 +49,7 @@ function capture_endpoint(url; http_get=HTTP.get, clock=()->now(UTC))
         body = String(copy(bytes)); sha = digest(bytes)
         completed >= started || error("clock moved backward during dashboard receipt")
         http_status == 200 || error("dashboard returned HTTP $http_status")
-        payload = JSON3.read(body,Dict{String,Any})
+        payload = JSON.parse(body; dicttype=Dict{String,Any})
         return (;available=true,url,started_utc=utc(started),completed_utc=utc(completed),
             http_status,sha256=sha,body,payload,error=nothing)
     catch error
@@ -96,7 +96,7 @@ end
 
 function verify_review(path)
     isdir(path) && !islink(path) || error("daily review is not a regular directory: $path")
-    manifest = JSON3.read(read(joinpath(path,"manifest.json")))
+    manifest = JSON.parse(read(joinpath(path,"manifest.json")))
     for name in ("review.json","review.md")
         file = joinpath(path,name)
         isfile(file) && !islink(file) || error("daily review file is missing or linked: $file")
@@ -126,10 +126,10 @@ function write_daily_review(monitor_dir; reference=now(UTC), http_get=HTTP.get,
             claim,comparison,dashboard,ground,cmo_screen=capture_file(screen_path;reference))
         temporary = mktempdir(root;prefix=".pending-")
         try
-            json = JSON3.write(record); markdown = report(record)
+            json = JSON.json(record); markdown = report(record)
             write(joinpath(temporary,"review.json"),json)
             write(joinpath(temporary,"review.md"),markdown)
-            write(joinpath(temporary,"manifest.json"),JSON3.write(Dict(
+            write(joinpath(temporary,"manifest.json"),JSON.json(Dict(
                 "review.json"=>digest(json),"review.md"=>digest(markdown))))
             mv(temporary,path)
         finally

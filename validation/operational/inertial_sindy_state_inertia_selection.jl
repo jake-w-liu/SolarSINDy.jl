@@ -3,7 +3,6 @@
 # Select the causal state-inertia safeguard from development evidence only.
 # Broad-replay test storms and the exact GFZ Kp >= 7o archive (legacy key exact_G3plus; not the full NOAA G3+ class) remain evaluation cohorts.
 
-using CSV
 using DataFrames
 using Printf
 using Statistics
@@ -217,9 +216,9 @@ function _state_gscale_gate(df::DataFrame, pred::AbstractVector)
 end
 
 function main_state_inertia()
-    broad = _state_required(CSV.read(STATE_BROAD_CSV, DataFrame))
-    severe = _state_required(CSV.read(STATE_SEVERE_CSV, DataFrame))
-    gscale = _state_required(CSV.read(STATE_GSCALE_CSV, DataFrame))
+    broad = _state_required(read_table(STATE_BROAD_CSV))
+    severe = _state_required(read_table(STATE_SEVERE_CSV))
+    gscale = _state_required(read_table(STATE_GSCALE_CSV))
     candidates, selected = select_state_inertia(broad, severe)
     weights = (selected.wq1, selected.wd1, selected.wq2, selected.wq3)
 
@@ -246,9 +245,9 @@ function main_state_inertia()
         "selected state-inertia candidate fails the historical SINDy core regime guard",
     )
 
-    CSV.write(STATE_CANDIDATES_CSV, candidates)
-    CSV.write(STATE_EVALUATION_CSV, evaluation)
-    CSV.write(STATE_REGIMES_CSV, regimes)
+    write_table(STATE_CANDIDATES_CSV, candidates)
+    write_table(STATE_EVALUATION_CSV, evaluation)
+    write_table(STATE_REGIMES_CSV, regimes)
     open(STATE_REPORT, "w") do io
         println(io, "# Operational inertial-SINDy state-inertia selection\n")
         @printf(io, "The development selector evaluated %d causal weight tuples. It required every broad-replay training/validation lead to beat historical SINDy core and persistence and every populated severe-development target-Dst/rate cell to be non-inferior to historical SINDy core. Validation RMSE sums within %.3f nT of the minimum were treated as tied at observational precision; the tie-break retained the most one-hour model signal before minimizing intervention in the remaining branches. The broad test partition and exact GFZ Kp >= 7o archive (legacy key exact_G3plus) were then used as post-selection safety evaluations.\n\n", nrow(candidates), STATE_VALIDATION_TIE_TOL_NT)

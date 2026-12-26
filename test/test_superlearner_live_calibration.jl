@@ -3,9 +3,7 @@ using DataFrames
 using Dates
 using Statistics
 
-isdefined(Main, :SuperlearnerLiveCalibration) ||
-    include(joinpath(@__DIR__, "..", "validation", "operational",
-                     "superlearner_live_calibration.jl"))
+include(joinpath(@__DIR__, "..", "validation", "operational", "superlearner_live_calibration.jl"))
 using .SuperlearnerLiveCalibration
 
 function _live_calibration_fixture(residuals::Vector{Float64};

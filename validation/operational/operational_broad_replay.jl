@@ -1,6 +1,5 @@
 #!/usr/bin/env julia
 
-using CSV
 using DataFrames
 using Dates
 using Printf
@@ -83,7 +82,7 @@ function _parse_broad_args(args)::BroadReplayConfig
 end
 
 function load_storm_catalog(path::AbstractString = BROAD_CATALOG)
-    df = CSV.read(path, DataFrame)
+    df = read_table(path)
     required = [:storm_id, :onset_time, :min_dst_star, :min_dst_star_time,
                 :recovery_end_time, :duration_hr, :solar_cycle, :split,
                 :onset_idx, :end_idx]
@@ -358,8 +357,8 @@ function main_broad(cfg::BroadReplayConfig = _parse_broad_args(ARGS))
     rows, skipped = run_broad_replay(selected)
     _validate_broad_rows(rows)
     summary = broad_summary(rows; threshold_dst_star_nt = cfg.threshold_dst_star_nt)
-    CSV.write(cfg.out_csv, rows)
-    CSV.write(cfg.out_summary, summary)
+    write_table(cfg.out_csv, rows)
+    write_table(cfg.out_summary, summary)
     write_broad_report(cfg.out_report, cfg, selected, rows, summary, skipped)
     println("  wrote ", cfg.out_csv)
     println("  wrote ", cfg.out_summary)

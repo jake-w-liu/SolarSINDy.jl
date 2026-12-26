@@ -6,7 +6,7 @@
 #   data/storm_catalog.csv      — storm catalog with splits
 
 using SolarSINDy
-using CSV, DataFrames, Dates
+using DataFrames, Dates
 
 include(joinpath(@__DIR__, "output_paths.jl"))
 include(joinpath(@__DIR__, "canonical_provenance.jl"))

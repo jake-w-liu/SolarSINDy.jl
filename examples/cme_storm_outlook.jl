@@ -10,7 +10,7 @@
 # A file that cannot be written is named and does not end the program either.
 # A source that fails never ends the program. Without the CME catalogue the outlook is made from the state near the Earth
 # alone; the field `catalogue` of the JSON file then reads "unavailable" (see `fetch_catalogue` for the other values).
-using Dates, JSON3, Printf, SHA
+using Dates, JSON, Printf, SHA
 using SolarSINDy.CMEStormOdds, SolarSINDy.LiveInputs
 
 const CATALOGUE_TEXT = (ok="", quiet="CME catalogue: no CME with cone values in the last nine days; the service works.",
@@ -70,7 +70,7 @@ function outlook_now(args; issue::DateTime=floor(now(UTC), Second), download=Liv
     record = (; o..., state=(; (k => (x = getfield(s.state, k); isnan(x) ? nothing : x) for k in CMEStormOdds.STATE_NUMBERS)...), newest_values=newest, notes, model=(file=basename(path), note=model.note, sha256=bytes2hex(sha256(read(path)))))
     for file in filter(!isnothing, (option(args, "--json", nothing), archive === nothing ? nothing : joinpath(archive, "outlook.json")))
         try
-            mkpath(dirname(abspath(file))); write(file * ".part", JSON3.write(record)); mv(file * ".part", file; force=true)
+            mkpath(dirname(abspath(file))); write(file * ".part", JSON.json(record)); mv(file * ".part", file; force=true)
         catch err
             err isa InterruptException && rethrow()
             println(stderr, "NOT WRITTEN: $file ($(LiveInputs.reason(err)))")

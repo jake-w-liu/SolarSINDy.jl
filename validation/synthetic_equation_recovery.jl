@@ -370,7 +370,7 @@ function _write_csv_atomic(path::AbstractString, frame::DataFrame)
     temporary, io = mktemp(dirname(path); cleanup=false)
     close(io)
     try
-        CSV.write(temporary, frame)
+        write_table(temporary, frame)
         SolarSINDy._atomic_replace_regular(temporary, path)
     finally
         isfile(temporary) && rm(temporary; force=true)

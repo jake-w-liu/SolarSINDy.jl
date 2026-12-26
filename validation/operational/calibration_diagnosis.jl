@@ -1,6 +1,6 @@
 module CalibrationDiagnosis
 
-using CSV, DataFrames, Dates, JSON3, SHA, Statistics
+using DataFrames, Dates, JSON, SHA, Statistics
 include(joinpath(@__DIR__, "superlearner_live_claim_audit.jl"))
 const Audit = SuperlearnerLiveClaimAudit
 
@@ -87,15 +87,15 @@ end
 
 function run_diagnosis(snapshot, delay_directory, output)
     ispath(output) && error("Refusing to overwrite diagnosis: $output")
-    raw = CSV.read(snapshot, DataFrame; strict=true)
+    raw = read_table(snapshot; strict=true)
     rows, violations = a3_rows(raw)
     isempty(rows) && error("No eligible A3 rows")
     mkpath(output)
-    CSV.write(joinpath(output, "a3_rows.csv"), rows)
+    write_table(joinpath(output, "a3_rows.csv"), rows)
     for (name, columns) in (("overall", Symbol[]), ("step", [:model_step_hours]),
             ("anchor_lag", [:anchor_lag_hours]),
             ("step_lag", [:model_step_hours, :anchor_lag_hours]), ("day", [:issue_day]))
-        CSV.write(joinpath(output, "a3_$(name).csv"), summarize_intervals(rows, columns))
+        write_table(joinpath(output, "a3_$(name).csv"), summarize_intervals(rows, columns))
     end
     sources = Dict(basename(snapshot) => bytes2hex(sha256(read(snapshot))))
     ground_daily = NamedTuple[]
@@ -104,7 +104,7 @@ function run_diagnosis(snapshot, delay_directory, output)
         name = "CMO_adjusted_$(period)_delay$(delay).csv"
         path = joinpath(delay_directory, name)
         sources[name] = bytes2hex(sha256(read(path)))
-        frame = CSV.read(path, DataFrame; strict=true)
+        frame = read_table(path; strict=true)
         frame.anchor_day = Date.(frame.anchor)
         # Seed replacement is based on the number of received residuals, not elapsed time.
         frame.calibration_phase = calibration_phases(frame.anchor, frame.target_end, delay)
@@ -117,14 +117,14 @@ function run_diagnosis(snapshot, delay_directory, output)
                 calibration_phase=first(group.calibration_phase)), ground_metrics(group)))
         end
     end
-    CSV.write(joinpath(output, "ground_day.csv"), DataFrame(ground_daily))
-    CSV.write(joinpath(output, "ground_phase.csv"), DataFrame(ground_phase))
+    write_table(joinpath(output, "ground_day.csv"), DataFrame(ground_daily))
+    write_table(joinpath(output, "ground_phase.csv"), DataFrame(ground_phase))
     receipt = (;generated_utc=string(now(UTC))*"Z", source_sha256=sources,
         source_code_sha256=bytes2hex(sha256(read(@__FILE__))),
         cohort_code_sha256=bytes2hex(sha256(read(joinpath(@__DIR__,"superlearner_live_claim_audit.jl")))),
         a3_integrity_findings=violations, diagnosis_only=true,
         candidate_selected=false, serving_changed=false)
-    write(joinpath(output, "receipt.json"), JSON3.write(receipt))
+    write(joinpath(output, "receipt.json"), JSON.json(receipt))
     return receipt
 end
 

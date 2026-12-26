@@ -1,6 +1,6 @@
 using Test, SHA, TOML
-isdefined(Main, :CMEGSMBootstrap) || include(joinpath(@__DIR__, "bootstrap_indices.jl"))
-const B = Main.CMEGSMBootstrap
+include(joinpath(@__DIR__, "bootstrap_indices.jl"))
+const B = CMEGSMBootstrap
 
 @testset "Independent literal writer and validation oracles" begin
     # Literal fixture predates implementation. It is not a Julia RNG output.
@@ -23,10 +23,8 @@ const B = Main.CMEGSMBootstrap
     @test_throws ArgumentError B.write_index_csv(IOBuffer(), 2, 3, _ -> true)
     mktempdir() do temporary
         file = joinpath(temporary, "literal.csv")
-        B.exclusive_bytes(file, expected)
+        write(file, expected)
         @test B.csv_values(file, 2, 3; expected_sha256=expected_sha) == [2 1; 1 2; 2 2]
-        @test_throws Base.IOError B.exclusive_bytes(file, UInt8[0x31])
-        @test read(file) == expected
         @test_throws ArgumentError B.csv_values(file, 2, 2; expected_sha256=expected_sha)
         @test_throws ArgumentError B.csv_values(file, 3, 3; expected_sha256=expected_sha)
         # Row/slot order changes are rejected against the independent byte pin.
@@ -66,4 +64,22 @@ end
     end
 end
 
-println("BOOTSTRAP_LITERAL_AND_POPULATION_ORACLES_PASSED;ACTUAL_RNG_HASH_NOT_PREDECLARED")
+@testset "The table of the paper comes out of its seed again" begin
+    # The digest belongs to the table that the paper on coronal mass ejections uses. Julia 1.12.6 wrote it.
+    digest = "4aa58d9b57793e5a21e1bb1e2169535ade9083a119073b83e866a09d70d5ff8f"
+    table = B.index_table()
+    @test length(table) == 839919
+    @test bytes2hex(sha256(table)) == digest
+    mktempdir() do folder
+        write(joinpath(folder, "BOOTSTRAP_INDICES.csv"), table)
+        values = B.stored_indices(folder; expected_sha256=digest)
+        @test size(values) == (10000, 31) && extrema(values) == (1, 31)
+        # Every year is drawn equally often within the scatter of 310,000 draws (standard deviation 98 around 10,000).
+        @test all(year -> abs(count(==(year), values) - 10000) < 500, 1:31)
+        changed = copy(table); changed[1] = changed[1] == UInt8('1') ? UInt8('2') : UInt8('1')
+        write(joinpath(folder, "BOOTSTRAP_INDICES.csv"), changed)
+        @test_throws ArgumentError B.stored_indices(folder; expected_sha256=digest)
+        # A table from another seed is refused although its own digest is given.
+        @test_throws ArgumentError B.stored_indices(folder; expected_sha256=bytes2hex(sha256(changed)))
+    end
+end

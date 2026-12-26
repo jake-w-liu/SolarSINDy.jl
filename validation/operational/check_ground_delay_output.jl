@@ -1,24 +1,25 @@
-using CSV, DataFrames, Dates, JSON3, Statistics, Test, SHA
+using DataFrames, Dates, JSON, Statistics, Test, SHA
+using SolarSINDy: read_table
 
 # This checker uses the previously independently reconstructed zero-delay panel,
 # not the new evaluator's feature, target, quantile, or metric functions.
 function check_ground_delay_output(archive, output)
-    model = JSON3.read(read(joinpath(@__DIR__, "../../deploy/cmo_ground_shadow/model.json")))
-    summary = CSV.read(joinpath(output,"metrics.csv"),DataFrame)
+    model = JSON.parse(read(joinpath(@__DIR__, "../../deploy/cmo_ground_shadow/model.json")))
+    summary = read_table(joinpath(output,"metrics.csv"))
     @test nrow(summary) == 12
     @testset "Independent delayed-target and receipt reconstruction" begin
         training_path = normpath(joinpath(@__DIR__,"../../../paper_dbdt_alerts/data/dbdt_CMO.csv"))
         @test bytes2hex(sha256(read(training_path))) == model.dataset_sha256
-        dataset = CSV.read(training_path,DataFrame)
+        dataset = read_table(training_path)
         values = dataset.target_max_dbdt[(year.(dataset.datetime).==2017) .&
             (dataset.datetime .< DateTime(2017,10,1)-Minute(30))]
         @test model.climatology_native ≈ Float64(sum(BigFloat.(values))/length(values)) atol=1e-12 rtol=1e-13
         @test model.climatology_log ≈ Float64(expm1(sum(log1p.(BigFloat.(values)))/length(values))) atol=1e-12 rtol=1e-13
         for period in (2018,2021,2024,2026)
-            base = CSV.read(joinpath(archive,"additional_storm_check","CMO_adjusted_$(period)_predictions.csv"),DataFrame)
+            base = read_table(joinpath(archive,"additional_storm_check","CMO_adjusted_$(period)_predictions.csv"))
             lookup = Dict(t=>i for (i,t) in enumerate(base.datetime))
             for lag in (0,5,10)
-                frame = CSV.read(joinpath(output,"CMO_adjusted_$(period)_delay$(lag).csv"),DataFrame)
+                frame = read_table(joinpath(output,"CMO_adjusted_$(period)_delay$(lag).csv"))
                 @test issorted(frame.anchor) && allunique(frame.anchor)
                 @test all(frame.target_start .== frame.anchor .+ Minute(lag))
                 @test all(frame.target_end .== frame.anchor .+ Minute(lag+30))
@@ -65,7 +66,7 @@ function check_ground_delay_output(archive, output)
                 @test row.coverage_pass == (.88<=row.coverage<=.92)
             end
         end
-        decision = JSON3.read(read(joinpath(output,"decision.json")))
+        decision = JSON.parse(read(joinpath(output,"decision.json")))
         @test decision.receipt_time_screen_pass == all(summary.native_pass .& summary.log_pass .& summary.coverage_pass)
         @test decision.serving_enabled == false
         @test decision.prospective_qualification == false

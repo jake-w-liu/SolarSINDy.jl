@@ -5,7 +5,6 @@
 
 using Test
 using SolarSINDy
-using CSV
 using DataFrames
 using Dates
 using Random

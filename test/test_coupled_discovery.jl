@@ -182,7 +182,7 @@ end
         @test output in context.outputs
         @test isfile(output * ".manifest.json")
         @test verify_output_manifest(output; require_canonical=false) !== nothing
-        persisted = CSV.read(output, DataFrame)
+        persisted = read_table(output)
         @test all(column in names(persisted) for column in (
             "net_contribution_min_nt_per_hour",
             "net_contribution_max_nt_per_hour",

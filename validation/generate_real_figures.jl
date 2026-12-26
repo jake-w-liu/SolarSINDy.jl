@@ -8,10 +8,11 @@
 #   fig_results_pareto_real.pdf            — Pareto front (λ sweep)
 #   fig_results_cross_cycle.pdf            — Cross-cycle generalization
 #   fig_results_phase_discovery.pdf         — Phase coefficient diagnostics
-#   fig_results_coupled_network.pdf        — Coupled Dst-AE cross-index terms
+#   fig_results_coupled_dynamics.pdf       — Coupled Dst-AE cross-index terms
 
 using PlotlySupply
-using CSV, DataFrames, Statistics
+using DataFrames, Statistics
+using SolarSINDy: read_table
 
 include(joinpath(@__DIR__, "output_paths.jl"))
 const OUTPUT_PATHS = validation_output_paths()
@@ -51,7 +52,7 @@ display_terms(terms) = [get(TERM_DISPLAY, String(term), String(term)) for term i
 # Figure 1: Pareto Front (Lambda Sweep)
 # ============================================================
 println("--- Figure: Pareto Front ---")
-sweep = CSV.read(joinpath(DATA_DIR, "real_lambda_sweep.csv"), DataFrame)
+sweep = read_table(joinpath(DATA_DIR, "real_lambda_sweep.csv"))
 
 # Get unique Pareto points (best RMSE for each n_terms)
 pareto_n = Int[]
@@ -71,8 +72,8 @@ fig = plot_scatter(pareto_n, pareto_rmse;
 
 # Mark the validation candidate selected by the one-standard-error rule.  Its
 # full-training refit can contain a different number of terms.
-selected_terms = count(!iszero, CSV.read(
-    joinpath(DATA_DIR, "real_sindy_discovery_coefficients.csv"), DataFrame,
+selected_terms = count(!iszero, read_table(
+    joinpath(DATA_DIR, "real_sindy_discovery_coefficients.csv"),
 ).coefficient)
 selected_rows = filter(row -> row.selected, sweep)
 nrow(selected_rows) == 1 || error("lambda sweep must contain exactly one selected row")
@@ -92,9 +93,9 @@ println("  Saved: fig_results_pareto_real.pdf")
 # Figure 2: Column-normalized coefficients with empirical subsample spread
 # ============================================================
 println("--- Figure: Normalized coefficients with empirical subsample spread ---")
-ensemble = CSV.read(joinpath(DATA_DIR, "real_ensemble_inclusion.csv"), DataFrame)
-discovery = CSV.read(joinpath(DATA_DIR, "real_sindy_discovery_coefficients.csv"), DataFrame)
-design_norms = CSV.read(joinpath(DATA_DIR, "real_design_column_norms.csv"), DataFrame)
+ensemble = read_table(joinpath(DATA_DIR, "real_ensemble_inclusion.csv"))
+discovery = read_table(joinpath(DATA_DIR, "real_sindy_discovery_coefficients.csv"))
+design_norms = read_table(joinpath(DATA_DIR, "real_design_column_norms.csv"))
 
 # Filter to terms with inclusion > 0.5
 active_mask = ensemble.inclusion_probability .> 0.5
@@ -168,7 +169,7 @@ println("  Saved: fig_results_real_coefficients.pdf")
 # Figure 3: May 2024 Superstorm Reconstruction (Hero Figure)
 # ============================================================
 println("--- Figure: May 2024 Superstorm ---")
-may = CSV.read(joinpath(DATA_DIR, "may2024_reconstruction.csv"), DataFrame)
+may = read_table(joinpath(DATA_DIR, "may2024_reconstruction.csv"))
 
 # title="" suppresses PlotlySupply's default package-name title, which its
 # subplot constructor otherwise applies as a visible figure title.
@@ -264,7 +265,7 @@ println("  Saved: fig_results_real_ensemble.pdf")
 # Figure 5: Cross-Cycle Generalization
 # ============================================================
 println("--- Figure: Cross-Cycle ---")
-cross = CSV.read(joinpath(DATA_DIR, "cross_cycle_metrics.csv"), DataFrame)
+cross = read_table(joinpath(DATA_DIR, "cross_cycle_metrics.csv"))
 
 # Compute mean RMSE by experiment × model
 experiments = ["C20-22->C23", "even->odd", "C20-23->C25"]
@@ -332,7 +333,7 @@ println("  Saved: fig_results_cross_cycle.pdf")
 # Figure 6: Phase-Dependent Coefficients (Real Data)
 # ============================================================
 println("--- Figure: Phase-Dependent Coefficients ---")
-phase_coef = CSV.read(joinpath(DATA_DIR, "phase_dependent_real_coefficients.csv"), DataFrame)
+phase_coef = read_table(joinpath(DATA_DIR, "phase_dependent_real_coefficients.csv"))
 
 phases = ["quiet", "main", "recovery"]
 phase_labels = ["Quiet", "Main Phase", "Recovery"]
@@ -396,7 +397,7 @@ println("  Saved: fig_results_phase_discovery.pdf")
 # Figure 7: Coupled Dst-AE Cross-Index Terms
 # ============================================================
 println("--- Figure: Coupled Cross-Index ---")
-coupled = CSV.read(joinpath(DATA_DIR, "coupled_coefficients.csv"), DataFrame)
+coupled = read_table(joinpath(DATA_DIR, "coupled_coefficients.csv"))
 
 # Extract cross-index terms
 dst_eq = filter(row -> row.equation == "dDst_star/dt", coupled)

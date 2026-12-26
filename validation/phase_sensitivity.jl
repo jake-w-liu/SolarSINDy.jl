@@ -2,7 +2,7 @@
 # Canonical phase-threshold sensitivity with independent storm-level selection.
 
 using SolarSINDy
-using CSV, DataFrames, Dates, Statistics, Random
+using DataFrames, Dates, Statistics, Random
 
 isdefined(@__MODULE__, :_select_phase_lambda) ||
     include(joinpath(@__DIR__, "phase_dependent_discovery.jl"))

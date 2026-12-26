@@ -9,7 +9,7 @@
 # The residual distribution is fixed from the historical calibration sample; it is not updated
 # online, is not a per-issue coverage guarantee, and is not served by the package API.
 
-using JSON3, Statistics, Dates
+using JSON, Statistics, Dates
 
 const _FORECASTER = Dict{String,Any}()
 const _FORECASTER_LOCK = ReentrantLock()
@@ -79,7 +79,7 @@ function load_forecaster(; station::AbstractString = "FRD")
         path = joinpath(@__DIR__, "..", "models", "forecaster_$(station).json")
         isfile(path) || return nothing
         try
-            artifact = JSON3.read(read(path, String))
+            artifact = JSON.parse(read(path, String))
             _valid_forecaster_artifact(artifact, station) || begin
                 @warn "forecaster artifact failed schema validation" station
                 return nothing

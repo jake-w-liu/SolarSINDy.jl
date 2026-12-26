@@ -2,11 +2,11 @@
 
 module SuperlearnerLiveCalibration
 
-using CSV
 using DataFrames
 using Dates
 using SHA
 using Statistics
+using SolarSINDy: read_table, write_table
 import SolarSINDy
 
 export CandidateSpec, EXACT_SUPERLEARNER_IDENTITY, EXACT_SUPERLEARNER_MANIFEST_SHA256,
@@ -226,7 +226,7 @@ function canonical_live_rows(df::DataFrame; identity::AbstractString=EXACT_SUPER
 end
 
 canonical_live_rows(path::AbstractString; kwargs...) =
-    canonical_live_rows(CSV.read(path, DataFrame); kwargs...)
+    canonical_live_rows(read_table(path); kwargs...)
 
 function _tail(history::Vector{Float64}, window::Int)
     first_index = max(1, length(history) - window + 1)
@@ -382,7 +382,7 @@ function replay_candidates(input::DataFrame; specs::Vector{CandidateSpec}=candid
 end
 
 replay_candidates(path::AbstractString; kwargs...) =
-    replay_candidates(CSV.read(path, DataFrame); kwargs...)
+    replay_candidates(read_table(path); kwargs...)
 
 function _metrics(df::DataFrame)
     n = nrow(df)
@@ -528,7 +528,7 @@ function run_study(input_path::AbstractString, output_dir::AbstractString;
     input_sha = _sha256_file(input_path)
     expected_sha === nothing || lowercase(String(expected_sha)) == input_sha ||
         error("live-log snapshot SHA-256 mismatch: expected $(lowercase(String(expected_sha))), got $input_sha")
-    source = CSV.read(input_path, DataFrame)
+    source = read_table(input_path)
     rows = canonical_live_rows(source)
     replay = replay_candidates(source; specs, warmup, coverage)
     tables = summarize_candidates(replay)
@@ -537,17 +537,17 @@ function run_study(input_path::AbstractString, output_dir::AbstractString;
     digest = spec === nothing ? "" : _candidate_digest(spec, warmup, coverage)
 
     mkpath(output_dir)
-    CSV.write(joinpath(output_dir, "canonical_rows.csv"), rows)
-    CSV.write(joinpath(output_dir, "replay.csv"), replay)
-    CSV.write(joinpath(output_dir, "candidate_summary.csv"), tables.summary)
-    CSV.write(joinpath(output_dir, "candidate_by_step.csv"), tables.by_step)
+    write_table(joinpath(output_dir, "canonical_rows.csv"), rows)
+    write_table(joinpath(output_dir, "replay.csv"), replay)
+    write_table(joinpath(output_dir, "candidate_summary.csv"), tables.summary)
+    write_table(joinpath(output_dir, "candidate_by_step.csv"), tables.by_step)
     receipt = DataFrame(
         input_path=[abspath(input_path)], input_sha256=[input_sha],
         exact_identity=[EXACT_SUPERLEARNER_IDENTITY], canonical_rows=[nrow(rows)],
         target_coverage=[coverage], warmup=[warmup], selected_candidate=[something(winner, "")],
         selected_config_sha256=[digest], decision=[winner === nothing ? "NO_SHADOW_WINNER" : "SHADOW_ONLY"],
     )
-    CSV.write(joinpath(output_dir, "receipt.csv"), receipt)
+    write_table(joinpath(output_dir, "receipt.csv"), receipt)
     _write_report(joinpath(output_dir, "DECISION.md"), input_path, input_sha, rows,
                   tables.summary, tables.by_step, winner, digest)
     return (; rows, replay, summary=tables.summary, by_step=tables.by_step,

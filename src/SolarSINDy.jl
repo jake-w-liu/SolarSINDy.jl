@@ -14,17 +14,12 @@ using DataFrames
 using Dates
 using FileWatching: Pidfile
 
+include("tables.jl")
 include("utils.jl")
 include("library.jl")
 include("baselines.jl")
 include("lund_dst_2002.jl")
 export LundDst2002
-include("completed_minute_replay.jl")
-export CompletedMinuteReplay
-include("completed_source_dbdt/CompletedSourceDBDT.jl")
-export CompletedSourceDBDT
-include("completed_source_dbdt/CompletedSelectionPrimitives.jl")
-export CompletedSelectionPrimitives
 include("data.jl")
 include("sindy.jl")
 include("storm_selection.jl")
@@ -35,23 +30,15 @@ include("metrics.jl")
 include("performance_statistics.jl")
 include("forecast.jl")
 include("operational_artifacts.jl")
-include("static_stack_history.jl")
 include("static_stack.jl")
-include("static_stack_residual.jl")
-include("static_stack_boost.jl")
-include("static_stack_driver.jl")
-include("static_stack_arrival.jl")
-include("static_stack_core_path.jl")
-include("static_stack_error_state.jl")
-include("static_stack_error_exogenous.jl")
 include("conformal.jl")
-include("static_stack_shadow_chain.jl")
 include("assimilation.jl")
 include("alarm.jl")
 include("realtime.jl")
 include("monitor.jl")
 include("analog_features.jl")
 include("analog.jl")
+include("boosted_trees.jl")
 include("analog_gbm.jl")
 include("static_stack_serving.jl")
 include("analog_stats.jl")
@@ -62,54 +49,10 @@ include("cme_storm_odds/CMEStormOdds.jl")
 include("cme_storm_odds/LiveInputs.jl")
 include("ground_rates/GroundRate.jl")
 export CMEStormOdds, LiveInputs, GroundRate
-include("interval_mean_forecaster/IntervalMeanForecaster.jl")
-export IntervalMeanForecaster
-include("duration_conditioned_forcing.jl")
-export DurationConditionedForcing
-include("duration_current_state_stream.jl")
-include("matched_gbm_primitives/MatchedGBMPrimitives342.jl")
-export DurationCurrentStateStream
-include("duration_point_training.jl")
-export DurationPointTraining
-include("duration_point_artifacts.jl")
-export DurationPointArtifacts
-include("archive_format/ArchiveFormatParsers.jl")
-export ArchiveFormatParsers
-include("archive_format/ArchiveFormatAudit.jl")
-export ArchiveFormatAudit
-include("archive_format/ArchiveSourceCatalog.jl")
-export ArchiveSourceCatalog
-include("archive_format/ArchiveCatalogAudit.jl")
-export ArchiveCatalogAudit
-include("archive_format/ArchiveCompletedWindows.jl")
-export ArchiveCompletedWindows
-include("archive_format/ArchiveCompletedWindowAudit.jl")
-export ArchiveCompletedWindowAudit
-include("archive_format/ArchiveCatalogSourceJob.jl")
-export ArchiveCatalogSourceJob
-include("archive_format/ArchiveCatalogCases.jl")
-export ArchiveCatalogCases
-include("archive_format/ArchiveCatalogSnapshotValues.jl")
-include("archive_format/ArchiveCatalogSnapshotFilesystem.jl")
-include("archive_format/ArchiveCatalogCaseComparison.jl")
-export ArchiveCatalogCaseComparison
-include("archive_format/ArchiveCatalogCaseAuthority.jl")
-include("archive_format/ArchiveCatalogCaseJob.jl")
-include("archive_format/ArchiveCatalogCaseReader.jl")
-export ArchiveCatalogCaseReader
-include("archive_point_models/ArchivePointNumericTrees.jl")
-export ArchivePointNumericTrees
-include("archive_point_models/ArchiveClassicPointModels.jl")
-export ArchiveClassicPointModels
-include("archive_point_models/ArchiveLockedMixed8Ridge.jl")
-export ArchiveLockedMixed8Ridge
-include("archive_point_models/ArchiveSourceBoundPointFit.jl")
-export ArchiveSourceBoundPointFit
-include("archive_point_models/ArchiveSelectedPointBindings.jl")
-export ArchiveSelectedPointBindings
-export ArchiveCatalogCaseJob
 
-export # Utils
+export # Tables
+       read_table, write_table,
+       # Utils
        numerical_derivative, smooth_moving_average, pressure_correct_dst,
        halfwave_rectify, imf_clock_angle, get_data_dir,
        # Canonical Dst*/pressure helpers
@@ -158,139 +101,12 @@ export # Utils
        operational_core_artifacts, operational_calibration_artifacts,
        validate_operational_core_artifacts, load_operational_core,
        init_operational_forecast, operational_core_forecast,
-       # Operational static stack-M1 causal sparse-history core
-       STATIC_STACK_HISTORY_TERMS,
-       STATIC_STACK_HISTORY_SUPPORTED_ANCHOR_LAGS,
-       STATIC_STACK_HISTORY_SCHEMA_VERSION,
-       STATIC_STACK_HISTORY_DEFAULT_COUPLING_BOUND_MVM,
-       StaticStackHistoryDriver, StaticStackHistoryState,
-       StaticStackHistoryArtifact,
-       static_stack_history_rho, static_stack_history_coupling,
-       static_stack_history_memory, static_stack_history_features,
-       static_stack_history_derivative, static_stack_history_step,
-       init_static_stack_history_state, static_stack_history_rollout,
-       fit_static_stack_history, static_stack_history_sha256,
-       write_static_stack_history, read_static_stack_history,
        # Operational static stack constrained stack
        STATIC_STACK_COMPONENTS, DEFAULT_STATIC_STACK_COMPONENT_COLUMNS,
        StaticStackCell, StaticStack,
        static_stack_regime, fit_static_stack,
        static_stack_predict, score_static_stack,
        write_static_stack, read_static_stack,
-       # Operational static stack secondary residual
-       STATIC_STACK_RESIDUAL_FEATURES,
-       STATIC_STACK_RESIDUAL_RIDGE_GRID,
-       STATIC_STACK_RESIDUAL_TOP_K_GRID,
-       StaticStackResidualCell, StaticStackResidualCore,
-       fit_static_stack_residual, static_stack_residual_predict,
-       score_static_stack_residual,
-       write_static_stack_residual, read_static_stack_residual,
-       # Operational static stack portable boosted residual
-       STATIC_STACK_BOOST_FEATURES,
-       STATIC_STACK_BOOST_SUPPORTED_MODEL_STEPS,
-       STATIC_STACK_BOOST_SCHEMA_VERSION,
-       StaticStackBoostArtifact,
-       extract_static_stack_boost, fit_static_stack_boost,
-       static_stack_boost_raw_predict, static_stack_boost_predict,
-       score_static_stack_boost,
-       write_static_stack_boost, read_static_stack_boost,
-       # Operational static stack-M2 sparse driver continuation
-       STATIC_STACK_DRIVER_STATES, STATIC_STACK_DRIVER_LAGS,
-       STATIC_STACK_DRIVER_CADENCE_MINUTES,
-       STATIC_STACK_DRIVER_ROLLOUT_STEPS,
-       STATIC_STACK_DRIVER_STABILITY_TOLERANCE,
-       STATIC_STACK_DRIVER_RIDGE_GRID,
-       STATIC_STACK_DRIVER_THRESHOLD_GRID,
-       StaticStackDriverArtifact,
-       fit_static_stack_driver,
-       static_stack_driver_coefficients,
-       static_stack_driver_support,
-       static_stack_driver_companion,
-       static_stack_driver_spectral_radius,
-       static_stack_driver_rollout,
-       static_stack_driver_sha256,
-       write_static_stack_driver, read_static_stack_driver,
-       # Operational static stack-M2 receipt transport and arrival queue
-       STATIC_STACK_ARRIVAL_PAIR_SCHEMA_VERSION,
-       STATIC_STACK_ARRIVAL_SCHEMA_VERSION,
-       STATIC_STACK_ARRIVAL_PATH_SCHEMA_VERSION,
-       STATIC_STACK_ARRIVAL_PATH_GATE_STATUS,
-       STATIC_STACK_ARRIVAL_CADENCE_MINUTES,
-       STATIC_STACK_ARRIVAL_TRAILING_MINUTES,
-       STATIC_STACK_ARRIVAL_HISTORY_ROWS,
-       STATIC_STACK_ARRIVAL_PATH_STEPS,
-       STATIC_STACK_ARRIVAL_MIN_DELAY_MINUTES,
-       STATIC_STACK_ARRIVAL_MAX_DELAY_MINUTES,
-       STATIC_STACK_ARRIVAL_MAX_FRESHNESS_MINUTES,
-       STATIC_STACK_ARRIVAL_X_REF_GSE_KM,
-       STATIC_STACK_ARRIVAL_INERTIAL_SINDY_COMPATIBILITY_DISTANCE_KM,
-       StaticStackArrivalBin, StaticStackArrivalQueue,
-       StaticStackArrivalPathStep, StaticStackArrivalPath,
-       build_static_stack_arrival_queue,
-       static_stack_arrival_history,
-       static_stack_arrival_sha256,
-       verify_static_stack_arrival_queue,
-       build_static_stack_arrival_path,
-       static_stack_arrival_path_matrix,
-       static_stack_arrival_path_sha256,
-       verify_static_stack_arrival_path,
-       # Operational static stack M2-to-frozen-core path
-       STATIC_STACK_CORE_PATH_SCHEMA_VERSION,
-       STATIC_STACK_CORE_PATH_HOURS,
-       STATIC_STACK_CORE_PATH_SUBSTEPS_PER_HOUR,
-       STATIC_STACK_CORE_PATH_SUPPORTED_MODEL_STEPS,
-       static_stack_hourly_drivers,
-       static_stack_core_path_forecast,
-       # Operational static stack-M3 causal error-state control
-       STATIC_STACK_ERROR_LAGS_H,
-       STATIC_STACK_ERROR_SUPPORTED_MODEL_STEPS,
-       STATIC_STACK_ERROR_MAX_SPECTRAL_RADIUS,
-       StaticStackH1Innovation, static_stack_h1_innovation,
-       StaticStackErrorHistory, static_stack_matured_h1_history,
-       StaticStackErrorStateArtifact,
-       fit_static_stack_error_state,
-       static_stack_error_state_predict,
-       static_stack_error_state_sha256,
-       write_static_stack_error_state, read_static_stack_error_state,
-       # Operational static stack-M3 full exogenous error model
-       STATIC_STACK_ERROR_EXOGENOUS_LAGS_H,
-       STATIC_STACK_ERROR_EXOGENOUS_TEMPORAL_VARIABLES,
-       STATIC_STACK_ERROR_EXOGENOUS_DRIVER_FEATURES,
-       STATIC_STACK_ERROR_EXOGENOUS_FEATURES,
-       STATIC_STACK_ERROR_EXOGENOUS_GROUPS,
-       STATIC_STACK_ERROR_EXOGENOUS_FEATURE_GROUPS,
-       STATIC_STACK_ERROR_EXOGENOUS_SUPPORTED_MODEL_STEPS,
-       STATIC_STACK_ERROR_EXOGENOUS_RIDGE_GRID,
-       STATIC_STACK_ERROR_EXOGENOUS_THRESHOLD_GRID,
-       STATIC_STACK_ERROR_EXOGENOUS_MAX_SPECTRAL_RADIUS,
-       StaticStackErrorExogenousIssue,
-       StaticStackErrorExogenousFeatures,
-       StaticStackErrorExogenousFitRow,
-       StaticStackErrorExogenousArtifact,
-       static_stack_error_exogenous_features,
-       fit_static_stack_error_exogenous,
-       static_stack_error_exogenous_predict,
-       static_stack_error_exogenous_sha256,
-       write_static_stack_error_exogenous,
-       read_static_stack_error_exogenous,
-       # Operational static stack checksum-bound shadow chain
-       STATIC_STACK_SHADOW_SCHEMA_VERSION,
-       STATIC_STACK_SHADOW_PRODUCT_VERSION,
-       STATIC_STACK_SHADOW_SUPPORTED_HORIZONS_H,
-       STATIC_STACK_SHADOW_DEFAULT_FEATURE_SCHEMA,
-       StaticStackShadowBindings,
-       StaticStackBaseCenterForecast,
-       StaticStackShadowChainArtifact,
-       static_stack_regular_file_sha256,
-       static_stack_core_sha256,
-       static_stack_conformal_sha256,
-       static_stack_base_center_sha256,
-       validate_static_stack_shadow_chain,
-       static_stack_shadow_research_predict,
-       static_stack_shadow_predict,
-       static_stack_shadow_chain_sha256,
-       write_static_stack_shadow_chain,
-       read_static_stack_shadow_chain,
        # Conformal UQ
        ConformalCalibration, ConformalStratum, fit_conformal,
        conformal_stratum, conformal_halfwidth, conformal_interval,
@@ -323,7 +139,7 @@ export # Utils
        GBM_EVOTREES_VERSION, GBM_DEFAULT_SEED,
        DIRECT_GBM_DST_LAG_HOURS, DIRECT_GBM_VBS_LAG_STEPS,
        DIRECT_GBM_EXTRA_FEATURE_NAMES, DIRECT_GBM_FEATURE_COUNT,
-       gbm_fit, gbm_predict, gbm_save, gbm_load,
+       BoostedTrees, gbm_fit, gbm_predict, gbm_save, gbm_load,
        direct_gbm_extra_features, direct_gbm_feature_names,
        direct_gbm_features, gbm_driver_targets,
        # Operational analog ensemble confirmatory inference primitives

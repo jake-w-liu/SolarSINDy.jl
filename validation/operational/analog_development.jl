@@ -48,7 +48,7 @@ function _analog_guard_selection_contract(outdir::AbstractString; rewrite_select
     path = joinpath(outdir, ANALOG_DEV_SELECTION_JSON)
     isfile(path) || return nothing
     record = try
-        JSON3.read(read(path, String))
+        JSON.parse(read(path, String))
     catch
         return nothing
     end
@@ -198,7 +198,7 @@ function run_analog_development(; smoke::Bool=false, rewrite_selection::Bool=fal
     # on RMSE alone and stamps the bypass into the manifest and the report.
     selected = analog_select(candidates; require_guards=!plan.smoke)
     analog_manifest!(manifest, "selection", "guards_required", plan.smoke ? 0 : 1, "")
-    CSV.write(joinpath(plan.outdir, "selection_trace.csv"),
+    write_table(joinpath(plan.outdir, "selection_trace.csv"),
               DataFrame(analog_selection_rows(candidates, selected)))
     selected === nothing && begin
         analog_write_manifest(joinpath(plan.outdir, "dev_manifest.csv"), manifest, ctx)
@@ -222,7 +222,7 @@ function run_analog_development(; smoke::Bool=false, rewrite_selection::Bool=fal
         (fallback[i] && ctx.anchors.present[i, slot]) || continue
         lat_centers[i, slot] = ctx.anchors.served[i, slot]
     end
-    CSV.write(joinpath(plan.outdir, "lat_weights.csv"), DataFrame(lat.table))
+    write_table(joinpath(plan.outdir, "lat_weights.csv"), DataFrame(lat.table))
     lat_params = Dict{String,Any}(
         "base_config" => selected.base_id, "safeguards" => selected.safeguards,
         "lat_weights" => lat.weights,
@@ -295,7 +295,7 @@ function run_analog_development(; smoke::Bool=false, rewrite_selection::Bool=fal
             guard_failures=chosen === nothing ? "identity" : chosen[1],
         ))
     end
-    CSV.write(joinpath(plan.outdir, "e_layer_audit.csv"), DataFrame(audit))
+    write_table(joinpath(plan.outdir, "e_layer_audit.csv"), DataFrame(audit))
     final_params = Dict{String,Any}(
         "base_config" => selected.base_id, "safeguards" => selected.safeguards,
         "lat_weights" => lat.weights,
@@ -309,7 +309,7 @@ function run_analog_development(; smoke::Bool=false, rewrite_selection::Bool=fal
 
     # ---- Summary, report, manifest ----
     all_metrics = vcat(candidate_metrics, comparator_metrics, lat_metrics, final_metrics)
-    CSV.write(joinpath(plan.outdir, "dev_summary.csv"), DataFrame(all_metrics))
+    write_table(joinpath(plan.outdir, "dev_summary.csv"), DataFrame(all_metrics))
     selection_record = Dict{String,Any}(
         "plan" => plan.label,
         "selected_config" => selected.id,
@@ -317,7 +317,7 @@ function run_analog_development(; smoke::Bool=false, rewrite_selection::Bool=fal
         "family" => selected.family,
         "safeguards" => selected.safeguards,
         "k" => selected.k == typemax(Int) ? nothing : selected.k,
-        "params" => JSON3.read(String(first(r for r in candidate_metrics
+        "params" => JSON.parse(String(first(r for r in candidate_metrics
                                            if r.config == selected.id).params_json)),
         "mean_rmse_steps_2_3_6_nt" => selected.mean_rmse_nt,
         "lat_weights" => lat.weights,
@@ -330,7 +330,7 @@ function run_analog_development(; smoke::Bool=false, rewrite_selection::Bool=fal
         "code_sha256" => ctx.code_sha,
     )
     open(joinpath(plan.outdir, ANALOG_DEV_SELECTION_JSON), "w") do io
-        JSON3.pretty(io, selection_record)
+        JSON.json(io, selection_record; pretty=true)
     end
     _analog_write_dev_report(ctx, plan, candidates, selected, lat, audit, all_metrics)
     analog_manifest!(manifest, "seconds", "total", time() - total_started, "")

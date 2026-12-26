@@ -2,7 +2,7 @@
 # Canonical coupled Dst*-AE discovery and matched-cohort outer evaluation.
 
 using SolarSINDy
-using CSV, DataFrames, Dates, Statistics, Random, LinearAlgebra, SHA
+using DataFrames, Dates, Statistics, Random, LinearAlgebra, SHA
 
 isdefined(@__MODULE__, :validation_output_paths) ||
     include(joinpath(@__DIR__, "output_paths.jl"))

@@ -19,9 +19,9 @@
 # re-baselining, and so an outage that spans a restart is not re-read as a cold start.
 #
 # Config: SWM_WEBHOOK_URL (empty = disabled), SWM_ALERT_STATE (optional state-file override).
-# Depends on HTTP, JSON3, Dates.
+# Depends on HTTP, JSON, Dates.
 
-using HTTP, JSON3, Dates
+using HTTP, JSON, Dates
 
 # A stale status (issue time beyond the staleness threshold, or an expired cycle) must not
 # escalate the webhook: its threat reflects a forecast issued hours-to-days ago, not now.
@@ -156,7 +156,7 @@ function _load_alert_state!(state_path::AbstractString; read_fn::Function=read)
         _ALERT_STATE_LOADED[] && return nothing
         if !isempty(state_path) && isfile(state_path)
             try
-                d = JSON3.read(read_fn(state_path, String))
+                d = JSON.parse(read_fn(state_path, String))
                 lvl = get(d, :level, nothing)
                 if lvl isa Integer
                     _LAST_ALERT_LEVEL[] = Int(lvl)
@@ -197,7 +197,7 @@ function _persist_alert_state(state_path::AbstractString, level::Int, stale::Boo
         tmp = state_path * ".tmp"
         seen = _SEEN_DATA[]
         open(tmp, "w") do io
-            JSON3.write(io, (level = level, stale = stale, seen_data = seen,
+            JSON.json(io, (level = level, stale = stale, seen_data = seen,
                              raised_inputs = _raised_levels(),
                              updated_utc = string(now(UTC)) * "Z"))
         end
@@ -340,7 +340,7 @@ function maybe_notify!(state; url::AbstractString = get(ENV, "SWM_WEBHOOK_URL", 
                    "stale" => cur_stale, "kind" => string(kind),
                    "previous_level" => prev_level, "time_utc" => now_utc)
     try
-        post_fn(url, ["Content-Type" => "application/json"], JSON3.write(payload))
+        post_fn(url, ["Content-Type" => "application/json"], JSON.json(payload))
         commit!(cur_level, cur_stale)     # commit only on successful delivery
         return (fired = true, level = cur_level, stale = cur_stale, kind = string(kind),
                 previous_level = prev_level, message = msg)

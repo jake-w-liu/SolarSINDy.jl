@@ -1,5 +1,6 @@
 module TestVersionedShadowTrials
-using Test,Dates,CSV,DataFrames,JSON3,SHA,TOML
+using Test, Dates, DataFrames, JSON, SHA, TOML
+using SolarSINDy: write_table
 module Producer
 include(joinpath(@__DIR__,"..","examples","live_forecast_verify.jl"))
 end
@@ -14,7 +15,7 @@ include(joinpath(@__DIR__,"..","examples","live_monitor.jl"))
 end
 const A=Auditor.SuperlearnerLiveClaimAudit
 const T=Producer.CalibrationShadowTrials
-const fixture=JSON3.read(read(joinpath(@__DIR__,"versioned_shadow_trial_oracle.json")),Dict{String,Any})
+const fixture=JSON.parse(read(joinpath(@__DIR__,"versioned_shadow_trial_oracle.json")); dicttype=Dict{String,Any})
 struct NoAcquisitionPrepared end
 Base.getproperty(::NoAcquisitionPrepared,::Symbol)=error("pre-start rejection must precede prepared input access")
 
@@ -99,7 +100,7 @@ end
             future=source_rows(trial,1;start=issue-Minute(30),step=1)
             future.observation_dst_nt .= 20_000.0
             contaminated=vcat(old,prestart,wrong_digest,wrong_manifest,foreign,future,own;cols=:union)
-            CSV.write(log,contaminated)
+            write_table(log,contaminated)
             result=Producer._superlearner_calibration_shadow_from_log(log,-10.0,-12.0,-7.0,1,cutoff,issue;shadow_trial=trial)
             @test result.status==row["status"]
             @test result.history_n==row["residual_count"]
@@ -111,19 +112,19 @@ end
                 @test ismissing(result.location)&&ismissing(result.lo)&&ismissing(result.hi)
             end
         end
-        own=source_rows(trial,35;step=2);CSV.write(log,own)
+        own=source_rows(trial,35;step=2);write_table(log,own)
         result=Producer._superlearner_calibration_shadow_from_log(log,-10.0,-12.0,-7.0,2,cutoff,issue;shadow_trial=trial)
         @test result.location==fixture["step2"]["location"]
         @test isapprox(result.lo,fixture["step2"]["lo"];rtol=0,atol=1e-12)
         @test isapprox(result.hi,fixture["step2"]["hi"];rtol=0,atol=1e-12)
-        revised=copy(own);revised.observation_dst_nt .= 10_000.0;CSV.write(log,revised)
+        revised=copy(own);revised.observation_dst_nt .= 10_000.0;write_table(log,revised)
         @test Producer._superlearner_calibration_shadow_from_log(log,-10.0,-12.0,-7.0,2,cutoff,issue;
             shadow_trial=trial,dst_times=DateTime.(own.target_time_utc),dst_vals=own.observation_dst_nt)==result
         before=Producer._superlearner_calibration_shadow_from_log(log,-10.0,-12.0,-7.0,2,cutoff,trial.start_utc-Millisecond(1);shadow_trial=trial)
         @test before.status=="unavailable:trial_not_started"
-        duplicated=vcat(own,own[end:end,:]);CSV.write(log,duplicated)
+        duplicated=vcat(own,own[end:end,:]);write_table(log,duplicated)
         @test Producer._superlearner_calibration_shadow_from_log(log,-10.0,-12.0,-7.0,2,cutoff,issue;shadow_trial=trial)==result
-        duplicated.observation_dst_nt[end]+=1;CSV.write(log,duplicated)
+        duplicated.observation_dst_nt[end]+=1;write_table(log,duplicated)
         @test Producer._superlearner_calibration_shadow_from_log(log,-10.0,-12.0,-7.0,2,cutoff,issue;shadow_trial=trial).status=="unavailable:history_error"
     end
 end
@@ -135,7 +136,7 @@ end
         log=joinpath(dir,"live_forecast_log.csv")
         old=source_rows(T.LEGACY_A3,1;start=trial.start_utc-Hour(100))
         old.superlearner_manifest_sha256 .= trial.served_manifest_sha256
-        CSV.write(log,old)
+        write_table(log,old)
         original=read(log)
         @test length(A.prospective_status(old;bootstrap_reps=100).integrity.violations)==fixture["old_snapshot_findings_preserved"]
         @test_throws Exception T.verify_legacy_seal(log,trial)
@@ -151,7 +152,7 @@ end
         legacy_output=joinpath(dir,"superlearner_live_claim_status.json")
         write(legacy_output,"unchanged legacy output")
         own=source_rows(trial,35)
-        CSV.write(log,vcat(old,own;cols=:union))
+        write_table(log,vcat(old,own;cols=:union))
         status=A.run_trial_claim_audit(log,trial;bootstrap_reps=100)
         @test status.integrity.gate_pass
         @test status.integrity.canonical_rows==35
@@ -200,12 +201,12 @@ end
         # Historical display authenticates its frozen snapshot, not today's
         # mutable pre-start scoring rows. Legitimate revisions do not reseal it.
         revised_old=copy(old);revised_old.observation_dst_nt .= -999.0
-        CSV.write(log,vcat(revised_old,own;cols=:union))
+        write_table(log,vcat(revised_old,own;cols=:union))
         @test A.run_trial_claim_audit(log,trial;bootstrap_reps=100).integrity.gate_pass
-        CSV.write(log,own)
+        write_table(log,own)
         @test A.run_trial_claim_audit(log,trial;bootstrap_reps=100).integrity.gate_pass
         @test T.digest.(sealed)==hashes
-        CSV.write(log,vcat(old,own;cols=:union))
+        write_table(log,vcat(old,own;cols=:union))
         A.run_trial_claim_audit(log,trial;bootstrap_reps=100)
         bad=source_rows(trial,1;start=trial.start_utc-Millisecond(1))
         @test !A.prospective_status(bad;trial,bootstrap_reps=100).integrity.gate_pass
@@ -214,21 +215,21 @@ end
         bad=source_rows(trial,1);bad.issue_time_utc[1]="not-a-time"
         @test !A.prospective_status(bad;trial,bootstrap_reps=100).integrity.gate_pass
         # Freshness is literal test evidence, not an activation of the synthetic protocol.
-        report=JSON3.read(read(paths.status),Dict{String,Any})
+        report=JSON.parse(read(paths.status); dicttype=Dict{String,Any})
         reference=DateTime(2027,1,3)
         report["generated_utc"]=string(reference)*"Z"
-        write(paths.status,JSON3.write(report))
+        write(paths.status,JSON.json(report))
         payload=Dashboard.versioned_shadow_status_payload(log;trial,reference)
         @test payload.calibration_shadow_trial.available
         @test length(payload.calibration_shadow_trial.legacy.assessment.integrity.violations)==1
         @test payload.calibration_shadow_trial.legacy.historical
         @test !Dashboard.versioned_shadow_status_payload(log;trial,reference=reference+Minute(181)).calibration_shadow_trial.available
         for field in ("shadow_identity","shadow_config_sha256","served_manifest_sha256")
-            saved=report[field];report[field]="incorrect";write(paths.status,JSON3.write(report))
+            saved=report[field];report[field]="incorrect";write(paths.status,JSON.json(report))
             @test !Dashboard.versioned_shadow_status_payload(log;trial,reference).calibration_shadow_trial.available
             report[field]=saved
         end
-        report["marginal"]["claim_ready"]=true;write(paths.status,JSON3.write(report))
+        report["marginal"]["claim_ready"]=true;write(paths.status,JSON.json(report))
         @test !Dashboard.versioned_shadow_status_payload(log;trial,reference).calibration_shadow_trial.available
         report["marginal"]["claim_ready"]=false
         backups=read.(sealed)
@@ -236,19 +237,19 @@ end
         clean_old=copy(old);clean_old.superlearner_manifest_sha256 .= T.LEGACY_A3.served_manifest_sha256
         clean=A.prospective_status(clean_old;bootstrap_reps=100)
         @test isempty(clean.integrity.violations)
-        CSV.write(seal.source,clean_old);write(seal.assessment,JSON3.write(clean));write(seal.report,A._report(clean))
+        write_table(seal.source,clean_old);write(seal.assessment,JSON.json(clean));write(seal.report,A._report(clean))
         for (key,path) in (("source",seal.source),("assessment",seal.assessment),("report",seal.report))
             receipt[key*"_sha256"]=T.digest(path)
         end
         receipt["legacy_integrity_findings"]=0
         open(seal.receipt,"w") do io;TOML.print(io,receipt;sorted=true);end
-        report["legacy_seal_sha256"]=T.digest(seal.receipt);write(paths.status,JSON3.write(report))
+        report["legacy_seal_sha256"]=T.digest(seal.receipt);write(paths.status,JSON.json(report))
         @test trial.config_sha256==fixture["config_sha256"]
         @test_throws Exception T.verify_legacy_seal(log,trial)
         @test !Dashboard.versioned_shadow_status_payload(log;trial,reference).calibration_shadow_trial.available
         for (path,bytes) in zip(sealed,backups);write(path,bytes);end
         @test T.digest.(sealed)==hashes
-        report["legacy_seal_sha256"]="0"^64;write(paths.status,JSON3.write(report))
+        report["legacy_seal_sha256"]="0"^64;write(paths.status,JSON.json(report))
         @test !Dashboard.versioned_shadow_status_payload(log;trial,reference).calibration_shadow_trial.available
         source_bytes=read(seal.source);write(seal.source,"changed source")
         @test_throws Exception T.verify_legacy_seal(log,trial)
@@ -274,9 +275,9 @@ end
         log=joinpath(dir,"live_forecast_log.csv")
         old=source_rows(T.LEGACY_A3,1;start=DateTime(2020))
         old.superlearner_manifest_sha256 .= trial.served_manifest_sha256
-        CSV.write(log,old)
+        write_table(log,old)
         seal=A.seal_legacy_trial!(log,trial;reference=DateTime(2000,1,2),bootstrap_reps=100)
-        assessment=JSON3.read(read(seal.assessment))
+        assessment=JSON.parse(read(seal.assessment))
         @test T.utc_time(assessment.generated_utc)<=T.utc_time(seal.sealed_utc)
         bound=T.bind_legacy_seal(trial,seal.receipt_sha256)
         @test T.verify_legacy_seal(log,bound).receipt_sha256==seal.receipt_sha256

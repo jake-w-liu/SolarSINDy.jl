@@ -22,10 +22,9 @@
 # Run from the package root. This file defines only; it has no side effects
 # beyond loading the replay chain and the base-table helpers.
 
-using CSV
 using DataFrames
 using Dates
-using JSON3
+using JSON
 using LinearAlgebra
 using Logging
 using Printf
@@ -495,7 +494,7 @@ function analog_check_wind_lead(table_path::AbstractString; lead::Integer=WIND_L
     manifest = joinpath(dirname(abspath(table_path)), "analog_base_manifest.csv")
     built = 0.0
     if isfile(manifest)
-        rows = CSV.read(manifest, DataFrame)
+        rows = read_table(manifest)
         entry = findall((rows.entry_type .== "label") .& (rows.name .== "wind_lead_h"))
         isempty(entry) || (built = Float64(rows.count[only(entry)]))
     end
@@ -515,7 +514,7 @@ function analog_read_base_table(; path::AbstractString=ANALOG_BASE_TABLE,
                              partitions=("DEV",))
     isfile(path) || error("analog ensemble base table is missing: $path (run analog_base_table.jl)")
     analog_check_wind_lead(path)
-    table = CSV.read(path, DataFrame;
+    table = read_table(path;
                      types=Dict("issue_time_utc" => DateTime,
                                 "target_time_utc" => DateTime))
     wanted = Set(String.(partitions))
@@ -917,7 +916,7 @@ function analog_build_context(plan::AnalogRunPlan; partitions=("DEV",),
     cal = read_inertial_sindy_calibration(
         operational_calibration_artifacts(OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION).point_csv,
     )
-    frame = CSV.read(frame_path, DataFrame; types=Dict("time_utc" => DateTime))
+    frame = read_table(frame_path; types=Dict("time_utc" => DateTime))
     lookup = analog_frame_driver_lookup(frame)
     table = analog_read_base_table(; path=table_path, partitions=partitions)
     anchors = analog_build_anchors(table, cal)
@@ -1059,7 +1058,7 @@ function analog_config_signature(ctx::AnalogContext, id::AbstractString, params:
         "code_sha256" => ctx.code_sha,
         "cells" => ctx.cells_source,
     )
-    return _analog_sha256_text(JSON3.write(payload))
+    return _analog_sha256_text(JSON.json(payload))
 end
 
 """
@@ -1099,7 +1098,7 @@ function analog_write_config!(ctx::AnalogContext, result::AnalogConfigResult, se
             center_s_off_dst_nt=centers_off[i, slot],
         ))
     end
-    CSV.write(analog_oof_path(ctx.plan, result.id), DataFrame(rows))
+    write_table(analog_oof_path(ctx.plan, result.id), DataFrame(rows))
     metrics = NamedTuple[]
     for (safeguards, centers) in ((true, centers_on), (false, centers_off))
         id = "$(result.id)_S$(safeguards ? "on" : "off")"
@@ -1107,12 +1106,12 @@ function analog_write_config!(ctx::AnalogContext, result::AnalogConfigResult, se
             push!(metrics, merge(row, (
                 family=result.family,
                 safeguards=safeguards,
-                params_json=JSON3.write(result.params),
+                params_json=JSON.json(result.params),
                 seconds=Float64(seconds),
             )))
         end
     end
-    CSV.write(analog_summary_path(ctx.plan, result.id), DataFrame(metrics))
+    write_table(analog_summary_path(ctx.plan, result.id), DataFrame(metrics))
     write(analog_signature_path(ctx.plan, result.id),
           analog_config_signature(ctx, result.id, result.params))
     return (metrics=metrics, centers_on=centers_on, centers_off=centers_off)
@@ -1133,7 +1132,7 @@ function analog_read_config(ctx::AnalogContext, id::AbstractString)
     raw = fill(NaN, n, ANALOG_STEP_COUNT)
     fallback = fill(false, n)
     seen = falses(n)
-    oof = CSV.read(analog_oof_path(ctx.plan, id), DataFrame;
+    oof = read_table(analog_oof_path(ctx.plan, id);
                    types=Dict("issue_time_utc" => DateTime))
     for r in 1:nrow(oof)
         i = get(anchors.index, oof.issue_time_utc[r], 0)
@@ -1145,7 +1144,7 @@ function analog_read_config(ctx::AnalogContext, id::AbstractString)
         fallback[i] = Bool(oof.fallback[r])
         seen[i] = true
     end
-    metrics = CSV.read(analog_summary_path(ctx.plan, id), DataFrame)
+    metrics = read_table(analog_summary_path(ctx.plan, id))
     return (rows=findall(seen), raw=raw, centers_on=centers_on, centers_off=centers_off,
             fallback=fallback, metrics=metrics)
 end
@@ -1546,7 +1545,7 @@ function analog_candidates(metrics)
     for (id, rows) in grouped
         family = String(first(rows).family)
         safeguards = Bool(first(rows).safeguards)
-        params = JSON3.read(String(first(rows).params_json))
+        params = JSON.parse(String(first(rows).params_json))
         k = haskey(params, :k) ? Int(params[:k]) : typemax(Int)
         base_id = replace(id, r"_S(on|off)$" => "")
         step_rmse = Float64[]
@@ -2006,7 +2005,7 @@ function analog_write_manifest(path::AbstractString, manifest::AnalogManifest, c
         (isfile(full) && full != abspath(path)) || continue
         analog_manifest!(manifest, "output_sha256", file, filesize(full), _analog_sha256_file(full))
     end
-    CSV.write(path, DataFrame(manifest.rows))
+    write_table(path, DataFrame(manifest.rows))
     return path
 end
 
@@ -2059,13 +2058,13 @@ function analog_write_final_config!(ctx::AnalogContext, id::AbstractString, fami
             center_s_off_dst_nt=centers[i, slot],
         ))
     end
-    CSV.write(analog_oof_path(ctx.plan, id), DataFrame(out))
+    write_table(analog_oof_path(ctx.plan, id), DataFrame(out))
     metrics = [
         merge(row, (family=String(family), safeguards=safeguards,
-                    params_json=JSON3.write(params), seconds=Float64(seconds)))
+                    params_json=JSON.json(params), seconds=Float64(seconds)))
         for row in analog_metric_rows(id, centers, anchors, ctx.masks, rows, fallback)
     ]
-    CSV.write(analog_summary_path(ctx.plan, id), DataFrame(metrics))
+    write_table(analog_summary_path(ctx.plan, id), DataFrame(metrics))
     write(analog_signature_path(ctx.plan, id), analog_config_signature(ctx, id, params))
     return metrics
 end

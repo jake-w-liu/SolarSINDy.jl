@@ -1,5 +1,5 @@
 module ArchiveDstTimingTests
-using Test, Dates, DataFrames, CSV
+using Test, Dates, DataFrames
 using SolarSINDy
 
 @testset "Archive interval algebra and explicitly assumed or measured chronology" begin
@@ -101,8 +101,8 @@ end
     @test with_receipts.target_received_at_utc == measured.target_receipt
     mktempdir() do directory
         path = joinpath(directory, "legacy_export.csv")
-        CSV.write(path, export_table)
-        restored = CSV.read(path, DataFrame)
+        write_table(path, export_table)
+        restored = read_table(path)
         @test restored.forecast_dst_nt == original.forecast_dst_nt
         @test restored.issue_time_utc == DateTime.(original.issue_time_utc)
         @test restored.model_step_hours == original.model_step_hours
@@ -127,17 +127,17 @@ end
         output = joinpath(directory, "annotated.csv")
         original = DataFrame(issue_time_utc=[DateTime(2015, 3, 17)], model_step_hours=[1],
             prediction_dst_nt=[-89.125], observation_dst_nt=[-92.0])
-        CSV.write(source, original)
+        write_table(source, original)
         source_bytes = read(source)
         basis = (;archive_basis=:omni_hour_start_legacy_origin)
         result = export_archive_dst_provenance(source, output; basis...)
         @test result.rows == 1
         @test read(source) == source_bytes
-        exported = CSV.read(output, DataFrame)
+        exported = read_table(output)
         @test exported[:, names(original)] == original
         @test exported.reconstructed_issue_time_utc == [DateTime(2015, 3, 17, 1)]
         @test exported.target_hour_complete_utc == [DateTime(2015, 3, 17, 2)]
-        receipts = CSV.read(result.receipt_path, DataFrame)
+        receipts = read_table(result.receipt_path)
         @test receipts.value[receipts.entry_type .== "input_sha256"] == [bytes2hex(sha256(source_bytes))]
         @test receipts.value[receipts.entry_type .== "output_sha256"] == [bytes2hex(sha256(read(output)))]
         @test_throws ArgumentError export_archive_dst_provenance(source, source; basis...)
@@ -150,10 +150,10 @@ end
         custom = rename(original, :issue_time_utc=>:issue_utc, :model_step_hours=>:lead)
         custom_source = joinpath(directory, "custom.csv")
         custom_output = joinpath(directory, "custom-annotated.csv")
-        CSV.write(custom_source, custom)
+        write_table(custom_source, custom)
         _archive_export_main([custom_source, custom_output,
             "--archive-basis=omni-hour-start-legacy-origin", "--origin-column=issue_utc", "--step-column=lead"])
-        custom_export = CSV.read(custom_output, DataFrame)
+        custom_export = read_table(custom_output)
         @test custom_export[:, names(custom)] == custom
         @test custom_export.reconstructed_issue_time_utc == [DateTime(2015, 3, 17, 1)]
     end
@@ -162,7 +162,7 @@ end
 @testset "Concurrent output and receipt publication cannot replace competing bytes" begin
     mktempdir() do directory
         source = joinpath(directory, "source.csv")
-        CSV.write(source, DataFrame(issue_time_utc=[DateTime(2015, 3, 17)], model_step_hours=[1], prediction=[-20.0]))
+        write_table(source, DataFrame(issue_time_utc=[DateTime(2015, 3, 17)], model_step_hours=[1], prediction=[-20.0]))
         source_bytes = read(source)
         for collision in (:output, :receipt)
             output = joinpath(directory, "$(collision).csv")

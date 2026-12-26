@@ -17,8 +17,8 @@ include(joinpath(@__DIR__, "..", "validation", "real_data_discovery.jl"))
         mktempdir() do directory
             coefficients = joinpath(directory, "coefficients.csv")
             ensemble = joinpath(directory, "real_ensemble_inclusion.csv")
-            CSV.write(coefficients, DataFrame(term=[terms[1]], coefficient=[-0.5]))
-            CSV.write(ensemble, DataFrame(records))
+            write_table(coefficients, DataFrame(term=[terms[1]], coefficient=[-0.5]))
+            write_table(ensemble, DataFrame(records))
             state = init_forecast(
                 coefficients_csv=coefficients,
                 ensemble_csv=ensemble,
@@ -400,11 +400,11 @@ include(joinpath(@__DIR__, "..", "validation", "real_data_discovery.jl"))
                                           cycles)
         @test isfile(storm_path)
         @test isfile(cycle_path)
-        persisted = CSV.read(storm_path, DataFrame)
+        persisted = read_table(storm_path)
         @test persisted.storm_id == [1, 2, 3]
         @test persisted.eligible == [true, true, false]
         @test persisted.admissible_filled_driver_rows == [0, 2, 0]
-        persisted_cycles = CSV.read(cycle_path, DataFrame)
+        persisted_cycles = read_table(cycle_path)
         @test persisted_cycles.solar_cycle == [23, 24]
     end
 
@@ -472,10 +472,10 @@ include(joinpath(@__DIR__, "..", "validation", "real_data_discovery.jl"))
         @test isnan(records[2].conditional_nonzero_empirical_q025)
         @test isnan(records[2].conditional_nonzero_empirical_q975)
         buffer = IOBuffer()
-        CSV.write(buffer, DataFrame(records))
+        write_table(buffer, DataFrame(records))
         serialized = String(take!(buffer))
         @test occursin("NaN", serialized)
-        roundtrip = CSV.read(IOBuffer(serialized), DataFrame)
+        roundtrip = read_table(IOBuffer(serialized))
         @test isnan(roundtrip.conditional_nonzero_median[2])
         @test isnan(roundtrip.conditional_nonzero_empirical_q025[2])
         @test isnan(roundtrip.conditional_nonzero_empirical_q975[2])

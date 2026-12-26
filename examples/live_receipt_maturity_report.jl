@@ -2,7 +2,7 @@
 if !isdefined(@__MODULE__,:LiveReceiptMaturity)
     include(joinpath(@__DIR__,"live_receipt_maturity.jl"))
 end
-using .LiveReceiptMaturity,Dates,JSON3
+using .LiveReceiptMaturity,Dates,JSON
 
 function receipt_maturity_cli(args)
     if args==["--help"]
@@ -22,7 +22,7 @@ function receipt_maturity_cli(args)
     asof=DateTime(chopsuffix(options["--as-of"],"Z"))
     report=snapshot_report(options["--log"],options["--evidence-root"];asof)
     publication=publish_report(report,options["--output"])
-    println(JSON3.write((;publication...,scope="nominal completion reporting only; issuance qualification absent",claim_ready=false)))
+    println(JSON.json((;publication...,scope="nominal completion reporting only; issuance qualification absent",claim_ready=false)))
     0
 end
 

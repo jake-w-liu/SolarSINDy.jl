@@ -7,9 +7,8 @@ that serves the current center is documented in the
 
 Discovery, data, baseline, metric and utility functions are documented in the
 [core API](api.md), forecast issuance and alarms in
-[forecasting and alarms](forecast-api.md). The offline research chain behind the static stack is
-documented in the [static stack research chain](static-stack-research-api.md), and the analog ensemble study
-machinery in the [analog ensemble study API](analog-api.md).
+[forecasting and alarms](forecast-api.md), and the analog ensemble study machinery in the
+[analog ensemble study API](analog-api.md).
 
 ## Versioned Cores And Calibration Artifacts
 
@@ -19,11 +18,11 @@ Pages = ["operational_artifacts.jl"]
 Private = false
 ```
 
-## Static Stack Serving
+## Static Stack
 
 ```@autodocs
 Modules = [SolarSINDy]
-Pages = ["static_stack_serving.jl"]
+Pages = ["static_stack.jl", "static_stack_serving.jl"]
 Private = false
 ```
 

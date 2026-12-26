@@ -23,7 +23,6 @@ module SuperlearnerRollingTests
 # base-table identity oracle.
 
 using Test
-using CSV
 using DataFrames
 using Dates
 using Statistics
@@ -374,7 +373,7 @@ function synthetic_fold_file(directory::AbstractString, test_year::Int; rows::In
         data[name] = [0.5 * r for r in 1:rows]
     end
     path = superlearner_oof_year_path(directory, test_year)
-    CSV.write(path, DataFrame([name => data[name] for name in SUPERLEARNER_OOF_COLUMNS]))
+    write_table(path, DataFrame([name => data[name] for name in SUPERLEARNER_OOF_COLUMNS]))
     return (path=path, data=data, issues=issues)
 end
 
@@ -401,9 +400,9 @@ end
           Tuple("f_" * String(name) for name in SolarSINDy.direct_gbm_feature_names())
 
     # A missing expert column is named, not tolerated.
-    table = CSV.read(file.path, DataFrame; types=Dict("issue_time_utc" => DateTime))
+    table = read_table(file.path; types=Dict("issue_time_utc" => DateTime))
     trimmed = joinpath(directory, "trimmed.csv")
-    CSV.write(trimmed, select(table, Not(:direct_gbm)))
+    write_table(trimmed, select(table, Not(:direct_gbm)))
     dropped = superlearner_validate_oof_year(trimmed)
     @test !dropped.ok
     @test dropped.missing_columns == ["direct_gbm"]
@@ -413,7 +412,7 @@ end
     holed = joinpath(directory, "holed.csv")
     broken = copy(table)
     broken.t1r_analog[3] = NaN
-    CSV.write(holed, broken)
+    write_table(holed, broken)
     @test !superlearner_validate_oof_year(holed).ok
     @test any(occursin("t1r_analog", p) for p in superlearner_validate_oof_year(holed).problems)
 
@@ -422,10 +421,10 @@ end
     featured = joinpath(directory, "featured.csv")
     partial = copy(table)
     partial.f_bz0[4] = NaN
-    CSV.write(featured, partial)
+    write_table(featured, partial)
     @test !superlearner_validate_oof_year(featured).ok
     partial.fallback[4] = true
-    CSV.write(featured, partial)
+    write_table(featured, partial)
     @test superlearner_validate_oof_year(featured).ok
     @test superlearner_validate_oof_year(featured).n_fallback == 1
 
@@ -433,13 +432,13 @@ end
     mixed = joinpath(directory, "mixed.csv")
     spread = copy(table)
     spread.issue_time_utc[1] = DateTime(2016, 1, 1)
-    CSV.write(mixed, spread)
+    write_table(mixed, spread)
     @test !superlearner_validate_oof_year(mixed).ok
     @test !superlearner_validate_oof_year(file.path; expect_year=2016).ok
 
     # A repeated (issue, step) row would double-count that observation.
     repeated = joinpath(directory, "repeated.csv")
-    CSV.write(repeated, vcat(table, table[1:1, :]))
+    write_table(repeated, vcat(table, table[1:1, :]))
     @test !superlearner_validate_oof_year(repeated).ok
     @test any(occursin("repeated", p) for p in superlearner_validate_oof_year(repeated).problems)
 end
@@ -469,7 +468,7 @@ end
     table = joinpath(mktempdir(), "analog_base_table.csv")
     @test analog_check_wind_lead(table; lead=0) === nothing          # no entry: the published run
     @test_throws ErrorException analog_check_wind_lead(table; lead=1)
-    CSV.write(joinpath(dirname(table), "analog_base_manifest.csv"),
+    write_table(joinpath(dirname(table), "analog_base_manifest.csv"),
               DataFrame(entry_type=["rows", "label"], name=["base_table", "wind_lead_h"], count=[5.0, 1.0], value=["", ""]))
     @test analog_check_wind_lead(table; lead=1) === nothing
     @test_throws ErrorException analog_check_wind_lead(table; lead=0)
@@ -535,11 +534,11 @@ const SUPERLEARNER_DEV_ANALOG_OOF = joinpath(ANALOG_DEV_DIR, "oof_T1_magnetic_K2
     else
         smoke = superlearner_require_oof_year(SUPERLEARNER_SMOKE_OOF; expect_year=2015)
         @test smoke.ok
-        rolling = CSV.read(SUPERLEARNER_SMOKE_OOF, DataFrame;
+        rolling = read_table(SUPERLEARNER_SMOKE_OOF;
                            select=["issue_time_utc", "model_step_hours", "fallback",
                                    "t1_analog_raw"],
                            types=Dict("issue_time_utc" => DateTime))
-        archived = CSV.read(SUPERLEARNER_DEV_ANALOG_OOF, DataFrame;
+        archived = read_table(SUPERLEARNER_DEV_ANALOG_OOF;
                             types=Dict("issue_time_utc" => DateTime))
         reference = Dict{Tuple{DateTime,Int},Float64}()
         for r in 1:nrow(archived)
@@ -563,7 +562,7 @@ const SUPERLEARNER_DEV_ANALOG_OOF = joinpath(ANALOG_DEV_DIR, "oof_T1_magnetic_K2
         @test shared > 1_000
         @test worst <= 1e-9
 
-        manifest = CSV.read(superlearner_manifest_year_path(SUPERLEARNER_ROLLING_SMOKE_DIR, 2015), DataFrame)
+        manifest = read_table(superlearner_manifest_year_path(SUPERLEARNER_ROLLING_SMOKE_DIR, 2015))
         cutoff = only(manifest.value[manifest.name .== "training_max_target_utc"])
         @test DateTime(cutoff) == superlearner_fold_cutoff(2015)
         embargo = only(manifest.count[manifest.name .== "embargo_hours"])
@@ -591,7 +590,7 @@ end
 
             manifest_path = superlearner_manifest_year_path(SUPERLEARNER_ROLLING_DIR, test_year)
             @test isfile(manifest_path)
-            manifest = CSV.read(manifest_path, DataFrame)
+            manifest = read_table(manifest_path)
             last_target = only(manifest.value[manifest.name .== "training_last_target_utc"])
             @test DateTime(last_target) <= superlearner_fold_cutoff(test_year)
             scored_first = only(manifest.value[manifest.name .== "scored_first_issue_utc"])

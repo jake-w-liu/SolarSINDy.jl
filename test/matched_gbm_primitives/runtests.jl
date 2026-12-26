@@ -1,6 +1,0 @@
-include("test_features_encoder.jl")
-include("test_tree_replay.jl")
-include("test_codec_storage.jl")
-include("test_ordinary_paths.jl")
-include("test_fit_context_codec.jl")
-include("test_generated_fit.jl")

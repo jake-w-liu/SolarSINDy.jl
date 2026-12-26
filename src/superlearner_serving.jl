@@ -38,7 +38,7 @@
 # step `k` targets `t+k`.
 
 import SHA
-import JSON3
+import JSON
 
 "Model steps the super-learner product supports, in artifact column order."
 const SUPERLEARNER_SERVING_MODEL_STEPS = (1, 2, 3, 4, 6, 7)
@@ -432,9 +432,8 @@ function superlearner_serving_verify_manifest(dir::AbstractString; manifest = no
     directory = String(dir)
     path = joinpath(directory, "manifest.csv")
     table = manifest === nothing ?
-        CSV.read(path, DataFrame; types = Dict("value" => String, "name" => String,
-                                               "entry_type" => String),
-                 buffer_in_memory = true) : manifest
+        read_table(path; types = Dict("value" => String, "name" => String,
+                                               "entry_type" => String)) : manifest
     for column in ("entry_type", "name", "count", "value")
         column in names(table) || throw(ArgumentError(
             "super-learner manifest $path lacks the $column column",
@@ -480,7 +479,7 @@ superlearner_serving_manifest_hashed_names(manifest::DataFrame) =
 
 "Read the shipped analog standardisation table into `(mean, sd)` in feature order."
 function _superlearner_serving_read_stats(path::AbstractString)
-    table = CSV.read(path, DataFrame; buffer_in_memory = true)
+    table = read_table(path)
     String.(table.feature_name) == String.(collect(ANALOG_FEATURE_NAMES)) || error(
         "shipped analog feature statistics are not in the analog ensemble feature order: $path",
     )
@@ -495,7 +494,7 @@ column name in its `types` argument before the loader's own required-column chec
 header is inspected first and every missing column is reported by name.
 """
 _superlearner_serving_column_names(path::AbstractString) =
-    String.(propertynames(CSV.read(path, DataFrame; limit = 0, buffer_in_memory = true)))
+    String.(propertynames(read_table(path; limit = 0)))
 
 """
     _superlearner_serving_read_cells(path, fold_year) -> Dict
@@ -521,10 +520,9 @@ function _superlearner_serving_read_cells(path::AbstractString, fold_year::Integ
                    "expert_set", "n_experts")
         column in _superlearner_serving_column_names(path) || error("$path lacks the $column column")
     end
-    table = CSV.read(path, DataFrame; types = Dict("variant" => String, "regime" => String,
+    table = read_table(path; types = Dict("variant" => String, "regime" => String,
                                                    "depth_bin" => String,
-                                                   "expert_set" => String),
-                     buffer_in_memory = true)
+                                                   "expert_set" => String))
     weight_columns = [Symbol("w_", expert) for expert in SUPERLEARNER_SERVING_EXPERTS]
     for column in weight_columns
         String(column) in names(table) || error(
@@ -607,9 +605,9 @@ function _superlearner_serving_read_conformal(path::AbstractString, variant::Abs
     end
     # `source` is optional (see below); `validate = false` lets the typed read accept a table
     # that omits it instead of rejecting the unknown `types` key.
-    table = CSV.read(path, DataFrame; types = Dict("variant" => String, "depth_bin" => String,
+    table = read_table(path; types = Dict("variant" => String, "depth_bin" => String,
                                                    "source" => String),
-                     validate = false, buffer_in_memory = true)
+                     validate = false)
     strata = Dict{Tuple{Int,Symbol},SuperlearnerServingStratum}()
     for r in 1:nrow(table)
         String(table.variant[r]) == String(variant) || continue
@@ -656,7 +654,7 @@ paired with this bundle's stack.
 """
 function _superlearner_serving_read_tau(path::AbstractString, fold_year::Integer,
                                training_max_target::DateTime)
-    table = CSV.read(path, DataFrame; buffer_in_memory = true)
+    table = read_table(path)
     for column in ("tau_hours", "fold_year", "training_max_target_utc")
         column in names(table) || error("$path lacks the $column column")
     end
@@ -699,7 +697,7 @@ function _superlearner_serving_read_direct(dir::AbstractString,
         path = joinpath(dir, name)
         isfile(path) || error("super-learner direct-GBM artifact is missing: $path")
         model = gbm_load(path)
-        stored = String.(model.info[:feature_names])
+        stored = model.names
         stored == expected || error(
             "the direct-GBM model at $(step) h was fitted on $(stored); the served design is " *
             "$(expected)",
@@ -737,18 +735,15 @@ function load_superlearner_serving_artifacts(dir::AbstractString;
     isdir(directory) || error("super-learner deployment directory not found: $directory")
     manifest_path = joinpath(directory, "manifest.csv")
     isfile(manifest_path) || error("super-learner deployment bundle has no manifest.csv: $directory")
-    manifest = CSV.read(manifest_path, DataFrame;
-                        types = Dict("entry_type" => String, "name" => String, "value" => String),
-                        buffer_in_memory = true)
+    manifest = read_table(manifest_path;
+                        types = Dict("entry_type" => String, "name" => String, "value" => String))
     verify_hashes && superlearner_serving_verify_manifest(directory; manifest = manifest)
     hashed = verify_hashes ? superlearner_serving_manifest_hashed_names(manifest) : nothing
 
-    selection = Dict{String,Any}(JSON3.read(
-        read(joinpath(directory, "selected.json"), String), Dict{String,Any},
-    ))
-    guard = Dict{String,Any}(JSON3.read(
-        read(joinpath(directory, "guard.json"), String), Dict{String,Any},
-    ))
+    selection = Dict{String,Any}(JSON.parse(
+        read(joinpath(directory, "selected.json"), String); dicttype=Dict{String,Any}))
+    guard = Dict{String,Any}(JSON.parse(
+        read(joinpath(directory, "guard.json"), String); dicttype=Dict{String,Any}))
     variant = String(get(selection, "served_variant", ""))
     variant == SUPERLEARNER_SERVED_VARIANT || error(
         "super-learner bundle records the served variant $(repr(variant)); the published product is " *
@@ -869,13 +864,12 @@ function load_superlearner_serving_artifacts(dir::AbstractString;
     direct = _superlearner_serving_read_direct(directory, hashed, direct_labels)
 
     calibration = read_inertial_sindy_calibration(joinpath(directory, "t1r_calibration.csv"))
-    frame = CSV.read(joinpath(directory, "analog_frame.csv"), DataFrame;
-                     types = Dict("time_utc" => DateTime), buffer_in_memory = true)
+    frame = read_table(joinpath(directory, "analog_frame.csv");
+                     types = Dict("time_utc" => DateTime))
     issorted(frame.time_utc) || error("the shipped analog frame is not chronological")
     lookup = _superlearner_serving_frame_lookup(frame)
-    origins_table = CSV.read(joinpath(directory, "analog_origins.csv"), DataFrame;
-                             types = Dict("origin_time_utc" => DateTime),
-                             buffer_in_memory = true)
+    origins_table = read_table(joinpath(directory, "analog_origins.csv");
+                             types = Dict("origin_time_utc" => DateTime))
     origins = collect(DateTime, origins_table.origin_time_utc)
     issorted(origins) || error("the shipped analog origins are not chronological")
     allunique(origins) || error("the shipped analog origins repeat a timestamp")

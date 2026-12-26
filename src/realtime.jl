@@ -1,7 +1,7 @@
 # Real-time solar wind data fetching from NOAA SWPC
 
 using HTTP
-using JSON3
+using JSON
 
 # Real-time solar wind (RTSW) products. The former /products/solar-wind/{plasma,mag}-7-day.json
 # header + array-of-arrays feeds were retired by SWPC (they now return HTTP 404). The live
@@ -95,9 +95,9 @@ function _fetch_swpc_json(url::String;
                 status = getproperty(resp, :status)
                 status == 200 || error("HTTP status $status")
                 # NOAA RTSW occasionally emits bare NaN tokens for missing measurements.
-                # JSON3 can parse that documented non-standard form; the field-level physical
-                # bounds below still reject every non-finite driver before it reaches a model.
-                raw = JSON3.read(String(getproperty(resp, :body)); allow_inf=true)
+                # `allownan` reads this non-standard form, and the physical bounds of the fields
+                # below still reject every non-finite driver before it reaches a model.
+                raw = JSON.parse(String(getproperty(resp, :body)); allownan=true)
                 length(raw) >= 2 || error("response has no data rows")
                 return raw
             catch e
@@ -124,7 +124,7 @@ end
 # timestamp. Missing or malformed selection is unknown, not permission to use
 # every spacecraft. Retain recognized Boolean serializations only.
 function _rtsw_active(obj)::Bool
-    (obj isa AbstractDict || obj isa JSON3.Object) || return false
+    obj isa AbstractDict || return false
     haskey(obj, :active) || return false
     a = obj[:active]
     a === nothing && return false
@@ -146,14 +146,14 @@ end
 # (when finite bounds are given) outside the physical range — a generous schema guard that rejects
 # sentinel/garbage fill without discarding real extreme-storm values.
 function _rtsw_num(obj, key::Symbol; lo::Float64=-Inf, hi::Float64=Inf)::Float64
-    ((obj isa AbstractDict || obj isa JSON3.Object) && haskey(obj, key)) || return NaN
+    (obj isa AbstractDict && haskey(obj, key)) || return NaN
     v = _parse_swpc_float(obj[key])
     (isfinite(v) && lo <= v <= hi) || return NaN
     return v
 end
 
 _rtsw_time(obj) =
-    ((obj isa AbstractDict || obj isa JSON3.Object) && haskey(obj, :time_tag)) ?
+    (obj isa AbstractDict && haskey(obj, :time_tag)) ?
     _parse_swpc_time(String(string(obj[:time_tag]))) : nothing
 
 """
@@ -266,7 +266,7 @@ function fetch_swpc_dst(; url::String=KYOTO_DST_JSON_URL,
             length(r) < 2 && continue
             String(string(r[1])) == "time_tag" && continue   # skip a header row if present
             tt = r[1]; dv = r[2]
-        else                                                  # object form (JSON3.Object/Dict)
+        else                                                  # object form
             tt = get(r, :time_tag, get(r, "time_tag", nothing))
             dv = get(r, :dst, get(r, "dst", nothing))
         end

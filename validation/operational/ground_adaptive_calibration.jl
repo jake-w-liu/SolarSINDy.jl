@@ -1,6 +1,7 @@
 module GroundAdaptiveCalibration
 
-using CSV, DataFrames, Dates, JSON3, SHA, Statistics
+using DataFrames, Dates, JSON, SHA, Statistics
+using SolarSINDy: read_table, write_table
 include(joinpath(@__DIR__, "ground_delay_check.jl"))
 const BaseModel = GroundDelayCheck
 const MODEL_SHA256 = "c1af43235dfdea8525100227a7649535bfc977b43672be5e994310a14cae6cea"
@@ -100,7 +101,7 @@ function run_experiment(input, output)
     bytes2hex(sha256(model_bytes)) == MODEL_SHA256 || error("frozen model changed")
     protocol = read(joinpath(@__DIR__,"ground_adaptive_protocol.md"))
     bytes2hex(sha256(protocol)) == PROTOCOL_SHA256 || error("frozen protocol changed")
-    model = JSON3.read(model_bytes)
+    model = JSON.parse(model_bytes)
     hashes = Dict(name => bytes2hex(sha256(read(joinpath(input,name)))) for name in keys(PANEL_HASHES))
     hashes == PANEL_HASHES || error("frozen development panels changed")
     mkpath(output); results = NamedTuple[]; daily = NamedTuple[]
@@ -108,9 +109,9 @@ function run_experiment(input, output)
         name = "CMO_adjusted_$(period)_delay$(delay).csv"
         bytes = read(joinpath(input,name))
         bytes2hex(sha256(bytes)) == hashes[name] || error("development panel changed during evaluation")
-        base = CSV.read(IOBuffer(bytes),DataFrame;strict=true)
+        base = read_table(IOBuffer(bytes);strict=true)
         frame = recalibrate(base,model.calibration_seed,delay)
-        CSV.write(joinpath(output,name),frame)
+        write_table(joinpath(output,name),frame)
         push!(results,merge((;period,delay_minutes=delay),score_panel(frame,model)))
         frame.anchor_day = Date.(frame.anchor)
         for group in groupby(frame,:anchor_day;sort=true)
@@ -119,15 +120,15 @@ function run_experiment(input, output)
         end
     end
     metrics = DataFrame(results)
-    CSV.write(joinpath(output,"metrics.csv"),metrics)
-    CSV.write(joinpath(output,"daily.csv"),DataFrame(daily))
+    write_table(joinpath(output,"metrics.csv"),metrics)
+    write_table(joinpath(output,"daily.csv"),DataFrame(daily))
     verdict = decision(metrics)
-    write(joinpath(output,"decision.json"),JSON3.write(verdict))
-    write(joinpath(output,"receipt.json"),JSON3.write((;
+    write(joinpath(output,"decision.json"),JSON.json(verdict))
+    write(joinpath(output,"receipt.json"),JSON.json((;
         generated_utc=string(now(UTC))*"Z",source_sha256=hashes,
         model_sha256=MODEL_SHA256,protocol_sha256=PROTOCOL_SHA256,
         source_code_sha256=bytes2hex(sha256(read(@__FILE__))))))
-    println(JSON3.write(verdict))
+    println(JSON.json(verdict))
     return verdict
 end
 

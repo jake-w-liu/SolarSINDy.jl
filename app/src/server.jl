@@ -17,7 +17,7 @@
 #   SWM_HOST (default 127.0.0.1)   SWM_PORT (default 8723)
 #   SOLARSINDY_LOG (the live forecast log; if unset, auto-discovered — see default_log)
 
-using HTTP, JSON3, Dates
+using HTTP, JSON, Dates
 
 const APP_DIR    = normpath(joinpath(@__DIR__, ".."))      # SolarSINDy.jl/app
 const PKG_ROOT   = normpath(joinpath(APP_DIR, ".."))       # the package root (SolarSINDy.jl)
@@ -71,7 +71,7 @@ function claim_audit_status(log_path::AbstractString; reference::DateTime=now(UT
     isfile(path) || return (available=false, reason="assessment not yet available")
     try
         filesize(path) <= 1_048_576 || error("assessment exceeds size limit")
-        assessment = JSON3.read(read(path, String))
+        assessment = JSON.parse(read(path, String))
         assessment.shadow_identity == SUPERLEARNER_CALIBRATION_SHADOW_MODEL_VERSION &&
             assessment.shadow_config_sha256 == SUPERLEARNER_CALIBRATION_SHADOW_CONFIG_SHA256 &&
             assessment.served_manifest_sha256 == SUPERLEARNER_CALIBRATION_SHADOW_SERVED_MANIFEST_SHA256 ||
@@ -124,7 +124,7 @@ end
 function _read_trial_assessment(path)
     CalibrationShadowTrials.regular_file(path)
     filesize(path)<=1_048_576 || error("assessment exceeds size limit")
-    JSON3.read(read(path,String))
+    JSON.parse(read(path,String))
 end
 
 "Additive status: old default API remains A3; a new trial and sealed findings are separate."
@@ -219,7 +219,7 @@ hardened_response(status::Int, headers, body) =
 
 json_response(obj; status::Int=200) =
     hardened_response(status, ["Content-Type" => "application/json; charset=utf-8",
-                               "Cache-Control" => "no-store"], JSON3.write(obj))
+                               "Cache-Control" => "no-store"], JSON.json(obj))
 
 function _safe_queryparams(query::AbstractString)
     params = try
@@ -396,7 +396,7 @@ function make_handler(log_path::AbstractString)
             return hardened_response(405, ["Allow" => "GET, HEAD",
                                            "Content-Type" => "application/json; charset=utf-8",
                                            "Cache-Control" => "no-store"],
-                                     JSON3.write((error="method not allowed", method=method)))
+                                     JSON.json((error="method not allowed", method=method)))
         end
         try
             if path == "/api/health"

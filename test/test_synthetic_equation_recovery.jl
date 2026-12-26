@@ -1,6 +1,5 @@
 using Test
 using SolarSINDy
-using CSV
 using DataFrames
 using Statistics
 
@@ -108,10 +107,10 @@ using .SyntheticEquationRecoveryValidation
                 abspath(root), "data", "synthetic_equation_recovery_summary.csv",
             )
             @test all(isfile, values(result.paths))
-            summary = CSV.read(result.paths.summary, DataFrame)
-            coefficients = CSV.read(result.paths.coefficients, DataFrame)
-            lambda_selection = CSV.read(result.paths.lambda_selection, DataFrame)
-            trajectories = CSV.read(result.paths.trajectories, DataFrame)
+            summary = read_table(result.paths.summary)
+            coefficients = read_table(result.paths.coefficients)
+            lambda_selection = read_table(result.paths.lambda_selection)
+            trajectories = read_table(result.paths.trajectories)
             @test nrow(summary) == 2
             @test all(summary.seed .== DEFAULT_RECOVERY_SEED)
             @test all(summary.alpha_true .== CANONICAL_ALPHA)

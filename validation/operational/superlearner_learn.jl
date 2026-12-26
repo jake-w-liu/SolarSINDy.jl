@@ -33,17 +33,16 @@
 # `SolarSINDy.analog_block_bootstrap` / `SolarSINDy.analog_holm`; the matured
 # one-step-innovation lag convention of `analog_innovation_features` (a one-step
 # forecast issued at t-j matures at t-j+1 and is therefore known at issue t for
-# every j >= 1); and the pinned EvoTrees wrapper `SolarSINDy.gbm_fit`.
+# every j >= 1); and the fit of boosted trees `SolarSINDy.gbm_fit`.
 #
 #   julia --project=. validation/operational/superlearner_learn.jl --fixture=<dir>
 #   JULIA_NUM_THREADS=8 julia --project=. validation/operational/superlearner_learn.jl
 #
 # This file defines only; running it as a program is what triggers the study.
 
-using CSV
 using DataFrames
 using Dates
-using JSON3
+using JSON
 using LinearAlgebra
 using Printf
 using SHA
@@ -181,7 +180,7 @@ function superlearner_depth_bin(latest::Real)
     return :shallow
 end
 
-"L2 EvoTrees grid: `(max_depth, nrounds)` (plan section 4)."
+"Grid of the L2 trees: `(max_depth, nrounds)` (plan section 4)."
 const SUPERLEARNER_L2_GRID = ((3, 200), (3, 400), (4, 200), (4, 400))
 const SUPERLEARNER_L2_ETA = 0.05
 const SUPERLEARNER_L2_MIN_WEIGHT = 128
@@ -920,7 +919,7 @@ scored.
 function superlearner_read_year(year::Integer; dir::AbstractString=SUPERLEARNER_DIR)
     path = superlearner_oof_path(year; dir=dir)
     isfile(path) || error("super-learner fold table is missing: $path")
-    table = CSV.read(path, DataFrame; types=Dict("issue_time_utc" => DateTime))
+    table = read_table(path; types=Dict("issue_time_utc" => DateTime))
     nrow(table) > 0 || error("$path holds no rows")
     present = Set(names(table))
 
@@ -2827,8 +2826,8 @@ serving path needs is exactly what this writes: the stack weights per step and
 regime, the boosted residual with the feature order it was fitted on and the cap
 it is clamped by, the conformal half-widths of the selected variant, and the
 guard thresholds together with the variant the selection rule chose. Every file
-is plain text apart from the boosted models, which go through the pinned EvoTrees
-writer, and each one is checksummed into `deploy_manifest.csv`.
+is plain text apart from the boosted models, which `SolarSINDy.gbm_save` writes,
+and each one is checksummed into `deploy_manifest.csv`.
 
 Nothing here is scoring evidence: the bundle is a copy of fitted state, and the
 study's numbers come from the per-fold tables.
@@ -2852,15 +2851,15 @@ function superlearner_write_deployment(outdir::AbstractString, bundle)
     append!(stack_rows, superlearner_l1_weight_rows(bundle.l1_floor_cells, bundle.fold_year, "L1a"))
     append!(stack_rows, superlearner_l1_weight_rows(bundle.l1_ten_cells, bundle.fold_year, "L1e"))
     stack_rows = [merge(row, (served=(row.variant == served_stack),)) for row in stack_rows]
-    CSV.write(stack_path, DataFrame(stack_rows))
+    write_table(stack_path, DataFrame(stack_rows))
 
     feature_path = record(joinpath(directory, "residual_features.csv"))
-    CSV.write(feature_path, DataFrame(
+    write_table(feature_path, DataFrame(
         column_index=collect(1:SUPERLEARNER_L2_FEATURE_COUNT),
         feature_name=superlearner_l2_feature_names(),
     ))
     cap_path = record(joinpath(directory, "residual_cap.csv"))
-    CSV.write(cap_path, DataFrame(
+    write_table(cap_path, DataFrame(
         model_step_hours=collect(SUPERLEARNER_STEPS),
         residual_cap_nt=[superlearner_residual_cap(step) for step in SUPERLEARNER_STEPS],
     ))
@@ -2890,7 +2889,7 @@ function superlearner_write_deployment(outdir::AbstractString, bundle)
     end
 
     conformal_path = record(joinpath(directory, "conformal.csv"))
-    CSV.write(conformal_path, DataFrame(superlearner_conformal_rows(
+    write_table(conformal_path, DataFrame(superlearner_conformal_rows(
         bundle.conformal, bundle.fold_year, String(bundle.selected_variant);
         note="deployment_bundle",
     )))
@@ -2957,12 +2956,12 @@ function superlearner_write_deployment(outdir::AbstractString, bundle)
     )
     guard_path = record(joinpath(directory, "guard.json"))
     open(guard_path, "w") do io
-        JSON3.pretty(io, guard)
+        JSON.json(io, guard; pretty=true)
         println(io)
     end
 
     manifest_path = joinpath(directory, "deploy_manifest.csv")
-    CSV.write(manifest_path, DataFrame(
+    write_table(manifest_path, DataFrame(
         file=[basename(path) for path in written],
         bytes=[Float64(filesize(path)) for path in written],
         sha256=[_superlearner_sha256_file(path) for path in written],
@@ -3241,7 +3240,7 @@ function run_superlearner_learn(; years=SUPERLEARNER_FOLD_YEARS, eras=SUPERLEARN
         ))
         conformal_seconds = time() - conformal_started
 
-        CSV.write(joinpath(outdir, "learn_year_$(year).csv"), superlearner_learn_year_rows(data))
+        write_table(joinpath(outdir, "learn_year_$(year).csv"), superlearner_learn_year_rows(data))
 
         final_state = (fold_year=year, l1_cells=plain_cells, l1_floor_cells=floor_cells,
                        l1_ten_cells=ten_cells, pool_cutoff=pool_cutoff,
@@ -3333,25 +3332,25 @@ function run_superlearner_learn(; years=SUPERLEARNER_FOLD_YEARS, eras=SUPERLEARN
                                      replicates=bootstrap_replicates)
     scoring_seconds = time() - scoring_started
 
-    CSV.write(joinpath(outdir, "superlearner_l1_weights.csv"), DataFrame(weight_rows))
-    CSV.write(joinpath(outdir, "superlearner_l2_selection.csv"), DataFrame(l2_rows))
-    CSV.write(joinpath(outdir, "superlearner_l2_acceptance.csv"), DataFrame(l2_acceptance_rows))
-    CSV.write(joinpath(outdir, "superlearner_conformal.csv"), DataFrame(conformal_rows))
-    CSV.write(joinpath(outdir, "superlearner_folds.csv"), DataFrame(fold_rows))
-    CSV.write(joinpath(outdir, "superlearner_summary.csv"), DataFrame(summary_rows))
-    CSV.write(joinpath(outdir, "superlearner_cells.csv"), DataFrame(cell_rows))
-    CSV.write(joinpath(outdir, "superlearner_intervals.csv"), DataFrame(interval_rows))
-    CSV.write(joinpath(outdir, "superlearner_selection.csv"), DataFrame(selection.trace))
+    write_table(joinpath(outdir, "superlearner_l1_weights.csv"), DataFrame(weight_rows))
+    write_table(joinpath(outdir, "superlearner_l2_selection.csv"), DataFrame(l2_rows))
+    write_table(joinpath(outdir, "superlearner_l2_acceptance.csv"), DataFrame(l2_acceptance_rows))
+    write_table(joinpath(outdir, "superlearner_conformal.csv"), DataFrame(conformal_rows))
+    write_table(joinpath(outdir, "superlearner_folds.csv"), DataFrame(fold_rows))
+    write_table(joinpath(outdir, "superlearner_summary.csv"), DataFrame(summary_rows))
+    write_table(joinpath(outdir, "superlearner_cells.csv"), DataFrame(cell_rows))
+    write_table(joinpath(outdir, "superlearner_intervals.csv"), DataFrame(interval_rows))
+    write_table(joinpath(outdir, "superlearner_selection.csv"), DataFrame(selection.trace))
     isempty(selection.guard_detail) ||
-        CSV.write(joinpath(outdir, "superlearner_selection_guards.csv"),
+        write_table(joinpath(outdir, "superlearner_selection_guards.csv"),
                   DataFrame(selection.guard_detail))
-    CSV.write(joinpath(outdir, "superlearner_bootstrap.csv"), DataFrame(bootstrap_rows))
+    write_table(joinpath(outdir, "superlearner_bootstrap.csv"), DataFrame(bootstrap_rows))
     isempty(variant_bootstrap_rows) ||
-        CSV.write(joinpath(outdir, "superlearner_bootstrap_by_variant.csv"),
+        write_table(joinpath(outdir, "superlearner_bootstrap_by_variant.csv"),
                   DataFrame(variant_bootstrap_rows))
-    CSV.write(joinpath(outdir, "superlearner_gates.csv"), DataFrame(gates.rows))
-    CSV.write(joinpath(outdir, "superlearner_gates_by_variant.csv"), DataFrame(variant_gate_rows))
-    CSV.write(joinpath(outdir, "superlearner_serve_rule.csv"), DataFrame(serve_rule.rows))
+    write_table(joinpath(outdir, "superlearner_gates.csv"), DataFrame(gates.rows))
+    write_table(joinpath(outdir, "superlearner_gates_by_variant.csv"), DataFrame(variant_gate_rows))
+    write_table(joinpath(outdir, "superlearner_serve_rule.csv"), DataFrame(serve_rule.rows))
 
     decision_rows = NamedTuple[]
     for scope in decision.scopes, gate in ("G1", "G2", "G3")
@@ -3395,7 +3394,7 @@ function run_superlearner_learn(; years=SUPERLEARNER_FOLD_YEARS, eras=SUPERLEARN
               "remains (research plan section 1); the safeguard constants of the legacy operator " *
               "were also selected with seven storms of 2023-2025",
     ))
-    CSV.write(joinpath(outdir, "superlearner_decision.csv"), DataFrame(decision_rows))
+    write_table(joinpath(outdir, "superlearner_decision.csv"), DataFrame(decision_rows))
 
     final_state === nothing && error("super-learner learning stage scored no fold")
     deployment = superlearner_write_deployment(outdir, (
@@ -3494,7 +3493,7 @@ function run_superlearner_learn(; years=SUPERLEARNER_FOLD_YEARS, eras=SUPERLEARN
             (startswith(file, "superlearner_") || startswith(file, "learn_year_"))) || continue
         record!("output_sha256", file, filesize(full), _superlearner_sha256_file(full))
     end
-    CSV.write(manifest_out, DataFrame(manifest))
+    write_table(manifest_out, DataFrame(manifest))
 
     _superlearner_log(_superlearner_sprintf(
         "super-learner learning stage complete in %.1f s -> %s (selected %s, decision %s)",

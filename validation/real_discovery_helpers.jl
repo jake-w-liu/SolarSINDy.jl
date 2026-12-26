@@ -1,5 +1,5 @@
 using SolarSINDy
-using CSV, DataFrames, Statistics, SHA
+using DataFrames, Statistics, SHA
 
 """
 Availability-only eligibility thresholds shared by real, phase, and coupled
@@ -552,7 +552,7 @@ function _write_discovery_csv(path::AbstractString, data)
     temporary, io = mktemp(dirname(path); cleanup=false)
     close(io)
     try
-        CSV.write(temporary, data isa DataFrame ? data : DataFrame(data))
+        write_table(temporary, data isa DataFrame ? data : DataFrame(data))
         SolarSINDy._atomic_replace_regular(temporary, path)
     finally
         isfile(temporary) && rm(temporary; force=true)

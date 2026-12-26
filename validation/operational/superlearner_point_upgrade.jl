@@ -2,7 +2,8 @@
 
 module SuperlearnerPointUpgrade
 
-using CSV, DataFrames, Dates, Random, SHA, Statistics
+using DataFrames, Dates, Random, SHA, Statistics
+using SolarSINDy: read_table
 import SolarSINDy
 include("superlearner_interval_upgrade.jl")
 using .SuperlearnerIntervalUpgrade: anchor_witnesses
@@ -147,7 +148,7 @@ function historical_panel(path::AbstractString, expected_sha::AbstractString, ye
     bytes = read(path)
     bytes2hex(sha256(bytes)) == expected_sha || throw(ArgumentError("rolling source digest differs: $path"))
     panel = SolarSINDy.canonicalize_operational_frozen_table!(
-        CSV.read(IOBuffer(bytes), DataFrame; strict=true))
+        read_table(IOBuffer(bytes); strict=true))
     times = _parse_time.(panel.issue_time_utc)
     all(t -> Dates.year(t) == year, times) || throw(ArgumentError("rolling source contains a different model year"))
     panel[!, :latest_dst_time_utc] = times

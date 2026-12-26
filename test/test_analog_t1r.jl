@@ -13,7 +13,6 @@ module AnalogT1rTests
 # under test.
 
 using Test
-using CSV
 using DataFrames
 using Dates
 using LinearAlgebra
@@ -100,7 +99,7 @@ end
     # of the real artifact, whose feature columns were written by the frozen inertial-SINDy
     # replay rather than by this session.
     if isfile(ANALOG_BASE_TABLE)
-        slice = CSV.read(ANALOG_BASE_TABLE, DataFrame; limit=1200, ntasks=1,
+        slice = read_table(ANALOG_BASE_TABLE; limit=1200, ntasks=1,
                          types=Dict("issue_time_utc" => DateTime,
                                     "target_time_utc" => DateTime))
         archived = analog_t1r_feature_oracle(slice)
@@ -300,7 +299,7 @@ end
     @test nrow(analog_t1r_features(slice, Float64.(slice.pred_dst_nt) .- 1.0)) == nrow(slice)
 
     if isfile(ANALOG_BASE_TABLE)
-        header = String.(propertynames(CSV.read(ANALOG_BASE_TABLE, DataFrame; limit=1,
+        header = String.(propertynames(read_table(ANALOG_BASE_TABLE; limit=1,
                                                 ntasks=1)))
         for name in columns
             @test name in header

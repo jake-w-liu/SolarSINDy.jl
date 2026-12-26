@@ -1,5 +1,5 @@
-using CSV
 using DataFrames
+using Dates
 
 @testset "Data Pipeline And Cleaning" begin
 
@@ -99,7 +99,7 @@ using DataFrames
             withenv("PATH" => "") do
                 extract_omni2_columns(raw_path, extracted_path)
             end
-            out = CSV.read(extracted_path, DataFrame)
+            out = read_table(extracted_path)
 
             @test read(extracted_path, String) ==
                   "year,doy,hour,By,Bz,T,n,V,Pdyn,Dst,AE,AL,AU\n" *
@@ -127,7 +127,7 @@ using DataFrames
                 AL = [-50.0, -70.0],
                 AU = [80.0, 90.0],
             )
-            CSV.write(path, src)
+            write_table(path, src)
 
             df = load_omni2_csv(path)
 
@@ -497,7 +497,7 @@ using DataFrames
         mktempdir() do tmp
             path = joinpath(tmp, "storm_catalog.csv")
             save_storm_catalog([entry], path)
-            saved = CSV.read(path, DataFrame)
+            saved = read_table(path)
             @test :min_dst_star in propertynames(saved)
             @test :min_dst_star_time in propertynames(saved)
             @test !(:min_dst in propertynames(saved))
@@ -508,11 +508,11 @@ using DataFrames
             legacy = copy(saved)
             rename!(legacy, :min_dst_star => :min_dst,
                             :min_dst_star_time => :min_dst_time)
-            CSV.write(legacy_path, legacy)
+            write_table(legacy_path, legacy)
             @test load_storm_catalog(legacy_path) == [entry]
 
             duplicate_path = joinpath(tmp, "duplicate_storm_catalog.csv")
-            CSV.write(duplicate_path, vcat(saved, saved))
+            write_table(duplicate_path, vcat(saved, saved))
             @test_throws ArgumentError load_storm_catalog(duplicate_path)
         end
     end

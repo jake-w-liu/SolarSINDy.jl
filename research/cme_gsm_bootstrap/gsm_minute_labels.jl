@@ -1,6 +1,6 @@
 module CMEGSMMinuteLabels
 
-using Dates, SHA, Statistics, CSV, JSON3
+using Dates, SHA, Statistics, CSV, JSON
 include(joinpath(@__DIR__, "bootstrap_indices.jl"))
 const Bootstrap = CMEGSMBootstrap
 const PROTOCOL_SHA = "df44b33c835f1df7479d11e672676054db9c0925a829fee7c2059e481cd58276"
@@ -16,14 +16,9 @@ const MAX_TOTAL_SLOTS = 2000000
 const EPOCH = DateTime(1970, 1, 1)
 const NATIVE_FILL32 = reinterpret(Float32, UInt32(0xf2fc6f7c))
 const NATIVE_PAD32 = reinterpret(Float32, UInt32(0xf149f2ca))
-const SOURCE_SHA = bytes2hex(sha256(read(@__FILE__)))
 
 need(value, message) = value || throw(ArgumentError(message))
 hex64(x) = x isa AbstractString && occursin(r"^[0-9a-f]{64}$", x)
-function source_guard()
-    need(bytes2hex(sha256(read(@__FILE__))) == SOURCE_SHA, "loaded/disk GSM core differs")
-    Bootstrap.source_guard()
-end
 function millis(value)
     need(value isa Integer && !(value isa Bool) && typemin(Int64) <= value <= typemax(Int64), "integer UTC milliseconds required")
     Int64(value)
@@ -301,7 +296,7 @@ function load_frozen_events(population_path, provider_csv_path)
     popbytes = Bootstrap.bounded_bytes(population_path, 262144)
     csvbytes = Bootstrap.bounded_bytes(provider_csv_path, 16*1024^2)
     need(bytes2hex(sha256(popbytes)) == POPULATION_SHA && bytes2hex(sha256(csvbytes)) == PROVIDER_SHA, "exact frozen population/provider bytes required")
-    data = JSON3.read(popbytes)
+    data = JSON.parse(popbytes)
     need(String(data.schema) == "frozen_cme_Wind_MO_population_before_GSM_reanalysis_v1" && data.complete === true && length(data.rows) == 551, "frozen population schema")
     selected = Dict{String,Any}()
     wanted = Set(String(row.id) for row in data.rows)
@@ -405,7 +400,7 @@ function label_event(event::MOEvent, schedules::AbstractVector{PhaseSchedule}, c
 end
 
 function label_population(population::Population, schedules::AbstractVector{PhaseSchedule}, chunks::AbstractVector{QCChunk})
-    source_guard(); population_guard(population)
+    population_guard(population)
     need(length(schedules) <= MAX_CHUNKS && length(chunks) <= MAX_CHUNKS, "source chunk bound")
     need(allunique(s.axis.raw_id for s in schedules) && allunique(c.schedule.axis.raw_id for c in chunks), "duplicate chunk identity")
     # Count all expected support slots before materializing population records.
@@ -580,12 +575,9 @@ function comparison_report(population::Population, labels::AbstractVector{EventL
         protocol_sha256=PROTOCOL_SHA, source_authority_granted=false, scientific_qualification=false)
 end
 
-function comparison_from_frozen_artifact(population::Population, labels::AbstractVector{EventLabel}, directory;
-        expected_source_head, expected_matrix_sha256)
-    artifact = Bootstrap.validate_artifact(directory; expected_source_head,expected_matrix_sha256)
-    need(artifact.manifest["role"] == "primary" && artifact.manifest["runtime"] == "1.12.6", "frozen primary bootstrap artifact required")
-    # Native three-control equality and source admission remain external gates.
-    comparison_report(population,labels,artifact.values;index_sha256=artifact.matrix_sha256)
+"Compare with the stored table of bootstrap draws, which must equal a newly generated one."
+function comparison_from_stored_indices(population::Population, labels::AbstractVector{EventLabel}, directory; expected_sha256)
+    comparison_report(population,labels,Bootstrap.stored_indices(directory;expected_sha256);index_sha256=expected_sha256)
 end
 
 end

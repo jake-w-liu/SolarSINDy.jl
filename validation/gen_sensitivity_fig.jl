@@ -1,7 +1,8 @@
 #!/usr/bin/env julia
 # gen_sensitivity_fig.jl — Generate phase threshold sensitivity figure (SI)
 
-using PlotlySupply, CSV, DataFrames, Statistics
+using PlotlySupply, DataFrames, Statistics
+using SolarSINDy: read_table
 
 include(joinpath(@__DIR__, "output_paths.jl"))
 const OUTPUT_PATHS = validation_output_paths()
@@ -14,7 +15,7 @@ const FIGS_DIR = OUTPUT_PATHS.figs
 const COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"]
 
 # Load sensitivity data
-df = CSV.read(joinpath(DATA_DIR, "phase_threshold_sensitivity.csv"), DataFrame)
+df = read_table(joinpath(DATA_DIR, "phase_threshold_sensitivity.csv"))
 
 # Recovery phase decay coefficient — most important for validation
 phase = "recovery"

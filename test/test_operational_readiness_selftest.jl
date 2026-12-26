@@ -38,12 +38,11 @@ const AUDIT_PATH = normpath(joinpath(@__DIR__, "..", "validation", "operational"
     @test audit.SELFTEST_MIN_CHECKS >= 38
 
     @testset "historical core boundary matches its preserved identity" begin
-        archive = audit.CSV.read(audit.HISTORICAL_SINDY_CORE_LIVE_LOG_PATH, DataFrame)
+        archive = audit.read_table(audit.HISTORICAL_SINDY_CORE_LIVE_LOG_PATH)
         # Unversioned legacy rows are preserved; the contract classifies only
         # the nonmissing identities, as stated by the audit's boundary message.
         @test unique(collect(skipmissing(archive.model_version))) == ["sindy_core"]
-        @test audit.CSV.read(audit.HISTORICAL_SINDY_CORE_LIVE_MANIFEST_PATH,
-                            DataFrame).operational_version == ["sindy_core"]
+        @test audit.read_table(audit.HISTORICAL_SINDY_CORE_LIVE_MANIFEST_PATH).operational_version == ["sindy_core"]
         mktempdir() do directory
             path = joinpath(directory, "historical.csv")
             manifest_path = joinpath(directory, "missing-manifest.csv")
@@ -51,7 +50,7 @@ const AUDIT_PATH = normpath(joinpath(@__DIR__, "..", "validation", "operational"
                                               ("inertial_sindy", :fail))
                 fixture = first(archive, 2)
                 fixture.model_version .= version
-                audit.CSV.write(path, fixture)
+                audit.write_table(path, fixture)
                 state = audit.AuditState()
                 audit.audit_historical_sindy_core_live_log!(state; path, manifest_path)
                 boundary = only(filter(check -> check.name == "historical live model boundary",
@@ -94,7 +93,7 @@ const AUDIT_PATH = normpath(joinpath(@__DIR__, "..", "validation", "operational"
         @test ismissing(legacy_summary.rmse_nt)
         mktempdir() do dir
             log_path, report_path = joinpath(dir, "external.csv"), joinpath(dir, "audit.md")
-            audit.CSV.write(log_path, external)
+            audit.write_table(log_path, external)
             state = audit.AuditState()
             audit.audit_external_dst_snapshots!(state; path=log_path, report=report_path)
             @test any(c -> c.name == "external Dst timing exclusions" &&
@@ -108,7 +107,7 @@ const AUDIT_PATH = normpath(joinpath(@__DIR__, "..", "validation", "operational"
             @test occursin("strictly before target", report)
             @test occursin("| fixture | 4 | 2 | 2 | 1.500 | 3.54 | 3.50 |", report)
             external.receipt_completed_utc[2] = "2026-09-07T09:58:00Z"
-            audit.CSV.write(log_path, external)
+            audit.write_table(log_path, external)
             invalid = audit.AuditState()
             audit.audit_external_dst_snapshots!(invalid; path=log_path, report=report_path)
             @test any(c -> c.name == "external Dst receipt chronology" &&

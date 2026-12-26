@@ -14,10 +14,9 @@ module SuperlearnerServingFixture
 # identity, an unlisted or tampered file — and the tests assert the loader refuses each one. Without
 # those cases the loader's checks would be untested code.
 
-using CSV
 using DataFrames
 using Dates
-using JSON3
+using JSON
 using SHA
 using SolarSINDy
 
@@ -257,11 +256,11 @@ function build_superlearner_fixture_bundle(dir::AbstractString; mutate::Union{No
         error("the fixture frame yields only $(length(keep)) eligible analog origins")
     origins = candidates[keep]
     stats = analog_feature_stats(features[keep, :])
-    CSV.write(record("analog_frame.csv"), frame)
-    CSV.write(record("analog_origins.csv"), DataFrame(origin_time_utc = origins))
+    write_table(record("analog_frame.csv"), frame)
+    write_table(record("analog_origins.csv"), DataFrame(origin_time_utc = origins))
     stats_mean = copy(stats.mean)
     mutate === :stale_stats && (stats_mean[1] += 1.0e-3)
-    CSV.write(record("analog_feature_stats.csv"), DataFrame(
+    write_table(record("analog_feature_stats.csv"), DataFrame(
         feature_name = String.(collect(ANALOG_FEATURE_NAMES)), feature_mean = stats_mean,
         feature_sd = stats.sd,
     ))
@@ -346,7 +345,7 @@ function build_superlearner_fixture_bundle(dir::AbstractString; mutate::Union{No
     # A stack table without the column that distinguishes a nine-expert row from a ten-expert one.
     mutate === :expert_set_absent && select!(stack_table, Not(:expert_set))
     mutate === :n_experts_absent && select!(stack_table, Not(:n_experts))
-    CSV.write(record("stack_weights.csv"), stack_table)
+    write_table(record("stack_weights.csv"), stack_table)
 
     # ---- conformal strata ----
     # `:wrong_served_variant` renames the served variant everywhere the bundle records it. The loader
@@ -386,7 +385,7 @@ function build_superlearner_fixture_bundle(dir::AbstractString; mutate::Union{No
             n = 4000, coverage_floor = 0.9002, source = "own", calibration_note = "fixture guarded",
         ))
     end
-    CSV.write(record("conformal.csv"), DataFrame(conformal_rows))
+    write_table(record("conformal.csv"), DataFrame(conformal_rows))
 
     # ---- climatology timescale ----
     tau = mutate === :bad_tau ? -7.5 : 7.5
@@ -399,7 +398,7 @@ function build_superlearner_fixture_bundle(dir::AbstractString; mutate::Union{No
         string(last(frame.time_utc))
     tau_cutoff = mutate === :tau_cutoff_mismatch ?
         string(last(frame.time_utc) + Hour(1)) : training_max_target
-    CSV.write(record("climatology_tau.csv"), DataFrame(
+    write_table(record("climatology_tau.csv"), DataFrame(
         tau_hours = [tau], fold_year = [tau_fold], n_training_anchors = [1234],
         training_max_target_utc = [tau_cutoff],
     ))
@@ -447,7 +446,7 @@ function build_superlearner_fixture_bundle(dir::AbstractString; mutate::Union{No
     # A guard record that does not say whether the guard acts cannot be served either way.
     mutate === :guard_switch_absent && delete!(guard_record, "guard_applied")
     open(record("guard.json"), "w") do io
-        JSON3.pretty(io, guard_record)
+        JSON.json(io, guard_record; pretty=true)
         println(io)
     end
     # A guard is a stage that moves the published center, so a guarded bundle must record the guarded
@@ -478,7 +477,7 @@ function build_superlearner_fixture_bundle(dir::AbstractString; mutate::Union{No
     )
     mutate === :selection_guard_switch_absent && delete!(selected, "guard_applied")
     open(record("selected.json"), "w") do io
-        JSON3.pretty(io, selected)
+        JSON.json(io, selected; pretty=true)
         println(io)
     end
 
@@ -504,7 +503,7 @@ function build_superlearner_fixture_bundle(dir::AbstractString; mutate::Union{No
         push!(manifest_rows, (entry_type = "sha256", name = name, count = Float64(filesize(path)),
                               value = _sha256_file(path)))
     end
-    CSV.write(joinpath(directory, "manifest.csv"), DataFrame(manifest_rows))
+    write_table(joinpath(directory, "manifest.csv"), DataFrame(manifest_rows))
     # A tampered file is edited after its digest was recorded, which is exactly the case the manifest
     # exists to catch.
     if mutate === :tampered_stack_file

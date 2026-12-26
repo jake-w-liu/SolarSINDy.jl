@@ -1,11 +1,5 @@
 # SolarSINDy.jl
 
-The optional `DurationConditionedForcing` research namespace provides mature
-hourly transition fitting, exact marked forcing paths, interval-observer affine
-rollouts and source-bound model artifacts. Its synthetic example and independent
-oracles do not establish forecasting skill or change the original A experiment.
-See [the research API](docs/src/duration-conditioned-forcing.md).
-
 A Julia package for data-driven geomagnetic storm (Dst) forecasting, with a live
 operational monitor and web dashboard. It has two layers:
 
@@ -45,7 +39,7 @@ A new storm forecast service is being built. These parts of it are finished and 
 
 ## Requirements
 
-- Julia **≥ 1.12.6** (`[compat].julia` in [Project.toml](Project.toml))
+- Julia **1.13.5 or newer**. Older versions are not supported.
 - Network access to NOAA SWPC for the live path only
 - GNU Bash and POSIX utilities for shell launchers and shell validation.
   OMNI extraction uses Julia directly. On Windows, install Git for Windows
@@ -54,8 +48,7 @@ A new storm forecast service is being built. These parts of it are finished and 
   `SOLARSINDY_TEST_BASH` can select an explicit Bash executable.
 
 Git attributes preserve the committed source and fixture bytes independently
-of `core.autocrlf`. Keep POSIX launchers in LF form; the explicitly declared
-CRLF test entry point retains its existing representation. Checksum-pinned
+of `core.autocrlf`. Keep POSIX launchers in LF form. Checksum-pinned
 artifacts must retain their exact original bytes.
 
 ## Quick start — the live system
@@ -253,21 +246,24 @@ out = operational_inertial_sindy_predict(calop, core_point, core_ci05, core_ci95
 ## Development
 
 ```bash
-julia --project=. -e 'using Pkg; Pkg.test()'       # test suite
-julia --project=docs -e 'include("docs/make.jl")'  # docs
+julia --project=. -e 'using Pkg; Pkg.test()'                                      # all tests
+julia --project=. -e 'using Pkg; Pkg.test(test_args=["test_tables.jl"])'          # one test file
+julia --project=docs -e 'using Pkg; Pkg.instantiate(); include("docs/make.jl")'   # manual
 ```
 
-- Tests use independent oracles (analytical, conservation, regression). A few
-  oracles need generated artifacts under `validation/output/`; absent ones are
-  registered as skipped, or as failures with
-  `SOLARSINDY_REQUIRE_LOCAL_ARTIFACTS=1`.
-- Research scripts live under `validation/` (`real_data_discovery.jl`,
-  `generate_ensemble_draws.jl`, …). The [examples page](docs/src/examples.md) gives
-  their setup and order. The package app has its own environment (`app/Project.toml`)
-  and tests (`app/test/runtests.jl`).
-- The root `Manifest.toml` is generated locally and is not tracked; `app/` and `docs/`
-  track theirs. The seeded ensemble tables of the published paper reproduce exactly on
-  Julia 1.12.6. Julia 1.13 draws different random permutations from the same seed.
+- `Pkg.test()` shares the test files out to several processes and shows the output of every file that failed. It uses up to
+  four processes and about three gigabytes of memory for each. The variable `SOLARSINDY_TEST_JOBS` sets another number.
+- The tests compare with independent results, such as analytical solutions, conserved quantities and hand-made cases. A few
+  comparisons need tables that are generated under `validation/output/` and are not kept here. The run names them when they
+  are absent, and fails with `SOLARSINDY_REQUIRE_LOCAL_ARTIFACTS=1`.
+- Research programs live under `validation/`. The [examples page](docs/src/examples.md) gives their order. The programs that
+  draw figures have an environment of their own, `validation/Project.toml`, so that the package does not load a plotting
+  library.
+- The dashboard has its own environment, `app/Project.toml`. Its tests run with the others.
+- The package names the lowest version of every dependency that it was tested with. `app/` and `docs/` keep their lock files.
+  The lock file of the package is made on each computer.
+- The ensemble tables of the published paper were drawn with Julia 1.12.6. Later versions draw other random permutations from
+  the same seed and therefore give other members of the ensemble.
 
 ## Repository map
 
@@ -279,7 +275,8 @@ deploy/         served bundles, launchd + systemd templates, env template
 validation/     research and operational-validation scripts
 data/           tracked coefficients, catalogs, ensemble draws
 examples/       runnable examples (live monitor, verification, review)
-docs/           Documenter sources (built by CI with warnonly=false)
+research/       programs behind the storm odds and the bootstrap of the paper on coronal mass ejections
+docs/           sources of the manual
 var/monitor/    live state (gitignored): logs, forecast log, cold archive
 ```
 
@@ -289,29 +286,3 @@ var/monitor/    live state (gitignored): logs, forecast log, cold archive
 - EKF-on-SINDy remains research infrastructure — it failed promotion gates and
   is not part of serving.
 - Citation: [CITATION.cff](CITATION.cff).
-# Initial-reference selection adapter
-
-The optional [source-bound selection importer](tools/initial_reference_import/README.md)
-consumes separately pinned independent-audit and export records. It preserves
-the distinct four-hour and six-hour selection cohorts. This software interface
-does not establish actual-data experiment qualification or predictive gains.
-
-
-
-The maintained [prospective CME collector](tools/cme_prospective/README.md)
-provides source-bound acquisition, fixed-cadence recovery controls and operational
-status for a separately reviewed frozen producer and store.
-
-## Research artifact identifiers
-
-Clocked research identifiers use an explicit module context for their typed representation. Caller imports, including an absent or shadowed `DateTime` name in `Main`, do not change model identifiers, replay fingerprints, or reference-row key digests. Saved bundles remain bound to their recorded implementation sources.
-
-## Completed-source minute replay
-
-`CompletedMinuteReplay` separates prefix-only ground/wind features from
-readiness-gated 30-minute labels under an explicit analysis-availability policy.
-Its `admit_ground_features` entry admits ground-only predictors without requiring
-an OMNI row, using the same checked ground-history contract as mixed admission.
-Source, issue, target and feedback times remain distinct. See the manual and
-`docs/COMPLETED_MINUTE_REPLAY_CONTRACT.md` for units, delay assumptions, independent
-oracles and the additional numerical verification required for scientific use.

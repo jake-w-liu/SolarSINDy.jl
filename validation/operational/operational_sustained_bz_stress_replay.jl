@@ -7,7 +7,7 @@
 # Run:
 #   julia --project=. validation/operational/operational_sustained_bz_stress_replay.jl
 
-using CSV, DataFrames, Dates, Printf, Statistics
+using DataFrames, Dates, Printf, Statistics
 
 include(joinpath(@__DIR__, "operational_research_scorecard.jl"))
 
@@ -230,8 +230,8 @@ function main()
     annotated = _annotate_sustained_bz(rows)
     metrics = _metric_table(annotated)
     counts = _regime_count_table(annotated)
-    CSV.write(OUT_STRESS_ROWS, annotated)
-    CSV.write(OUT_STRESS_METRICS, metrics)
+    write_table(OUT_STRESS_ROWS, annotated)
+    write_table(OUT_STRESS_METRICS, metrics)
     dec = _write_report(annotated, metrics, counts)
     println("Wrote ", OUT_STRESS_ROWS)
     println("Wrote ", OUT_STRESS_METRICS)

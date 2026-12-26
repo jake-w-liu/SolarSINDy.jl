@@ -465,9 +465,9 @@ using Sockets
             coef_path = joinpath(tmp, "coefficients.csv")
             ens_path = joinpath(tmp, "ensemble.csv")
             # Strong southward driver pushes Dst* down each step.
-            CSV.write(coef_path, DataFrame(term = ["Bs", "Dst_star"],
+            write_table(coef_path, DataFrame(term = ["Bs", "Dst_star"],
                                            coefficient = [-2.0, -0.05]))
-            CSV.write(ens_path, DataFrame(term = ["Bs", "Dst_star"],
+            write_table(ens_path, DataFrame(term = ["Bs", "Dst_star"],
                                           inclusion_prob = [0.95, 0.99],
                                           ci_025 = [-2.1, -0.06], ci_975 = [-1.9, -0.04]))
             t = DateTime(2026, 1, 1, 0)
@@ -522,11 +522,11 @@ using Sockets
             coef_path = joinpath(tmp, "coefficients.csv")
             ens_path = joinpath(tmp, "ensemble.csv")
             # Active Bs (southward) driver pushes Dst* down.
-            CSV.write(coef_path, DataFrame(
+            write_table(coef_path, DataFrame(
                 term = ["Bs", "Dst_star"],
                 coefficient = [-2.0, -0.05],
             ))
-            CSV.write(ens_path, DataFrame(
+            write_table(ens_path, DataFrame(
                 term = ["Bs", "Dst_star"],
                 inclusion_prob = [0.95, 0.99],
                 ci_025 = [-2.2, -0.06],
@@ -637,11 +637,11 @@ using Sockets
             coef_path = joinpath(tmp, "coefficients.csv")
             ens_path = joinpath(tmp, "ensemble.csv")
 
-            CSV.write(coef_path, DataFrame(
+            write_table(coef_path, DataFrame(
                 term = ["Bs", "Dst_star"],
                 coefficient = [-2.0, -0.125],
             ))
-            CSV.write(ens_path, DataFrame(
+            write_table(ens_path, DataFrame(
                 term = ["Bs", "Dst_star", "V"],
                 inclusion_prob = [0.95, 0.99, 0.50],
                 ci_025 = [-2.0, -0.125, 99.0],
@@ -675,14 +675,14 @@ using Sockets
             coef_path = joinpath(tmp, "coefficients.csv")
             ens_path = joinpath(tmp, "ensemble.csv")
             # Point model: Bs and an active n*Bs term.
-            CSV.write(coef_path, DataFrame(
+            write_table(coef_path, DataFrame(
                 term = ["Bs", "n*Bs"],
                 coefficient = [-0.7, 0.016],
             ))
             # Ensemble CSV deliberately disagrees: Bs CI is centered on -0.8 (not
             # -0.7), and n*Bs has inclusion 0.002 (< 0.9) — the old code would
             # have centered on -0.8 and dropped n*Bs entirely.
-            CSV.write(ens_path, DataFrame(
+            write_table(ens_path, DataFrame(
                 term = ["Bs", "n*Bs"],
                 inclusion_prob = [0.95, 0.002],
                 ci_025 = [-1.0, 0.011],
@@ -803,8 +803,8 @@ using Sockets
         mktempdir() do tmp
             coef_path = joinpath(tmp, "coefficients.csv")
             ens_path = joinpath(tmp, "ensemble.csv")
-            CSV.write(coef_path, DataFrame(term = ["Bs"], coefficient = [-1.0]))
-            CSV.write(ens_path, DataFrame(term = ["Bs"], inclusion_prob = [0.95],
+            write_table(coef_path, DataFrame(term = ["Bs"], coefficient = [-1.0]))
+            write_table(ens_path, DataFrame(term = ["Bs"], inclusion_prob = [0.95],
                                           ci_025 = [-1.1], ci_975 = [-0.9]))
             state = init_forecast(coefficients_csv = coef_path, ensemble_csv = ens_path,
                                   t0 = DateTime(2026, 1, 1, 0), dst0 = -20.0)
@@ -1169,8 +1169,8 @@ using Sockets
                                  [-30.0, NaN, NaN, NaN], [-30.0, NaN, NaN, NaN])
         mktempdir() do tmp
             coef = joinpath(tmp, "c.csv"); ens = joinpath(tmp, "e.csv")
-            CSV.write(coef, DataFrame(term = ["Bs", "Dst_star"], coefficient = [-2.0, -0.05]))
-            CSV.write(ens, DataFrame(term = ["Bs", "Dst_star"], inclusion_prob = [0.95, 0.99],
+            write_table(coef, DataFrame(term = ["Bs", "Dst_star"], coefficient = [-2.0, -0.05]))
+            write_table(ens, DataFrame(term = ["Bs", "Dst_star"], inclusion_prob = [0.95, 0.99],
                                      ci_025 = [-2.2, -0.06], ci_975 = [-1.8, -0.04]))
             state, last_result, last_obs_time = SolarSINDy._warmup_and_init_monitor(
                 swd_good, times; coefficients_csv = coef, ensemble_csv = ens, history_cap = 2000)
@@ -1187,8 +1187,8 @@ using Sockets
         # an empty forecast with no alarms, repeating every hour.
         mktempdir() do tmp
             coef = joinpath(tmp, "c.csv"); ens = joinpath(tmp, "e.csv")
-            CSV.write(coef, DataFrame(term = ["Bs", "Dst_star"], coefficient = [-2.0, -0.05]))
-            CSV.write(ens, DataFrame(term = ["Bs", "Dst_star"], inclusion_prob = [0.95, 0.99],
+            write_table(coef, DataFrame(term = ["Bs", "Dst_star"], coefficient = [-2.0, -0.05]))
+            write_table(ens, DataFrame(term = ["Bs", "Dst_star"], inclusion_prob = [0.95, 0.99],
                                      ci_025 = [-2.2, -0.06], ci_975 = [-1.8, -0.04]))
             N = 10
             times = [DateTime(2026, 1, 1) + Hour(h) for h in 0:(N - 1)]

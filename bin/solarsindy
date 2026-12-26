@@ -128,7 +128,7 @@ case "$URL_HOST" in
   *:*) URL_HOST="[$URL_HOST]" ;;
 esac
 URL="http://$URL_HOST:$PORT"
-MIN_JULIA="1.12.6"
+MIN_JULIA="1.13.5"
 JULIA_START_FLAGS=(--startup-file=no)
 if [ -n "${SOLARSINDY_JULIA_PKGIMAGES:-}" ]; then
   JULIA_START_FLAGS+=("--pkgimages=$SOLARSINDY_JULIA_PKGIMAGES")

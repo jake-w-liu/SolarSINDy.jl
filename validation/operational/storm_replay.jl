@@ -14,7 +14,7 @@
 #
 # Run from the package root: julia --project=. validation/operational/storm_replay.jl
 
-using Dates, DataFrames, Statistics, Printf, CSV
+using Dates, DataFrames, Statistics, Printf
 include(joinpath(@__DIR__, "paths.jl"))
 isdefined(@__MODULE__, :LiveVerifyConfig) || include(joinpath(OPERATIONAL_PACKAGE_ROOT, "examples", "live_forecast_verify.jl"))  # replay_recent_table, _omni_replay_inputs, LiveVerifyConfig, _load_calibration_for_model
 
@@ -132,7 +132,7 @@ function main()
         report_block(io, "POOLED (all storm windows)", all_scored)
         mainphase_block(io, all_scored)
     end
-    CSV.write(OUT_CSV, select(all_scored, Not(:issue_dt)))
+    write_table(OUT_CSV, select(all_scored, Not(:issue_dt)))
     println("\nWrote $(OUT_CSV) and $(OUT_MD)")
     return all_scored
 end

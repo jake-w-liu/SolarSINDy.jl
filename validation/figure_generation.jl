@@ -14,7 +14,7 @@
 #   ablation_metrics.csv, phase_dependent_coefficients.csv, scalability_sweep.csv
 
 using SolarSINDy
-using CSV, DataFrames
+using DataFrames
 using PlotlySupply
 using Statistics, Random, LinearAlgebra
 
@@ -110,7 +110,7 @@ df_multi_coeff = DataFrame(
     coefficient = ξ_multi,
     active = abs.(ξ_multi) .> 0
 )
-CSV.write(joinpath(DATA_DIR, "multistorm_coefficients.csv"), df_multi_coeff)
+write_table(joinpath(DATA_DIR, "multistorm_coefficients.csv"), df_multi_coeff)
 println("  Saved data/multistorm_coefficients.csv")
 
 # Metrics on concatenated data
@@ -134,7 +134,7 @@ df_multi_metrics = DataFrame(
     prediction_efficiency = [ms_s.pe, ms_b.pe, ms_o.pe],
     n_active_terms = [n_active_multi, 2, 3]
 )
-CSV.write(joinpath(DATA_DIR, "multistorm_metrics.csv"), df_multi_metrics)
+write_table(joinpath(DATA_DIR, "multistorm_metrics.csv"), df_multi_metrics)
 println("  Saved data/multistorm_metrics.csv")
 
 # Figure 1: Discovered coefficients bar chart
@@ -232,7 +232,7 @@ df_holdout = DataFrame(
     burton_pe = holdout_pe_burton,
     obrien_pe = holdout_pe_obrien
 )
-CSV.write(joinpath(DATA_DIR, "holdout_metrics.csv"), df_holdout)
+write_table(joinpath(DATA_DIR, "holdout_metrics.csv"), df_holdout)
 println("  Saved data/holdout_metrics.csv")
 
 # Hero Figure: storm reconstruction (single panel, held-out storm 5)
@@ -270,7 +270,7 @@ df_sweep = DataFrame(
     n_terms = n_terms_sweep,
     rmse = rmse_sweep
 )
-CSV.write(joinpath(DATA_DIR, "multistorm_lambda_sweep.csv"), df_sweep)
+write_table(joinpath(DATA_DIR, "multistorm_lambda_sweep.csv"), df_sweep)
 println("  Saved data/multistorm_lambda_sweep.csv")
 
 # Pareto front: unique (n_terms, best rmse) pairs
@@ -309,7 +309,7 @@ df_ensemble = DataFrame(
     median_coefficient = median_ξ_multi,
     inclusion_probability = incl_prob_multi
 )
-CSV.write(joinpath(DATA_DIR, "multistorm_ensemble.csv"), df_ensemble)
+write_table(joinpath(DATA_DIR, "multistorm_ensemble.csv"), df_ensemble)
 println("  Saved data/multistorm_ensemble.csv")
 
 # Sort by inclusion probability
@@ -368,7 +368,7 @@ df_noise = DataFrame(
     n_active_terms = noise_n_terms,
     core_terms_recovered = noise_core_recovered
 )
-CSV.write(joinpath(DATA_DIR, "noise_sweep.csv"), df_noise)
+write_table(joinpath(DATA_DIR, "noise_sweep.csv"), df_noise)
 println("  Saved data/noise_sweep.csv")
 
 fig5 = plot_scatter(noise_levels .* 100, noise_rmse;
@@ -428,7 +428,7 @@ df_ablation = DataFrame(
     n_active_terms = ablation_n_terms,
     prediction_efficiency = ablation_pe
 )
-CSV.write(joinpath(DATA_DIR, "ablation_metrics.csv"), df_ablation)
+write_table(joinpath(DATA_DIR, "ablation_metrics.csv"), df_ablation)
 println("  Saved data/ablation_metrics.csv")
 
 fig6 = plot_bar(ablation_names, ablation_rmse;
@@ -475,7 +475,7 @@ df_phase = DataFrame(term = term_names)
 for p_label in phase_labels
     df_phase[!, Symbol(p_label)] = phase_coeff_dict[p_label]
 end
-CSV.write(joinpath(DATA_DIR, "phase_dependent_coefficients.csv"), df_phase)
+write_table(joinpath(DATA_DIR, "phase_dependent_coefficients.csv"), df_phase)
 println("  Saved data/phase_dependent_coefficients.csv")
 
 # Figure 7: Phase-dependent — scatter of |ξ| for top terms per phase
@@ -558,7 +558,7 @@ df_scale = DataFrame(
     n_active_terms = scale_n_terms,
     prediction_efficiency = scale_pe
 )
-CSV.write(joinpath(DATA_DIR, "scalability_sweep.csv"), df_scale)
+write_table(joinpath(DATA_DIR, "scalability_sweep.csv"), df_scale)
 println("  Saved data/scalability_sweep.csv")
 println("  Burton comparison RMSE: $(round(burton_rmse_sc, digits=2))")
 
