@@ -38,6 +38,22 @@ The rolling-origin chain of the Dst mixture was run again on Linux with Julia
 1.12.6 at commit 87916f0, before these changes. All archived aggregate tables
 are reproduced; the largest numerical difference is 2e-6 nT.
 
+## Storm odds of coronal mass ejections (26 December 2026)
+
+`test_cme_storm_odds.jl`, `test_cme_live_inputs.jl` and `test_cme_repairs.jl` need no network. Their
+expected values come from four sources:
+
+- calculations by hand with 24 digits, made without this program;
+- 41 real forecasts that the Python programs of the fit had computed;
+- recorded answers of the NOAA Space Weather Prediction Center and of the World Data Center for Geomagnetism in
+  Kyoto, with values that were read from them by hand;
+- statements that hold for any parameters, such as the order and the limits of the chances, and the
+  rule that later information never changes a forecast.
+
+`research/cme_storm_odds/test_chain.py` tests the programs for the fit. It needs numpy, scipy and
+pandas, so `Pkg.test()` does not run it. A second program, written for this check, repeated the fit
+from the same tables. Its parameters agree with the served ones within 0.0011 of their standard errors.
+
 ## Current essential-suite verification (18 November 2026)
 
 Historical certificate, frozen-source and fixed-count requirements below are

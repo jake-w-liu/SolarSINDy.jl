@@ -1,0 +1,70 @@
+# Parameters of the storm forecast after a coronal mass ejection (CMEStormOdds.jl).
+format = 1
+note = "fitted on 2010-03 to 2022-12; tested once on launches of 2023-01 to 2026-11"
+
+# Activity that no CME of the catalogue explains; valid for 36 hours, other lengths by the power length/36.
+[other_activity]
+log_median = 3.102131101490701
+storm_share = 0.15282526045427186
+season = 0.17682289358464992
+state = -0.2928549475086964
+field = 0.48467706376562814
+wind_speed = 0.10026526409621073
+log_shape = 0.6462287035803725
+tail = 0.6
+
+# Disturbance that is already in progress.
+[storm_in_progress]
+log_median = 3.2901796685704174
+expected_size = 0.9131156099723846
+log_shape = 1.6571924826697522
+tail = 0.0
+
+# Size of the disturbance caused by a CME that reaches the Earth.
+[cme_size]
+log_median = 3.4082773798048867
+margin = 0.3560792289795775
+ions = 0.1992754487709566
+fresh = 0.15117254220364454
+fresh_speed = 0.3148890310612162
+log_shape = 1.1723740930618851
+tail = 0.0
+
+# Chance that a CME reaches the Earth (logit). standard: constant, margin/20 deg, the same above zero, predicted arrival, simulation without arrival, glancing blow, log(speed/600).
+# waiting: constant, margin/20 deg, the same above zero, log(speed/600); used while a young CME has no simulation on file.
+[cme_reach]
+offset = -0.24093669589751873
+standard = [-2.28, 1.17, -0.27, 2.18, 0.82, 0.34, 0.92]
+waiting = [-0.17, 1.88, -0.97, 1.14]
+waiting_hours = 24.0
+
+# Arrival: hours from 21.5 solar radii = exp(log_transit_600) * (speed/600)^transit_exponent, averaged with the simulated arrival plus simulation_shift hours.
+[cme_arrival]
+log_transit_600 = 4.239
+transit_exponent = -0.314
+simulation_weight = 0.65
+simulation_shift = 4.3
+softness = 8.5
+opening_shift = 10.0
+end_shift = 6.0
+
+# Hours to add to the expected arrival, from 259 disturbances before 2023.
+[arrival_with_simulation]
+centre = -1.5
+range68 = [-12.6, 13.6]
+range90 = [-23.6, 26.7]
+
+# Hours to add to the expected arrival, from 49 disturbances before 2023.
+[arrival_without_simulation]
+centre = 9.1
+range68 = [-17.9, 26.9]
+range90 = [-26.5, 49.3]
+
+# Range of the state inputs that holds 99.9 % of the windows of the fit. Outside it the forecast is an extrapolation and the program says so.
+[range_of_fit]
+dst = [-127, 29.33]
+storm_share = [0, 0.1017]
+field = [0.8382, 23.35]
+wind_speed = [253.3, 792]
+southward = [0, 16.76]
+ions = [-4, 3.744]

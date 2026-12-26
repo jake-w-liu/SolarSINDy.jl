@@ -3,6 +3,8 @@
 `SolarSINDy.jl` is a Julia package for sparse equation discovery and operational
 Dst forecasting from solar wind–magnetosphere coupling data.
 
+New in the package: the [storm odds of coronal mass ejections](cme-storm-odds.md).
+
 It is designed for research workflows around:
 
 - synthetic storm generation

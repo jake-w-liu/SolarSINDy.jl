@@ -31,6 +31,15 @@ Lundstedt et al. (2002), Appendix A, alongside the existing empirical baselines.
 imputation or future-driver policy. See [the source and timing contract](docs/LUND_DST_2002_CONTRACT.md).
 A matched forecasting experiment is still required before any skill claim.
 
+## New modules
+
+A new storm forecast service is being built. These parts of it are finished and work on their own:
+
+- **Storm odds of coronal mass ejections** (`CMEStormOdds`, `LiveInputs`). They give the chance of a geomagnetic storm for
+  the next three days from the coronal mass ejections that NASA has catalogued, their simulated arrival and the present state
+  near the Earth. `julia --project=. examples/cme_storm_outlook.jl` prints the outlook of this moment. See
+  [the method and its tests](docs/src/cme-storm-odds.md).
+
 ## Requirements
 
 - Julia **≥ 1.12.6** (`[compat].julia` in [Project.toml](Project.toml))

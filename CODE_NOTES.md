@@ -103,6 +103,31 @@ Without the seven storms on which it was selected, the rate guard raises the mea
 error of the legacy operator on the remaining 16 storms of the broad test split:
 the mean lead RMSE goes from 15.96 to 16.62 nT.
 
+## Storm odds of coronal mass ejections (26 December 2026)
+
+`src/cme_storm_odds/CMEStormOdds.jl` holds the model and `LiveInputs.jl` reads its inputs. The
+model gives the distribution of the depth of SYM-H in a window of 24 to 48 hours. It joins the
+chances of other activity, of a storm that is already in progress and of every coronal mass
+ejection in the catalogue. The page `docs/src/cme-storm-odds.md` explains the method. The
+monitor and the dashboard do not use it yet.
+
+| File | Content |
+|---|---|
+| `deploy/cme_storm_odds/model_live.toml` | parameters of version 2.1 |
+| `examples/cme_storm_outlook.jl` | outlook of the present moment |
+| `research/cme_storm_odds/` | downloads, tables, fit, scores, yearly refit, and the rules and the program of the next test |
+| `test/reference/cme_storm_odds/` | 41 forecasts of the Python programs that made the fit, and recorded answers of the data services |
+
+A change has to respect these points:
+
+- The parameters stay as they are during the test that counts launches from January 2027 on.
+  Its rules name the SHA-256 of the file.
+- The strength of the magnetic field is that of the hourly mean vector, as in the fit. The mean
+  of the one-minute strengths is 0.67 nT larger and would raise the chances.
+- Fill values and impossible numbers count as missing. A source that fails or answers only in
+  part never stops the outlook, and the outlook names it.
+- Every request uses the client name `space-weather-client/1.0` and tells nothing about the user.
+
 ## Archival shared replay implementation (28 October 2026)
 
 The new source_bound_archival_replay module connects separately reverified

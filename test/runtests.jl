@@ -835,6 +835,9 @@ end
                        0.9728734135554586; rtol=1e-12)
     end
 
+    include("test_cme_storm_odds.jl")
+    include("test_cme_live_inputs.jl")
+    include("test_cme_repairs.jl")
     include("test_interval_mean_forecaster.jl")
     include("test_initial_reference_import.jl")
 
