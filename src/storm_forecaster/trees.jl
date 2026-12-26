@@ -1,0 +1,87 @@
+# Boosted regression trees: reading a tree file and evaluating an ensemble.
+#
+# A tree file begins with the eight characters `STORMTR1`. Then follow its ensembles, all numbers little-endian:
+#   length of the name (UInt8) and the name, number of trees T (Int32), base value (Float64), number of leaves of each tree (T UInt8)
+#   for the nodes of all trees: input numbers from 1 (Int16), thresholds (Float32), treatment of missing values (UInt8),
+#   left and right children (Int8 each); then the leaf values of all trees (Float32)
+# A tree with n leaves has n - 1 nodes; one with a single leaf has none. A child c >= 0 is node c of its tree (from 0) and lies
+# behind its parent; a negative child is leaf -(c + 1). Missing values go to the right (0), to the left (1), or count as zero (2),
+# because the training data had none.
+
+const TREE_FILE_MARK = "STORMTR1"
+
+"One ensemble of regression trees; the sum of its trees and `base` is its value."
+struct TreeEnsemble
+    name::String
+    root::Vector{Int32}          # first node of each tree; negative: the tree is the leaf -root
+    input::Vector{Int32}
+    threshold::Vector{Float32}
+    missing_left::Vector{Bool}
+    missing_zero::Vector{Bool}
+    left::Vector{Int32}          # positive: node, negative: leaf
+    right::Vector{Int32}
+    leaf::Vector{Float32}
+    base::Float64
+end
+
+"All ensembles of a tree file by name."
+function read_tree_file(path::AbstractString)
+    found = Dict{String,TreeEnsemble}(); refuse(text) = throw(ArgumentError("$(basename(path)): $text"))
+    open(path) do io
+        String(read(io, ncodeunits(TREE_FILE_MARK))) == TREE_FILE_MARK || refuse("this is not a tree file")
+        while !eof(io)
+            e = try
+                read_ensemble(io)
+            catch err
+                err isa EOFError || err isa ArgumentError || rethrow()
+                refuse(err isa EOFError ? "the file ends too early" : err.msg)
+            end
+            haskey(found, e.name) && refuse("$(e.name) appears twice")
+            found[e.name] = e
+        end
+    end
+    return found
+end
+
+"Reads the ensemble at the present position of `io`."
+function read_ensemble(io::IO)
+    numbers(T, n) = ltoh.(read!(io, Vector{T}(undef, n)))
+    letters = Int(read(io, UInt8)); name = String(read(io, letters)); trees = ltoh(read(io, Int32)); base = ltoh(read(io, Float64))
+    ncodeunits(name) == letters && isvalid(name) && 0 < trees <= 10^6 || throw(ArgumentError("the beginning of an ensemble cannot be read"))
+    leaves = Int.(numbers(UInt8, trees)); all(>(0), leaves) || throw(ArgumentError("$name has a tree without leaves")); n = sum(leaves) - trees; m = sum(leaves)
+    input = Int32.(numbers(Int16, n)); threshold = numbers(Float32, n); missing_rule = numbers(UInt8, n)
+    left = Int32.(numbers(Int8, n)); right = Int32.(numbers(Int8, n)); leaf = numbers(Float32, m)
+    all(>(0), input) && all(<=(2), missing_rule) || throw(ArgumentError("$name holds unknown inputs or codes"))
+    all(isfinite, threshold) && all(isfinite, leaf) && isfinite(base) || throw(ArgumentError("$name holds values that are not finite"))
+    root = Vector{Int32}(undef, trees); node = 0; first_leaf = 0
+    for (k, c) in enumerate(leaves)
+        root[k] = c == 1 ? -(first_leaf + 1) : node + 1
+        for i in 1:c-1, side in (left, right)
+            x = side[node+i]; (x >= 0 ? i <= x < c - 1 : -x <= c) || throw(ArgumentError("a tree of $name points outside its nodes"))
+            side[node+i] = x >= 0 ? node + x + 1 : -(first_leaf - x)
+        end
+        node += c - 1; first_leaf += c
+    end
+    return TreeEnsemble(name, root, input, threshold, missing_rule .== 1, missing_rule .== 2, left, right, leaf, base)
+end
+
+"Largest input number used by the ensemble."
+input_count(m::TreeEnsemble) = isempty(m.input) ? 0 : Int(maximum(m.input))
+
+function (m::TreeEnsemble)(x::AbstractVector{Float32})
+    length(x) >= input_count(m) || throw(DimensionMismatch("the ensemble $(m.name) needs $(input_count(m)) inputs"))
+    return evaluate(m, x)
+end
+function evaluate(m::TreeEnsemble, x::AbstractVector{Float32})
+    total = 0.0
+    @inbounds for r in m.root
+        k = r
+        while k > 0
+            v = x[m.input[k]]
+            go_left = isnan(v) ? (m.missing_zero[k] ? 0.0f0 <= m.threshold[k] : m.missing_left[k]) : v <= m.threshold[k]
+            k = go_left ? m.left[k] : m.right[k]
+        end
+        total += m.leaf[-k]
+    end
+    return total + m.base
+end

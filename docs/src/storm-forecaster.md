@@ -1,0 +1,161 @@
+# Storm forecaster
+
+`SolarSINDy.StormForecaster` forecasts the storm index Dst for the next seven hours from the solar wind at L1 and from
+the [present storm level](present-storm-level.md). This page describes the method and the
+Julia interface.
+
+## Why the first hours can be forecast well
+
+A spacecraft at L1 measures the solar wind 30 to 75 minutes before it reaches the Earth. The wind that will drive the
+next half hour to hour is therefore known when a forecast is made. The forecaster keeps this wind at its five-minute resolution. An
+hourly average would mix wind that has already acted with wind that is still on its way.
+
+What follows after the newest measurement is not known. The forecaster draws 64 possible winds from what followed in similar
+situations of the training years, and lets the equation below run with each of them. The spread of these runs tells how much the unknown wind
+matters at this moment. It is small in quiet times and large when the magnetic field at L1 points strongly south.
+
+## The storm equation
+
+The index is the sum of the magnetic effect of the ring current and of the pressure of the solar wind,
+
+```math
+D = D_1 + D_2 + b\sqrt{P} - c_0 .
+```
+
+``P`` is the dynamic pressure. The ring current has a part ``D_1`` that decays within hours and a part ``D_2`` that decays within days,
+
+```math
+\frac{dD_1}{dt} = -(1-f)\,Q(E, P) - \frac{D_1}{\tau(E)}, \qquad
+\frac{dD_2}{dt} = -f\,Q(E, P) - \frac{D_2}{\tau_2} .
+```
+
+Here ``E = V B_s`` is the solar wind speed times the southward part of the magnetic field, in mV/m. The energy input ``Q`` begins above a
+threshold ``E_0``, levels off at very strong driving and grows with the pressure,
+
+```math
+Q = a\,\frac{x}{\sqrt{1 + (x/E_s)^2}}\left(\frac{P}{3\,\mathrm{nPa}}\right)^{p}, \quad x = \max(E - E_0, 0), \qquad
+\tau(E) = \tau_{\min} + \frac{\tau_{\mathrm{extra}}}{1 + E/E_\tau} .
+```
+
+Three constants are limits that no fit to ordinary storms can determine: ``E_s = 50`` mV/m, ``\tau_{\min} = 2.4`` h and ``\tau_2 = 80`` h. They were
+chosen on storms that the fit had not seen. The other coefficients follow from the errors one to seven hours ahead.
+
+## The zero level
+
+Dst is counted from quiet days, and the level of these days is not the same in every month and at every hour of the day. In the values that are
+shown in real time it changes by about 6 nT from month to month, and in some months it has been wrong by 30 nT for weeks. An equation that takes such
+a level for a storm lets it decay, and the forecast then moves away from the values that will be shown.
+
+The forecaster therefore runs the equation over the measured wind of the past alone and compares the result with the index of the last two weeks. The difference
+shows the present level and its course over the day. The runs of the forecast start relative to this level and return to it.
+
+## From the equation to the forecast
+
+1. **Start value.** The mean of a minute-scale index over the last ten minutes, moved to the scale of Dst. If these minutes are missing, the
+   equation carries the last known level forward with the wind that has arrived since. Beyond the newest wind measurement the driving returns to its ordinary
+   value with a time constant of six hours, and the pressure with ten hours. This is how the wind went on after strong driving in 1995 to 2013.
+2. **Wind that follows.** Boosted trees predict the mean of ``E`` and the pressure for each of the next seven hours, and 64 possible courses of ``E`` are drawn
+   around the prediction.
+3. **Correction.** Boosted trees predict the difference between Dst and the mean of the 64 runs.
+4. **Deep storms.** When Dst has already fallen more than 100 nT below the zero level, a part of the forecast comes from a second, simpler
+   equation [(O'Brien and McPherron, 2000)](https://doi.org/10.1029/1998JA000437). Its share is zero in the first hour and grows with the depth of the storm and with the
+   hour, up to 80%. For the later hours of such storms, whose wind is unknown, this equation was the better guide in tests on
+   storms that the trees had never seen. The share also rises when Dst falls below the level down to which the training holds enough examples, about
+   -300 nT, and reaches 80% within the next 50 nT. A storm of that size gives the trees nothing to compare with, so most of the forecast then rests on
+   the simpler equation.
+5. **Ranges and chances.** Further trees predict seven quantiles of the remaining error, in units of an expected size. The size grows with
+   the spread of the 64 runs, so the ranges also widen in storms beyond those of the training. The lowest of the seven hours cannot lie above any single hour.
+   Each of its limits is therefore the lowest of the eight, and its chance to reach a level is the largest of the eight.
+6. **Slow correction in live use.** After every finished hour the ranges become slightly wider if the outcome lay outside, and slightly narrower if it
+   lay inside.
+
+The training also contains hours in which the wind, the plasma data, the minute index or the newest Dst values were taken away, or all of them together. One model therefore serves
+all these situations, and its ranges know what a loss of data costs.
+
+## Several spacecraft and faulty sensors
+
+Up to four spacecraft measure the wind at L1 at the same time. Their data are checked one by one and against each other before the forecast uses them.
+
+- **Each spacecraft alone.** Values that hang, impossible values and sudden jumps without a stronger magnetic field are held back. In a strong radiation storm a plasma sensor
+  can report a slow wind that does not exist. Such readings are far too hot for their speed, and this gives them away. The density is moved to the scale of the archive
+  with the help of its median over the last ten days, because the real-time sensors miss a part of thin wind.
+  The real-time field of ACE is turned about the line to the Sun by 3 degrees plus about one degree for each degree that the spacecraft stands north of the ecliptic. Nobody has explained this error yet.
+  It is taken off with the known position of the spacecraft, which brings the hourly driving 17 to 28% nearer to that of the final data.
+- **Three or more spacecraft against each other.** A value is left out when its mean over the last hour lies far from that of two others that agree with each other. Far means 20% for the speed,
+  40% of the field strength and at least 5 nT for the strength and for the north-south part of the field, and a factor of eight for the density. A field with the wrong sign is found within an hour in this way.
+  The limit for the density is so wide because sensors without a fault differ by up to a factor of seven in slow, dense wind, and the two that agree can both be wrong.
+- **Two spacecraft against each other.** A field that points more than 30 degrees away from the other one over a day is left out. The preferred spacecraft is the first one in the order SOLAR-1, DSCOVR, IMAP, ACE.
+  Before a day has passed, the mean of both fields is used although they contradict each other. In 2016–2026 this mean was nearer to the field at a third spacecraft than either of them or the more southward one.
+  A contradiction that lasted half an hour or longer filled 0.03% of this time.
+- **The speed.** Two speeds contradict each other when they differ by more than 15%, both over the last hour and over the last 15 minutes. The one that more others confirm is used, and the other one stays out until it
+  agrees again, for at most a day. The short time matters for a shock, which the spacecraft see one after the other: the means of the last hour then differ although both sensors are right.
+- **What is used.** The magnetic field is the mean over all spacecraft that remain. Their southward parts are averaged separately, because only the southward part
+  drives a storm and opposite signs would cancel in the mean. The speed comes from the first one in the order SOLAR-1, IMAP, ACE, DSCOVR. The density is that of IMAP, or the geometric mean of the
+  others. A spacecraft that delivered less than half as many values as the best one in the last twenty days only fills gaps.
+
+The mean field was chosen because it is closer to what independent spacecraft share. From 2016 to 2026 the hourly driving ``V B_s`` of ACE lay 0.19 mV/m from the driving that ACE, DSCOVR and the
+spacecraft Wind had in common, that of DSCOVR 0.24 mV/m, and the mean of ACE and DSCOVR 0.15 mV/m.
+
+## Use from Julia
+
+```jldoctest storm
+julia> using SolarSINDy, Dates
+
+julia> S = SolarSINDy.StormForecaster;
+
+julia> bins = 40 * 288;                              # 40 days of five-minute means
+
+julia> south(j) = j > bins - 24 ? -12.0 : 1.0;       # two hours of strong southward field at the end
+
+julia> bz = south.(1:bins); by = zeros(bins); bx = zeros(bins); b = abs.(bz);
+
+julia> speed = fill(500.0, bins); density = fill(5.0, bins); temperature = fill(1e5, bins); pressure = fill(2.5, bins);
+
+julia> index = fill(-10.0, bins); dst = fill(-10.0, 40 * 24);
+
+julia> h = S.StormHistory(DateTime(2026, 1, 1), bx, by, bz, b, speed, density, temperature, pressure, index, 0, dst);
+
+julia> f = S.forecast(S.equation_only_model(), h, 40 * 1440);
+
+julia> f.hourly[1] > f.hourly[2] > f.hourly[3]       # the storm deepens
+true
+
+julia> all(f.low[1:7] .< f.hourly .< f.high[1:7])
+true
+
+julia> size(f.odds)                                  # -50, -100, -200, -300 nT for seven hours and their lowest value
+(4, 8)
+```
+
+The package does not hold the trained parameters yet. They follow after the final training. This page describes the complete method, and the
+example above uses the storm equation alone, which needs no files. Its ranges grow with the age of the storm level, and with the hours for which
+the wind is missing as well.
+
+```@docs
+SolarSINDy.StormForecaster
+SolarSINDy.StormForecaster.StormHistory
+SolarSINDy.StormForecaster.KnownUntil
+SolarSINDy.StormForecaster.known_at
+SolarSINDy.StormForecaster.StormEquation
+SolarSINDy.StormForecaster.StormModel
+SolarSINDy.StormForecaster.load_storm_model
+SolarSINDy.StormForecaster.equation_only_model
+SolarSINDy.StormForecaster.forecast
+SolarSINDy.StormForecaster.StormForecast
+SolarSINDy.StormForecaster.STORM_LEVELS_NT
+SolarSINDy.StormForecaster.chance_of_lowest
+SolarSINDy.StormForecaster.RangeControl
+SolarSINDy.StormForecaster.range_widths
+SolarSINDy.StormForecaster.learn!
+```
+
+## Training
+
+`research/storm_forecaster/` holds the programs that train and test the model. Its README gives the data they need and their order.
+
+## Conditions of use
+
+The model is fitted to the indices Dst and SYM-H. The World Data Center for Geomagnetism in Kyoto, which makes both, allows the scientific use of its
+indices and excludes commercial applications. A company should therefore ask the centre before it uses the model. The solar wind data come from
+NASA and NOAA and are in the public domain. The page on the present storm level states [the conditions for the data of the
+observatories](present-storm-level.md#Conditions-of-use-of-the-data).

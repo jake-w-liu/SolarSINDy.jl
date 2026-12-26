@@ -1,0 +1,80 @@
+# From a few quantiles to a full distribution of the forecast error, and from there to ranges and odds.
+
+"Standard normal quantile (Acklam's rational approximation, relative error below 1.2e-9)."
+function normal_quantile(p::Float64)
+    0 < p < 1 || throw(DomainError(p, "a probability between 0 and 1 is needed"))
+    a = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
+    b = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01)
+    c = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
+    d = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00)
+    if p < 0.02425
+        q = sqrt(-2log(p))
+        return evalpoly(q, reverse(c)) / evalpoly(q, (1.0, d[4], d[3], d[2], d[1]))
+    elseif p > 1 - 0.02425
+        return -normal_quantile(1 - p)
+    end
+    q = p - 0.5; r = q * q
+    return evalpoly(r, reverse(a)) * q / evalpoly(r, (1.0, b[5], b[4], b[3], b[2], b[1]))
+end
+
+"Standard normal distribution function (continued fraction in the tails, series near the centre)."
+function normal_probability(z::Float64)
+    isnan(z) && return NaN
+    x = abs(z); x > 38 && return z > 0 ? 1.0 : 0.0
+    if x < 3
+        term = x; total = x; k = 1
+        while abs(term) > 1e-17 * abs(total) && k < 200; term *= x * x / (2k + 1); total += term; k += 1; end
+        upper = 0.5 - total * exp(-x * x / 2) / sqrt(2pi)
+    else
+        f = 0.0
+        for k in 60:-1:1; f = k / (x + f); end
+        upper = exp(-x * x / 2) / sqrt(2pi) / (x + f)
+    end
+    return z > 0 ? 1 - upper : upper
+end
+
+"""
+    ErrorDistribution(scores, values)
+
+Distribution given by increasing `values` at the normal scores `scores`. Between the points the value is a
+linear function of the normal score. Beyond the outermost points the slope of the outermost interval is
+kept and grows by the factor `1 + tail * distance`, so that the tails are heavier than those of a normal
+distribution.
+"""
+struct ErrorDistribution
+    scores::Vector{Float64}
+    values::Vector{Float64}
+    tail::Float64
+end
+
+"The distribution stretched around its median as if an independent error with the standard deviation `sd` were added."
+function with_added_error(d::ErrorDistribution, sd::Real)
+    sd > 0 || return d
+    own = (quantile_of(d, 0.95) - quantile_of(d, 0.05)) / (2 * normal_quantile(0.95)); middle = quantile_of(d, 0.5)
+    return ErrorDistribution(d.scores, middle .+ sqrt(1 + (sd / own)^2) .* (d.values .- middle), d.tail)
+end
+
+"Value that is not exceeded with probability `p`."
+function quantile_of(d::ErrorDistribution, p::Real)
+    z = normal_quantile(Float64(p)); s = d.scores; v = d.values; n = length(s)
+    if z <= s[1]
+        w = s[1] - z; return v[1] - (v[2] - v[1]) / (s[2] - s[1]) * w * (1 + d.tail * w)
+    elseif z >= s[n]
+        w = z - s[n]; return v[n] + (v[n] - v[n-1]) / (s[n] - s[n-1]) * w * (1 + d.tail * w)
+    end
+    k = searchsortedlast(s, z); k = min(k, n - 1)
+    return v[k] + (z - s[k]) / (s[k+1] - s[k]) * (v[k+1] - v[k])
+end
+
+"Probability of a value at or below `x`."
+function probability_below(d::ErrorDistribution, x::Real)
+    s = d.scores; v = d.values; n = length(s)
+    outer(distance, slope) = d.tail == 0 ? distance / slope : (sqrt(1 + 4 * d.tail * distance / slope) - 1) / (2 * d.tail)
+    if x <= v[1]
+        return normal_probability(s[1] - outer(v[1] - x, (v[2] - v[1]) / (s[2] - s[1])))
+    elseif x >= v[n]
+        return normal_probability(s[n] + outer(x - v[n], (v[n] - v[n-1]) / (s[n] - s[n-1])))
+    end
+    k = clamp(searchsortedlast(v, x), 1, n - 1)
+    return normal_probability(s[k] + (x - v[k]) / (v[k+1] - v[k]) * (s[k+1] - s[k]))
+end

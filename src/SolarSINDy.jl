@@ -45,11 +45,12 @@ include("analog_stats.jl")
 include("analog_serving.jl")
 include("superlearner_serving.jl")
 
+include("storm_forecaster/StormForecaster.jl")
 include("dst_now/DstNow.jl")
 include("cme_storm_odds/CMEStormOdds.jl")
 include("cme_storm_odds/LiveInputs.jl")
 include("ground_rates/GroundRate.jl")
-export DstNow, CMEStormOdds, LiveInputs, GroundRate
+export StormForecaster, DstNow, CMEStormOdds, LiveInputs, GroundRate
 
 export # Tables
        read_table, write_table,

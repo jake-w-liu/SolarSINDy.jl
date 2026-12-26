@@ -125,6 +125,60 @@ A change has to respect these points:
 - With four or fewer stations a false judgement costs as much as a fault that nobody sees. A new rule therefore needs both
   kinds of tests: artificial faults, and real sudden changes without a fault.
 
+## Storm forecaster (27 December 2026)
+
+`src/storm_forecaster/StormForecaster.jl` forecasts the storm index Dst for each of the next seven hours. It uses the solar wind at L1 and
+the present storm level. The page `docs/src/storm-forecaster.md` explains the method. The monitor and the dashboard do not use it yet.
+
+| File | Content |
+|---|---|
+| `storm_equation.jl`, `core_runs.jl`, `zero_level.jl` | the storm equation, its runs from the time of issue, and the zero level that the last two weeks show |
+| `wind_spread.jl` | the 64 winds that may follow the newest measurement |
+| `history.jl`, `issue_state.jl`, `inputs.jl` | the data known at a time of issue, and the inputs of the trees |
+| `second_equation.jl` | the equation of O'Brien and McPherron, which takes a part of the forecast in deep storms |
+| `trees.jl`, `distribution.jl`, `forecaster.jl` | evaluation of the trees, ranges and chances, and the forecast itself |
+| `range_control.jl` | the slow correction of the ranges in live use |
+| `sensors.jl`, `noaa_feed.jl` | checks of the real-time measurements, the choice between several spacecraft, and the reader of NOAA's feed |
+| `research/storm_forecaster/` | the programs that make the training data, train the model and test it |
+
+### Rules that the code follows
+
+| Item | Rule |
+|---|---|
+| Units | field in nT (GSM), speed in km/s, density in cm⁻³, temperature in K, pressure in nPa, V·B in mV/m, Dst in nT, all times in UTC |
+| Times | A wind value belongs to the time at which the spacecraft measured it. Hour `h` of Dst is the mean over the hour that begins at `h`. Forecast hour 1 is the 60 minutes that begin at the time of issue. At a full hour this is an hour of the index. Between the full hours it is the mean of SYM-H over these 60 minutes, moved by the present difference between Dst and SYM-H. |
+| Causality | A forecast uses only what had arrived at its time of issue. The training follows the same rule. It also contains issues between two full hours and issues with lost data. |
+| Order | The seven quantiles of a range never cross. The chance of a deeper level is never larger than that of a weaker one. The chance of the lowest hour is at least that of each single hour. |
+| Missing values | A number that no sensor can have measured is a missing value, also in a record that is marked as good. |
+| Damaged files | A model whose checksums do not match is refused. The storm equation alone needs no file. |
+
+### Decisions about the data, and their evidence
+
+| Decision | Evidence |
+|---|---|
+| The real-time field of ACE before 24 August 2004 is turned back by 32.4 degrees about the line from the Sun to the Earth. | 202,851 hours in which the real-time and the definitive field of this spacecraft both exist. The turn has a constant part of 32.39 ± 0.48 degrees. The provider reports a change of the processing at 00:00 UTC on 24 August 2004, and the turn ends there in the data. |
+| This field is also turned back by 3 degrees plus the latitude of the spacecraft above the ecliptic, at all times and in live use. | The turn follows the latitude in each of the 23 years from 2004 to 2026. The correction lowers the hourly error of V·Bs by 17 to 28% in five periods. The storm equation alone gains 0.21 nT [0.14, 0.30] in 2005 to 2013. The cause of the error is not known. |
+| The field is the mean over all spacecraft that agree. Their southward parts are averaged separately. | Three independent views of the same wind in 32,167 hours of 2016 to 2026. The hourly V·Bs of ACE lies 0.189 mV/m from the wind that they share, that of DSCOVR 0.236, and the mean of the southward parts 0.151. |
+| A field that points more than 30 degrees away from the others over a day is left out. | Seventeen periods between 2011 and 2026 in which the real-time field of ACE was turned, by up to 180 degrees. The provider marked 99.0% of these 204,836 minutes as good, and the others with a warning about the attitude. |
+| Speeds below 330 km/s are not used while most of them are too hot for their speed. Above 330 km/s the limit is 40 times the usual temperature. | 29,505 false minutes of 2001 to 2026. The rule finds 97% of them and costs 0.4% of the true minutes. |
+| A spacecraft whose speed contradicted the others is not used until it agrees again, for at most a day. | 2022 to 2026: an hour after a contradiction 71% of the speeds of DSCOVR were wrong, and an hour after an agreement 0.7%. |
+| The density is that of IMAP while its long-term flux is right, and otherwise the geometric mean of the others. | Error of the square root of the pressure: IMAP 0.19, ACE 0.34, DSCOVR 0.47, mean of the last two 0.30 nPa^0.5 |
+| The wind that follows the last measurement returns to its ordinary value, V·B with a time constant of 6 hours and the pressure with 10 hours. | The decay of both after strong driving in 1995 to 2013. With a constant wind the first forecast hour was 20 to 28 nT too deep after 18 to 24 hours without data. |
+| The zero level of Dst is learned from the last two weeks. | The values that are shown in real time move to another level about once a month, by up to 32 nT in 2020. |
+
+### Rules for a later change
+
+- A change of the inputs, of the sensor checks or of the choice between spacecraft needs a new record, new tables and a new training.
+  `research/storm_forecaster/README.md` gives the order. The training calls the same functions as the live forecast.
+- Results for 2020 and later years may be computed only with a method that was fixed before.
+- Each new data series is compared with an independent one before it is used. The turned field of ACE was found only after results had
+  been computed with it.
+
+### Known limits
+
+- After the first hour, the wind that decides the outcome has mostly not been measured at the time of issue.
+- In a radiation storm all plasma sensors at L1 can fail together, as on 12 November 2025.
+
 ## Audit of 22 December 2026
 
 A fresh audit covered the core package, the operational validation chain, the

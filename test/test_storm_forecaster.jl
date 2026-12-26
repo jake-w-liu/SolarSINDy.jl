@@ -1,0 +1,701 @@
+# Tests of the storm forecaster. Expected values come from hand calculations, closed forms and general properties.
+module StormForecasterTests
+using Test, Dates, Random, SHA
+using SolarSINDy; const SF = SolarSINDy.StormForecaster
+
+# round coefficients that can be checked by hand
+const Q0 = SF.StormEquation(10, 8, 5, 0.5, 6, 4, 50, 0.5, 0.1, 80, 3)
+
+"Forty days of plausible wind and index with one storm; `seed` changes the noise."
+function sample_history(; days=40, seed=1, storm_bin=288 * (days - 3))
+    r = MersenneTwister(seed); n = 288days; smooth(x) = [sum(view(x, max(j - 11, 1):j)) / (j - max(j - 11, 1) + 1) for j in eachindex(x)]
+    by = 3 .* smooth(randn(r, n)) .* 3; bz = 3 .* smooth(randn(r, n)) .* 3; bx = 2 .* smooth(randn(r, n)) .* 3
+    v = 420 .+ 40 .* sin.((1:n) ./ 900) .+ randn(r, n); d = 5 .+ smooth(randn(r, n)); t = 8e4 .+ 1e3 .* randn(r, n)
+    for j in storm_bin:min(storm_bin + 143, n); bz[j] -= 18; v[j] += 250; d[j] += 10; end
+    b = sqrt.(bx .^ 2 .+ by .^ 2 .+ bz .^ 2) .+ 0.1; p = SF.dynamic_pressure.(d, v)
+    index = zeros(n); x = 0.0
+    for j in 1:n
+        e = v[j] * max(-bz[j], 0) * 1e-3; x += (SF.injection(Q0, e, p[j]) - x / SF.fast_decay(Q0, e)) / 12; index[j] = x + SF.pressure_level(Q0, p[j])
+    end
+    dst = [sum(view(index, 12h+1:12h+12)) / 12 - 4 for h in 0:n÷12-1]
+    return (; bx, by, bz, b, v, n=d, t, p, index, dst)
+end
+history(s; origin=DateTime(2015, 1, 1)) = SF.StormHistory(origin, s.bx, s.by, s.bz, s.b, s.v, s.n, s.t, s.p, s.index, 0, s.dst)
+altered(s; changes...) = merge(map(copy, s), (; changes...))
+"Whether this process still holds a file of `folder` open. Linux lists the open files. Windows does not remove one, so the files are gone after this question."
+function still_open(folder)
+    Sys.islinux() && return any(f -> islink(f) && startswith(readlink(f), realpath(folder)), readdir("/proc/self/fd"; join=true))
+    try; foreach(rm, readdir(folder; join=true)); return false; catch e; e isa Base.IOError || rethrow(); return true; end
+end
+content(x) = x
+content(x::Vector{SF.ErrorDistribution}) = [(d.scores, d.values, d.tail) for d in x]
+same(a, b) = all(k -> isequal(content(getfield(a, k)), content(getfield(b, k))), fieldnames(SF.StormForecast))
+
+"The text file of a wind spread."
+function spread_text(s::SF.WindSpread)
+    line(key, x) = key * " = " * join(x, ',') * "\n"
+    return line("levels", s.levels) * line("edges", s.edges) * join(line("centres_$h", s.centres[:, h]) * join(line("quantiles_$(h)_$c", s.quantiles[:, c, h]) for c in axes(s.centres, 1)) * line("places_$h", s.places[:, h]) for h in 1:7) *
+           join(line("bursts_$b", s.bursts[:, b]) for b in eachindex(s.edges))
+end
+
+@testset "storm equation" begin
+    @test SF.injection(Q0, 0.5, 3.0) == 0 && SF.injection(Q0, 0.0, 50.0) == 0
+    @test SF.injection(Q0, 50.5, 12.0) ≈ -5 * 50 / sqrt(2) * 2 rtol = 1e-12                # x = Es, (12/3)^0.5 = 2
+    @test SF.injection(Q0, 1e7, 3.0) ≈ -250 rtol = 1e-6                                     # limit a * Es
+    @test SF.injection(Q0, 10.5, 0.0) ≈ -50 / sqrt(1.04) * sqrt(0.1) rtol = 1e-12            # smallest pressure 0.3 nPa
+    @test SF.fast_decay(Q0, 0.0) == 9 && SF.fast_decay(Q0, 4.0) == 6 && SF.fast_decay(Q0, 8.0) == 5 && isapprox(SF.fast_decay(Q0, 1e6), 3; atol=1e-4)
+    @test SF.pressure_level(Q0, 4.0) == 12
+    # no driving: exponential decay towards the pressure level with 9 h for the fast and 80 h for the slow part
+    hours = zeros(7); steps = 84; level = -100.0
+    last = SF.run_storm!(hours, Q0, zeros(steps), fill(4.0, steps), level, 4.0, -30.0)
+    exact(h) = 12 + (-112 + 30) * 9 * (exp(-(h - 1) / 9) - exp(-h / 9)) - 30 * 80 * (exp(-(h - 1) / 80) - exp(-h / 80))
+    @test all(h -> isapprox(hours[h], exact(h); atol=0.35), 1:7)                             # step error of the order 5 min / (2 * 9 h) of 82 nT
+    @test last ≈ 12 - 82 * (1 - 1 / 108)^84 - 30 * (1 - 1 / 960)^84 rtol = 1e-10
+    # constant driving for a long time: input times decay time for both parts
+    long = zeros(1000); SF.run_storm!(long, Q0, fill(5.5, 12000), fill(3.0, 12000), 0.0, 3.0, 0.0); rate = -25 / sqrt(1.01)
+    @test long[end] ≈ 0.9 * rate * (3 + 6 / (1 + 5.5 / 4)) + 0.1 * rate * 80 + 10sqrt(3) - 8 rtol = 1e-4
+    # a deeper level needs a stronger field
+    lowest(e) = (x = zeros(7); SF.run_storm!(x, Q0, fill(e, 84), fill(5.0, 84), -20.0, 5.0, 0.0); minimum(x))
+    @test issorted([lowest(e) for e in (0, 1, 3, 10, 30, 100, 300, 1000)]; rev=true)
+    @test_throws ArgumentError SF.StormEquation(10, 8, -5, 0.5, 6, 4, 50, 0.5, 0.1, 80, 3)
+    @test_throws ArgumentError SF.StormEquation(10, 8, 5, 0.5, 6, 4, NaN, 0.5, 0.1, 80, 3)
+end
+
+@testset "second equation" begin
+    # small steps of dD*/dt = -4.4 (E - 0.49) - D*/tau, independent of the exact step of the module
+    function fine(level, start_pressure, field, pressure)
+        x = level - 7.26sqrt(start_pressure) + 11; hours = zeros(7); parts = 300
+        for k in 1:84, i in 1:parts
+            e = field[k]; tau = 2.40exp(9.74 / (4.69 + e)); x += ((e > 0.49 ? -4.4 * (e - 0.49) : 0.0) - x / tau) / 12 / parts
+            i == parts && (hours[(k-1)÷12+1] += (x + 7.26sqrt(pressure[k]) - 11) / 12)
+        end
+        return hours
+    end
+    h = history(sample_history()); q = Q0; wind_run = SF.WindRun(q, h)
+    for issue in (60 * 24 * 37 + 120, 60 * 24 * 37 + 360, 60 * 24 * 38), late in (0, 12)
+        k = SF.known_at(issue); known = SF.KnownUntil(k.field - late, k.plasma - late, k.index, k.hour); ws = SF.Workspace(); s = SF.prepare!(ws, h, q, wind_run, issue, known); field = zeros(84); pressure = zeros(84)
+        for n in 1:84
+            i = s.now.first_step + n - 1; after = 5.0 * (i - SF.WINDOW_BINS); measured(x, now) = isfinite(x[i]) ? x[i] : now
+            field[n] = after <= 0 ? measured(ws.window.driver, s.now.driver) : 0.35 + (s.now.driver - 0.35) * exp(-after / 360); pressure[n] = after <= 0 ? measured(ws.window.pressure, s.now.pressure) : 2 + (s.now.pressure - 2) * exp(-after / 600)
+        end
+        out = SF.run_second!(zeros(8), ws.window, s.now, s.level); @test all(isapprox.(out[1:7], fine(s.level, s.now.arriving_pressure, field, pressure); atol=0.02)) && out[8] == minimum(out[1:7])
+    end
+    # weights by hand
+    o = SF.SecondOpinion(0.6, -100, 0.8, -2000); w(k, level, o=o) = SF.opinion_weight(o, k, Float64(level))
+    @test all(k -> w(k, -100) == 0 && w(k, 30) == 0, 1:7) && w(1, -500) == 0 && w(4, -200) ≈ 0.3 && w(7, -200) ≈ 0.6 && w(7, -150) ≈ 0.3 && w(7, -500) == 0.8
+    # beyond the training: the weight grows to its limit within 50 nT, and the larger of both weights counts
+    p = SF.SecondOpinion(0, -100, 0.8, -90); @test w(7, -90, p) == 0 && w(7, -115, p) ≈ 0.4 && w(7, -140, p) ≈ 0.8 && w(7, -500, p) ≈ 0.8 && w(4, -140, p) ≈ 0.4 && w(1, -500, p) == 0
+    p = SF.SecondOpinion(0.6, -100, 0.8, -150); @test w(7, -150, p) ≈ 0.3 && w(7, -175, p) ≈ 0.45 && w(7, -200, p) ≈ 0.8 && w(4, -200, p) ≈ 0.4 && w(4, -500, p) == 0.8
+    for wrong in ((-0.1, -100, 0.8, -300), (0.1, 10, 0.8, -300), (0.1, -100, 1.1, -300), (NaN, -100, 0.8, -300), (0.1, -100, 0.8, 5), (0.1, -100, 0.8, NaN)); @test_throws ArgumentError SF.SecondOpinion(wrong...); end
+end
+
+@testset "zero level" begin
+    # five equations with a known answer
+    r = MersenneTwister(8); a = randn(r, 9, 5); a = a' * a; b = randn(r, 5); @test all(isapprox.(SF.solve_five!([a b]), a \ b; rtol=1e-9))
+    s = sample_history(); q = Q0; h = history(s); run = SF.WindRun(q, h); hours = length(s.dst)
+    # the index from the wind alone: one run of the equation over the whole history, 50 minutes later than at L1
+    shift = SF.DRIVEN_TRAVEL_STEPS; long = zeros(hours); e = [s.v[j] * max(-s.bz[j], 0) * 1e-3 for j in eachindex(s.v)]
+    SF.run_storm!(long, q, [zeros(shift); e[1:end-shift]], [fill(2.0, shift); s.p[1:end-shift]], SF.pressure_level(q, 2.0), 2.0, 0.0)
+    @test all(t -> isapprox(run.driven[t], long[t]; atol=1e-6), 1:hours) && minimum(long) < -200 && all(>(0.99), run.measured[60:end])
+    # weighted regression written out, from the hours of the last two weeks; the second time the depth of an hour is counted from the first result
+    issue = 60 * 24 * 37 + 360; k = SF.known_at(issue)
+    function direct(dst, last)
+        t = [t for t in k.hour-335:last if isfinite(dst[t+1])]; x = [f(m * (i % 24 + 0.5) / 24 * 2pi) for i in t, (f, m) in ((cos, 0), (cos, 1), (sin, 1), (cos, 2), (sin, 2))]
+        y = [dst[i+1] - run.driven[i+1] for i in t]; c = zeros(5)
+        for _ in 1:2
+            w = [run.measured[i+1]^2 * exp((i - k.hour) / 120) / (1 + (min(dst[i+1] - z, run.driven[i+1], 0) / 30)^2) for (i, z) in zip(t, x * c)]
+            c = (x' * (w .* x) + [i == j ? (i == 1 ? 15.0 : 30.0) : 0.0 for i in 1:5, j in 1:5]) \ (x' * (w .* y))
+        end
+        return m -> c[1] + c[2]cos(2pi * m / 1440) + c[3]sin(2pi * m / 1440) + c[4]cos(4pi * m / 1440) + c[5]sin(4pi * m / 1440)
+    end
+    level(d; known=k, run=run, origin=h.origin) = SF.zero_level!(zeros(5, 6), SF.StormHistory(h, d), run, known, known.hour)
+    wave = [6 + 5cos(2pi * (t % 24 + 0.5) / 24) for t in 0:hours-1]; other = s.dst .+ wave
+    for d in (s.dst, other); z = level(d); g = direct(d, k.hour); @test all(m -> isapprox(SF.zero_at(z, issue + m), g(360 + m); atol=1e-9), 0:97:1440); end
+    # a level that has lasted for two weeks is found up to the weight of the ridge: with W hours of data W / (W + 15) of the constant and
+    # W/2 / (W/2 + 30) of a daily wave, whose mean square is 1/2
+    a, b = level(s.dst), level(other); W = a.hours; seen(m) = 6 * W / (W + 15) + 5 * (W / 2) / (W / 2 + 30) * cos(2pi * m / 1440)
+    @test 80 < W < 120 * (1 - exp(-336 / 120)) + 1 && all(m -> isapprox(SF.zero_at(b, m) - SF.zero_at(a, m), seen(m); atol=0.4), 0:60:1440)
+    # it stays in the forecast; without it the equation takes it for a storm that decays
+    lift(c) = SF.StormHistory(h.origin, s.bx, s.by, s.bz, s.b, s.v, s.n, s.t, s.p, s.index .+ c, 0, s.dst .+ c); quiet = 60 * 24 * 36
+    m = SF.equation_only_model(q); change(c, at=quiet) = SF.forecast(m, lift(c), at).hourly .- SF.forecast(m, h, at).hourly; @test all(>(9), change(12)) && all(<(-25), change(-30))
+    # The depth of a storm is counted from it, so the ranges and the share of the second equation do not take a wrong level for a deeper storm. The ridge leaves
+    # 15 / (W + 15) of 30 nT in the depth, about 4 nT; what of this decays within seven hours widens the ranges a little.
+    width(c, at) = (f = SF.forecast(m, lift(c), at); f.high .- f.low)
+    @test all(isapprox.(width(-30, quiet), width(0, quiet); rtol=0.1)) && all(isapprox.(width(-30, issue), width(0, issue); rtol=0.05)) && all(x -> -30 < x < -26, change(-30, issue))
+    function depths(c, at)
+        moved = lift(c); wind = SF.WindRun(q, moved); space = SF.Workspace(SF.naming_writer(), SF.naming_writer()); state = SF.prepare!(space, moved, q, wind, at, SF.known_at(at)); SF.main_inputs!(space, moved, q, wind, state)
+        present = SF.zero_at(state.zero, at); input(name) = Float64(space.inputs.values[findfirst(==(name), space.inputs.names)]); return state.level - present, SF.rolling_hour(moved, at) - present, input("level"), input("dst_0")
+    end
+    for at in (quiet, issue), c in (0, -30); depth, hour_depth, first_input, second_input = depths(c, at); @test isapprox(first_input, depth; atol=1e-4) && isapprox(second_input, hour_depth; atol=1e-4); end
+    @test 1 < depths(0, quiet)[1] - depths(-30, quiet)[1] < 30 * 15 / 95 && depths(-30, issue)[1] < -300
+    lost = SF.KnownUntil(k.field - 288 * 15, k.plasma - 288 * 15, k.index, k.hour); none = SF.zero_level!(zeros(5, 6), h, run, lost, k.hour); @test none.hours == 0 && all(==(0), none.waves)      # no hour with known wind in two weeks
+    # hours after the last known wind and hours in a long gap of the wind do not count
+    late = SF.KnownUntil(k.field - 600, k.plasma, k.index, k.hour); z = level(s.dst; known=late); g = direct(s.dst, fld(k.field - 600 + shift, 12) - 1); @test all(m -> isapprox(SF.zero_at(z, issue + m), g(360 + m); atol=1e-9), 0:97:1440)
+    ended = altered(s); ended.bz[k.field-599:end] .= NaN; e = SF.zero_level!(zeros(5, 6), history(ended), SF.WindRun(q, history(ended)), k, k.hour); @test e.waves == z.waves && 40 < e.hours < level(s.dst).hours      # a stream that stopped two days ago
+    gap = altered(s); gap.v[k.field-3000:k.field-100] .= NaN; holes = SF.WindRun(q, history(gap)); @test holes.measured[(k.field-200)÷12] < 1e-6 && level(s.dst; run=holes).hours < 0.35level(s.dst).hours
+    # an origin at another hour of the day changes nothing
+    cut(x, n) = x[n+1:end]; moved = SF.StormHistory(h.origin + Hour(7), (cut(x, 84) for x in (s.bx, s.by, s.bz, s.b, s.v, s.n, s.t, s.p, s.index))..., 0, cut(other, 7))
+    f = SF.forecast(m, moved, issue - 420); g = SF.forecast(m, SF.StormHistory(h, other), issue); @test f.time == g.time && isapprox(f.hourly, g.hourly; atol=0.02)
+end
+
+@testset "pressure after the newest measurement" begin
+    hours = [4.0, 6, 8, 7, 5, 3, 2]
+    @test SF.later_pressure(10.0, 600.0, false, hours) ≈ 2 + 8exp(-1) && SF.later_pressure(10.0, 0.0, true, hours) == 10 && SF.later_pressure(10.0, 15.0, true, hours) ≈ 7
+    @test all(k -> isapprox(SF.later_pressure(10.0, 60.0k - 30, true, hours), hours[k]), 1:6) && SF.later_pressure(10.0, 60.0, true, hours) ≈ 5 && isapprox(SF.later_pressure(10.0, 600.0, true, hours), 2; atol=0.01)
+    # beyond the seventh hour both go back to their ordinary values with a time of ten hours, 17 hours after the newest measurement by 63%; of the drawn winds only strong ones do
+    strong = [fill(5.0, 6); 4.0]; @test isapprox(SF.later_pressure(10.0, 1020.0, true, strong), 2 + 2exp(-1); atol=1e-2) && isapprox(SF.continued(:predicted, 8.0, 1020.0, strong), 0.35 + 3.65exp(-1); atol=1e-2) && isapprox(SF.continued(:predicted, 8.0, 420.0, strong), 4; atol=1e-2)
+    @test SF.late_factor(4.0, 1020.0) ≈ (0.35 + 3.65exp(-1)) / 4 && SF.late_factor(4.0, 420.0) == 1 && SF.late_factor(0.2, 1020.0) == 1
+    # the runs use the predicted pressure only when all seven hours have one; higher pressure lifts the index at once
+    h = history(sample_history()); q = Q0; wind_run = SF.WindRun(q, h); issue = 60 * 24 * 36; run(p) = (ws = SF.Workspace(); s = SF.prepare!(ws, h, q, wind_run, issue, SF.known_at(issue)); ws.pressures .= p; copy(SF.main_inputs!(ws, h, q, wind_run, s).hourly))
+    relaxed = run(fill(NaN, 7)); @test run([fill(9.0, 6); NaN]) == relaxed && all(run(fill(9.0, 7))[3:7, 2] .> relaxed[3:7, 2] .+ 5)
+end
+
+"""
+Spread of the wind for tests. The value that followed is the prediction times `factors[l]` at the probabilities 0.1, 0.5 and 0.9. All winds
+stand at `places`, or in pairs of opposite place. `shape` is the structure within every hour.
+"""
+function simple_spread(; factors=(1.0, 1.0, 1.0), places=[mod(0.5 + w * h * 0.0937, 0.98) + 0.01 for w in 1:32, h in 1:7], shape=ones(12))
+    centres = [0.1, 0.2, 0.8]; places = size(places, 1) == 32 ? vcat(places, 1 .- places) : places
+    return SF.WindSpread([0.1, 0.5, 0.9], repeat(centres, 1, 7), [f * c for f in factors, c in centres, _ in 1:7], places, [0.0, 0.5], hcat(shape, shape))
+end
+
+@testset "wind ensemble population moments" begin
+    # A real identical column once yielded a positive spread and a different tree path.
+    for x in (-4.153975163240227, 0.1, 127.5, -1.0e6)
+        column = fill(x, 64)
+        @test SF.wind_moments(column) == (x, 0.0)
+        column[1:32] .= nextfloat(x)
+        mean, sigma = SF.wind_moments(column)
+        @test mean == Float64((BigFloat(x) + BigFloat(nextfloat(x))) / 2)
+        @test sigma == (nextfloat(x) - x) / 2
+    end
+    offsets = collect(-32:31) ./ 1024
+    for x in (0.0, -8192.0, 1048576.0)
+        column = offsets .+ x
+        mean, sigma = SF.wind_moments(column)
+        exact = sum(BigFloat.(column)) / 64
+        @test mean == Float64(exact)
+        @test sigma == Float64(sqrt(sum(v -> abs2(BigFloat(v) - exact), column) / 64))
+    end
+end
+
+@testset "winds that may follow" begin
+    s = simple_spread(factors=(0, 1, 3)); winds = zeros(64, 7); hours = [1, 2, 3, 4, 5, 6, 12.0]; SF.draw_winds!(winds, s, hours, 10.0)
+    # between two levels the ratio is a line: 0 at 0.1, m at 0.5, 3m at 0.9; beyond the last class (0.8) the shape stays
+    expected(p, m) = m * (p <= 0.1 ? 0 : p <= 0.5 ? (p - 0.1) / 0.4 : p <= 0.9 ? 1 + 2 * (p - 0.5) / 0.4 : 3)
+    @test all(isapprox(winds[w, h], expected(s.places[w, h], hours[h]); atol=1e-12) for w in 1:64, h in 1:7)
+    @test SF.draw_winds!(winds, s, zeros(7), 10.0) ≈ [0.1 * 10 * expected(s.places[w, h], 1) for w in 1:64, h in 1:7]          # below the first class: its distribution
+    # one certain wind without structure is the same as a run with the hourly means, whether the wind is new, an hour old or nine hours old. Beyond the seventh predicted
+    # hour the driving goes back to 0.35 mV/m with a time of ten hours
+    h = history(sample_history()); q = Q0; wind_run = SF.WindRun(q, h); issue = 60 * 24 * 37 + 360
+    for old in (0, 12, 108)
+        known = SF.KnownUntil(SF.known_at(issue).field - old, SF.known_at(issue).plasma - old, SF.known_at(issue).index, SF.known_at(issue).hour)
+        ws = SF.Workspace(); state = SF.prepare!(ws, h, q, wind_run, issue, known); hours = max(state.size, 5.0) .* [0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2]; r = SF.run_core!(ws.runs, q, ws.window, state.now, state.level, state.slow, hours, simple_spread(), state.size)
+        field = copy(r.field); pressure = copy(r.pressure); measured = SF.WINDOW_BINS - state.now.first_step + 1       # steps with measured wind; negative when the wind is old
+        fade(n) = n <= 84 ? 1.0 : (0.35 + (hours[7] - 0.35) * exp(-(5n - 420) / 600)) / hours[7]
+        for k in 1:84
+            n = k - measured; i = state.now.first_step + k - 1; n <= 0 && (field[k] = isfinite(ws.window.driver[i]) ? ws.window.driver[i] : state.now.driver; continue)
+            m = hours[min((n - 1) ÷ 12 + 1, 7)] * fade(n); field[k] = n <= 6 ? m + (1 - (n - 0.5) / 6) * (state.now.driver - m) : m
+        end
+        column = zeros(7); SF.run_storm!(column, q, field, pressure, state.level, state.now.arriving_pressure, state.slow)
+        @test r.base ≈ vcat(column, minimum(column)) && r.hourly[:, 1] ≈ column && all(<(1e-6), r.spread); certain = copy(column)
+        @test all(iszero, r.spread)
+        @test all(j -> r.many[j, :] == r.base, 1:64)
+        # 64 different winds with bursts, each run on its own: mean, standard deviation and the mean of the lowest hours
+        s = simple_spread(factors=(0, 1, 3), shape=1:12 |> x -> x ./ 6.5); single = zeros(8, 64)
+        for w in 1:64
+            for k in 1:84; n = k - measured; n > 0 || continue; m = hours[min((n - 1) ÷ 12 + 1, 7)]; e = expected(s.places[w, min((n - 1) ÷ 12 + 1, 7)], m) * ((n - 1) % 12 + 1) / 6.5 * fade(n); field[k] = n <= 6 ? e + (1 - (n - 0.5) / 6) * (state.now.driver - e) : e; end
+            SF.run_storm!(column, q, field, pressure, state.level, state.now.arriving_pressure, state.slow); single[1:7, w] .= column; single[8, w] = minimum(column)
+        end
+        r = SF.run_core!(ws.runs, q, ws.window, state.now, state.level, state.slow, hours, s, state.size); m = vec(sum(single, dims=2)) ./ 64
+        @test r.base ≈ m && r.spread ≈ [sqrt(sum(abs2, single[k, :] .- m[k]) / 64) for k in 1:8] && (old > 84 || r.base[8] < minimum(r.base[1:7]))         # nine hours later the storm recovers in every wind
+        # the mean of the runs is the forecast: twice each wind gives the runs of the two halves
+        low = copy(SF.run_core!(ws.runs, q, ws.window, state.now, state.level, state.slow, hours, simple_spread(places=fill(0.1, 64, 7), factors=(0, 1, 2)), state.size).base)
+        high = copy(SF.run_core!(ws.runs, q, ws.window, state.now, state.level, state.slow, hours, simple_spread(places=fill(0.9, 64, 7), factors=(0, 1, 2)), state.size).base)
+        both = SF.run_core!(ws.runs, q, ws.window, state.now, state.level, state.slow, hours, simple_spread(places=repeat([0.1, 0.9], 32, 7), factors=(0, 1, 2)), state.size)
+        @test both.base ≈ (low .+ high) ./ 2 && both.spread ≈ abs.(high .- low) ./ 2 && (old > 84 || high[7] < certain[7] < low[7])
+        # southward bursts within the hour gain more energy than a steady field of the same mean because of the threshold
+        weak = fill(0.045 * state.size, 7); steady = copy(SF.run_core!(ws.runs, q, ws.window, state.now, state.level, state.slow, weak, simple_spread(), state.size).base)
+        burst = SF.run_core!(ws.runs, q, ws.window, state.now, state.level, state.slow, weak, simple_spread(shape=[zeros(9); fill(4.0, 3)]), state.size); @test burst.base[7] < steady[7]
+        # without a complete prediction or V*B there is one run and no spread
+        for (x, size) in ((fill(NaN, 7), state.size), (hours, NaN)); r = SF.run_core!(ws.runs, q, ws.window, state.now, state.level, state.slow, x, simple_spread(), size); @test all(isnan, r.spread) && r.base[8] == minimum(r.hourly[:, 1]) && r.base[1:7] == r.hourly[:, 1]; end
+    end
+    # text file and refusals
+    mktempdir() do folder
+        path = joinpath(folder, "wind_spread.txt"); s = simple_spread(factors=(0, 1, 3), shape=[zeros(9); fill(4.0, 3)]); write(path, spread_text(s)); t = SF.read_wind_spread(path)
+        @test all(k -> getfield(s, k) == getfield(t, k), fieldnames(SF.WindSpread))
+        text = read(path, String); write(path, replace(text, "places_3" => "places_9")); @test_throws ArgumentError SF.read_wind_spread(path); write(path, text * "end\n"); @test_throws ArgumentError SF.read_wind_spread(path)
+        @test !still_open(folder)                                                                                       # a refused file can be replaced at once
+    end
+    @test_throws ArgumentError simple_spread(factors=(1, 0.5, 2))
+    @test_throws ArgumentError simple_spread(factors=(1, NaN, 2))
+    @test_throws ArgumentError simple_spread(shape=fill(1.1, 12))
+    @test_throws ArgumentError simple_spread(places=fill(1.0, 64, 7))
+    @test_throws ArgumentError simple_spread(places=fill(0.5, 63, 7))
+end
+
+"Twenty days of constant wind and index. V Bs = 0.4 mV/m lies below the threshold of the equation. The index lies 6 nT below Dst."
+function constant_history(change! = x -> nothing; origin=DateTime(2015, 3, 3), days=20)
+    n = 288days; x = (bx=fill(1.0, n), by=fill(-2.0, n), bz=fill(-1.0, n), b=fill(5.0, n), v=fill(400.0, n), n=fill(5.0, n), t=fill(1e5, n), p=fill(1.6, n), index=fill(-20.0, n), dst=fill(-14.0, n ÷ 12))
+    change!(x); return SF.StormHistory(origin, x.bx, x.by, x.bz, x.b, x.v, x.n, x.t, x.p, x.index, 0, x.dst)
+end
+"State, workspace and all inputs by name for one issue."
+function prepared(h, issue; known=SF.known_at(issue))
+    ws = SF.Workspace(SF.naming_writer(), SF.naming_writer()); run = SF.WindRun(Q0, h); s = SF.prepare!(ws, h, Q0, run, issue, known); SF.main_inputs!(ws, h, Q0, run, s)
+    table(w) = Dict(name => Float64(w.values[i]) for (i, name) in enumerate(w.names)); return (; s, ws, wind=table(ws.wind_inputs), main=table(ws.inputs))
+end
+const ISSUE = 60 * 24 * 18 + 75          # 21 March, 01:15
+const NEWEST = ISSUE ÷ 5                 # five-minute bin of the issue; the newest known one is the bin before it
+
+@testset "inputs of the trees by hand" begin
+    # constant wind: ratios to B = 5 nT, coupling with sin^2(theta/2) = (1 - cos theta)/2 and cos theta = Bz/Bt, beta, travel time over 221 Earth radii
+    x = prepared(constant_history(), ISSUE); @test (x.wind["bx_ratio_3_0"], x.wind["by_ratio_3_0"], x.wind["bz_ratio_3_0"]) == (0.2f0, -0.4f0, -0.2f0)
+    @test x.main["nw_15"] ≈ 1e-3 * 400^(4 / 3) * 5^(1 / 3) * ((1 + 1 / sqrt(5)) / 2)^(4 / 3) rtol = 1e-6
+    @test x.main["beta_60"] ≈ log((0.0416e-3 * 1e5 + 5.34) * 5 / 25) rtol = 1e-6
+    @test x.main["travel"] ≈ 221 * 6371.2 / 400 / 60 rtol = 1e-6                        # 58.7 min
+    # the wind of a bin arrives 58.7 min or 12 steps later, so the bins up to the one before the issue reach Earth in the steps 1 to 11 after it
+    @test x.main["steps_ahead"] == 11
+    # The root of the pressure rises by 0.01 for each bin and is 1 in the bin of the issue. In the steps 1 to 3 after the issue the bins 11 to 9 before it arrive, in the six steps before the issue the bins 17 to 12.
+    y = prepared(constant_history(x -> for j in NEWEST-60:length(x.p); x.p[j] = (1 + 0.01 * (j - NEWEST))^2; end), ISSUE).main; @test y["p_a0"] ≈ 0.90 rtol = 1e-6
+    @test y["p_a-30"] ≈ 0.855 rtol = 1e-6
+    # the northern magnetic pole leans towards the Sun at 16:40 UT and away from it at 04:40 UT; at the equinox the axis of rotation does not lean
+    tilt(minutes) = prepared(constant_history(), 60 * 24 * 18 + minutes).main["tilt"]; @test abs(tilt(16 * 60 + 40) - 9.7) < 0.6 && abs(tilt(4 * 60 + 40) + 9.7) < 0.6
+    # Dst over sixty minutes that end at a quarter past: 45 of them lie in the hour before (offset 2 nT) and 15 in the last one (offset 6 nT)
+    hour = ISSUE ÷ 60 - 1; y = prepared(constant_history(x -> (x.dst[hour] = -18.0)), ISSUE).main; @test y["dst_change_1"] ≈ -14 - (-20 + 0.75 * 2 + 0.25 * 6) rtol = 1e-6
+    # the lowest Dst of the last six and twelve hours: the deep hour is the seventh before a full hour
+    y = prepared(constant_history(x -> (x.dst[24*18-6] = -70.0)), 60 * 24 * 18).main; @test y["dst_min_6"] == 0 && y["dst_min_12"] == -56
+end
+
+@testset "start value and recent error by hand" begin
+    # the measured ring current is never split into a slow part deeper than the whole and a fast part above zero
+    @test SF.split_level(Q0, -10.0, 4.0, -50.0) == (0.0, -22.0) && SF.split_level(Q0, -10.0, 4.0, -7.0) == (-15.0, -7.0)
+    # constant driving of 5.5 mV/m at 3 nPa: both parts approach input times decay time, each with its share of the input
+    rate = -25 / sqrt(1.01); tau = 3 + 6 / (1 + 5.5 / 4); base = 10sqrt(3) - 8; part(start, limit, decay) = limit + (start - limit) * (1 - 1 / 12decay)^36
+    level, energy = SF.run_back(Q0, fill(5.5, 36), fill(3.0, 36), -100.0, 3.0, -30.0); @test level ≈ part(-70 - base, 0.9rate * tau, tau) + part(-30.0, 0.1rate * 80, 80) + base && energy ≈ 3rate
+    # an index of the last ten minutes counts as present, an older one not. The middle of the last full hour lies 9 steps back, so its Dst is newer than an index of 13 steps
+    h = constant_history(); age(steps) = (k = SF.KnownUntil(NEWEST - 1, NEWEST - 1, NEWEST - steps, ISSUE ÷ 60 - 1); SF.newest_level(h, ISSUE, k, SF.storm_level(h, k)))
+    @test age(1) == (-14.0, 0) && age(2) == (-14.0, 0) && age(3) == (-14.0, 3) && age(13) == (-14.0, 9)
+    # a level of three hours ago is carried on relative to the zero level: what lies below it decays with 3 + 6/1.1 h
+    tau = 3 + 6 / 1.1; base = 10sqrt(1.6) - 8; x = prepared(h, ISSUE; known=SF.KnownUntil(NEWEST - 1, NEWEST - 1, NEWEST - 36, ISSUE ÷ 60 - 4)); zero(back) = SF.zero_at(x.s.zero, ISSUE - 5back)
+    @test zero(0) < -10 && x.s.level ≈ zero(0) + base + (-14 - zero(36) - base) * (1 - 1 / 12tau)^36
+    # Eight hours without any data after six hours with 6 mV/m and 9 nPa. The level is carried on as if the driving had gone back to 0.35 mV/m with a time of six hours and the pressure to
+    # 2 nPa with one of ten hours. When the wind really does so, a user who has it gets the same level, the same pressure at the magnetopause and nearly the same second equation.
+    stop = NEWEST - 97; law(now, quiet, time, j) = quiet + (now - quiet) * exp(-5 * (j - stop) / time)
+    h = constant_history(x -> (x.v .= 500; x.p .= 2; x.bz[stop-71:stop] .= -12; x.p[stop-71:stop] .= 9; for j in stop+1:length(x.p); x.bz[j] = -law(6, 0.35, 360, j) / 0.5; x.p[j] = law(9, 2, 600, j); end))
+    hour = 5 * (stop + 1) ÷ 60 - 1; ended = prepared(h, ISSUE; known=SF.KnownUntil(stop, stop, stop, hour)); goes_on = prepared(h, ISSUE; known=SF.KnownUntil(NEWEST - 1, NEWEST - 1, stop, hour))
+    @test ended.s.level ≈ goes_on.s.level && ended.s.level < -40 && isapprox(ended.s.now.arriving_pressure, goes_on.s.now.arriving_pressure; atol=0.1) && all(isapprox.(ended.ws.second, goes_on.ws.second; atol=0.5))
+    # the index stays 40 nT below the quiet level while the equation says that a part of this decays within an hour: the error of the equation is negative
+    x = prepared(constant_history(x -> (x.index[NEWEST-40:end] .= -60; x.dst[ISSUE÷60-3:end] .= -54)), ISSUE); decayed = zero(0) + base + (-54 - zero(12) - base) * (1 - 1 / 12tau)^12
+    @test isapprox(x.main["equation_error_1"], -54 - decayed; atol=0.5) && x.main["equation_error_1"] < -3
+end
+
+@testset "zero level in the runs by hand" begin
+    # wind of which one half is measured gives each hour a quarter of its weight: sum of exp(-k/120) / 4 over 336 hours
+    h = constant_history(x -> (x.dst .= 10.0)); hours = 24 * 20; run = SF.WindRun(Q0, h, zeros(288 * 20), 1.0, zeros(hours), fill(0.5, hours)); k = SF.known_at(60 * hours)
+    @test SF.zero_level!(zeros(5, 6), h, run, k, k.hour).hours ≈ 0.25 * (1 - exp(-336 / 120)) / (1 - exp(-1 / 120)) rtol = 1e-9
+    # each forecast hour gets the zero level of its middle, which is nearly the mean over its sixty minutes
+    x = prepared(constant_history(x -> for t in eachindex(x.dst); x.dst[t] += 15cospi((t - 0.5) / 12); end), ISSUE); mean_of(hour) = sum(SF.zero_at(x.s.zero, ISSUE + 60 * (hour - 1) + m - 0.5) for m in 1:60) / 60
+    @test all(k -> isapprox(x.ws.zero[k], mean_of(k); atol=0.1), 1:7) && maximum(x.ws.zero) - minimum(x.ws.zero) > 5
+    # it is added to the forecast of every drawn wind
+    s, ws = x.s, x.ws; hours = s.size .* [0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2]; go(zero) = (r = SF.run_core!(ws.runs, Q0, ws.window, s.now, -40.0, 0.0, hours, simple_spread(factors=(0, 1, 3)), s.size, SF.NO_PRESSURES, zero); (copy(r.base), copy(r.spread), copy(r.hourly)))
+    lift = [3.0, -5, 7, 1, -9, 2, 4]; a, b = go(zeros(7)), go(lift); @test b[1][1:7] ≈ a[1][1:7] .+ lift && b[2][1:7] ≈ a[2][1:7] && b[3] ≈ a[3] .+ lift && b[1][8] <= minimum(b[1][1:7])
+end
+
+@testset "wind and index that are known" begin
+    s = sample_history(); h = history(s); issue = 60 * 24 * 38
+    k = SF.known_at(issue); @test (k.field, k.plasma, k.index, k.hour) == (12 * 24 * 38 - 1, 12 * 24 * 38 - 1, 12 * 24 * 38 - 1, 24 * 38 - 1)
+    @test SF.known_at(issue + 7).field == 12 * 24 * 38 && SF.known_at(issue + 4).field == 12 * 24 * 38 - 1
+    bad = altered(s); bad.bz[10] = -9999; bad.v[11] = 0; bad.v[12] = Inf; bad.index[13] = 99999; w = history(bad)
+    @test isnan(w.bz[10]) && isnan(w.v[11]) && isnan(w.v[12]) && isnan(w.index[13]) && w.bz[9] == s.bz[9]
+    # the newest values that exist, and streams that are too old
+    gap = altered(s); j = 12 * 24 * 38; gap.v[j-20:j] .= NaN; gap.bz[j-577:j] .= NaN; g = SF.newest_known(history(gap), k, issue)
+    @test g.plasma == j - 21 && g.field == SF.NO_DATA && g.index == j - 1 && g.hour == 24 * 38 - 1
+    # speed after plasma data are lost: 420 + (400 - 420) exp(-24/60) + (1 - exp(-24/12)) (8.4 (40 - 6) - 26) after a day in a field of 40 nT
+    keeper = SF.SpeedKeeper(); SF.keep!(keeper, 400.0, NaN); value = 0.0
+    for _ in 1:288; value = SF.keep!(keeper, NaN, 40.0); end
+    @test value ≈ 420 - 20exp(-0.4) + (1 - exp(-2)) * 259.6 rtol = 1e-12
+    @test SF.keep!(keeper, 510.0, NaN) == 510
+    # the level at issue is the index of the last ten minutes plus its offset to Dst (here -4 nT)
+    level = SF.storm_level(h, k); @test level.offset ≈ -4 atol = 0.2
+    @test level.level ≈ (s.index[j-1] + s.index[j-2]) / 2 + level.offset
+    @test SF.rolling_hour(h, issue) == s.dst[24*38] && isapprox(SF.rolling_hour(h, issue + 30), sum(s.index[j-5:j+6]) / 12 - 4; atol=0.05)
+end
+
+@testset "forecasts use nothing that was measured later" begin
+    s = sample_history(); m = SF.equation_only_model(Q0); r = MersenneTwister(5)
+    for issue in (60 * 24 * 37 + 35, 60 * 24 * 38, 60 * 24 * 37 + 5)
+        k = SF.known_at(issue); f = SF.forecast(m, history(s), issue); later = altered(s)
+        for key in (:bx, :by, :bz, :b, :v, :n, :t, :p, :index); x = later[key]; x[k.field+1:end] .= 50 .+ 400 .* rand(r, length(x) - k.field); end
+        later.dst[k.hour+2:end] .= -500
+        @test same(f, SF.forecast(m, history(later), issue))
+        # and a change of the last known value matters: -15 nT in the mean of two bins, of which its offset to Dst gives back at most 5 nT
+        now = altered(s); now.index[k.index] -= 30; @test -15.01 < SF.forecast(m, history(now), issue).level - f.level < -9.99
+    end
+end
+
+@testset "lost data" begin
+    s = sample_history(); m = SF.equation_only_model(Q0); issue = 60 * 24 * 37 + 360; full = SF.forecast(m, history(s), issue); j = fld(issue, 5)
+    @test full.level < -40 && full.lowest < -60
+    lost(keys, from=1) = (x = altered(s); foreach(k -> x[k][from:end] .= NaN, keys); x)
+    for (keys, from) in (((:v, :n, :t, :p), j - 30), ((:bx, :by, :bz, :b), j - 30), ((:bx, :by, :bz, :b, :v, :n, :t, :p), 1), ((:index,), j - 12), ((:index,), 1), ((:dst,), 24 * 37 + 2), ((:index, :dst), 1), ((:bx, :by, :bz, :b, :v, :n, :t, :p, :index, :dst), 1))
+        f = SF.forecast(m, history(lost(keys, from)), issue)
+        @test all(isfinite, f.hourly) && all(isfinite, f.low) && all(f.low .<= f.median .<= f.high) && all(x -> 0 <= x <= 1, f.odds) && f.lowest <= minimum(f.hourly)
+    end
+    # a silent stream and a stream that is known to have ended give the same forecast
+    quiet = SF.forecast(m, history(lost((:v, :n, :t, :p), j - 30)), issue); k = SF.known_at(issue)
+    @test isapprox(quiet.hourly, SF.forecast(m, history(s), issue; known=SF.KnownUntil(k.field, j - 31, k.index, k.hour)).hourly; rtol=1e-12) && quiet.ages[2] == 155
+    # the same for every start of the gap up to four days, for the slow part of the ring current alone
+    q = Q0; complete = SF.WindRun(q, history(s))
+    for (age, keys) in ((3, (:bz, :b)), (30, (:v, :p)), (200, (:v, :p)), (700, (:bz, :b)), (1100, (:v, :p, :bz, :b)))
+        gap = SF.WindRun(q, history(lost(keys, j - age))); all_known = SF.known_at(issue); cut = :bz in keys ? j - age - 1 : k.field, :v in keys ? j - age - 1 : k.plasma
+        for bin in (j - age - 5, j - age + 2, j - 1); @test SF.slow_at(gap, all_known, bin) ≈ SF.slow_at(complete, SF.KnownUntil(cut..., k.index, k.hour), bin) rtol = 1e-10; end
+    end
+    # constant wind from the south, 5.5 mV/m at 3 nPa: the slow part approaches input times decay time
+    n = 288 * 25; steady = SF.StormHistory(DateTime(2015), zeros(n), zeros(n), fill(-11.0, n), fill(11.0, n), fill(500.0, n), fill(6.0, n), fill(1e5, n), fill(3.0, n), zeros(n), 0, zeros(n ÷ 12))
+    @test SF.slow_at(SF.WindRun(q, steady), SF.known_at(5n), n - 1) ≈ 0.1 * -25 / sqrt(1.01) * 80 * (1 - (1 - 1 / 960)^5760) rtol = 1e-10
+    # without the index the last hourly Dst is carried forward with the wind
+    f = SF.forecast(m, history(lost((:index,))), issue); @test abs(f.level - full.level) < 25 && f.ages[3] == 5 * SF.AGE_LIMIT_BINS
+    # ages count from the newest five-minute mean and from the end of the last hour with a known Dst
+    @test SF.forecast(m, history(s), issue + 35).ages == (5, 5, 5, 35) && SF.forecast(m, history(lost((:dst,), 24 * 37 + 5)), issue + 10).ages == (5, 5, 5, 130)
+    # a wrong hourly Dst does not enter: its offset to the index is larger than any that was measured
+    wrong = altered(s); wrong.dst[24*37+6] += 480; @test abs(SF.forecast(m, history(wrong), issue).level - full.level) < 1
+end
+
+records(n; v=400.0, b=6.0, density=5.0) = (r = SF.SensorRecords(n); g = MersenneTwister(3); r.v .= v .+ randn(g, n); r.n .= density .+ 0.1 .* randn(g, n); r.t .= 1e5 .+ randn(g, n); r.bx .= randn(g, n) ./ 5; r.by .= randn(g, n) ./ 5; r.bz .= -b / 2 .+ randn(g, n) ./ 5; r.b .= b .+ randn(g, n) ./ 50; r.field_good .= true; r.plasma_good .= true; r.plasma_sent .= true; r)
+@testset "sensor checks" begin
+    r = records(600); m = SF.checked_means(r); @test length(m.v) == 120 && all(isfinite, m.v) && m.v[7] ≈ sum(r.v[31:35]) / 5 && m.bz[1] ≈ sum(r.bz[1:5]) / 5
+    # a sensor that is blinded by a radiation storm: false speeds near 280 km/s with 90,000 K, seven times the usual temperature, and no flag
+    blind = records(1200; v=700.0); blind.v[601:1200] .= 280 .+ randn(MersenneTwister(4), 600); blind.t[601:1200] .= 9e4; @test SF.usual_temperature(280) ≈ 12816.4
+    @test all(isnan, SF.checked_means(blind).v[121:240]) && all(isfinite, SF.checked_means(blind).v[1:120]) && !any(SF.usable_plasma(blind)[601:1200])
+    # every second reading is false: the fast ones between them stay in use
+    half = records(600; v=700.0); half.v[301:2:600] .= 280 .+ randn(MersenneTwister(4), 150); half.t[301:2:600] .= 9e4; u = SF.usable_plasma(half); @test !any(u[301:2:600]) && all(u[302:2:600]) && all(u[1:300])
+    # true slow wind is cool; hot readings among cool ones do not matter, and a warmer sensor is judged on its own scale
+    slow = records(1200; v=280.0); slow.t .= 2e4; slow.t[2:3:1200] .= 9e4; @test all(SF.usable_plasma(slow))
+    slow.t .= 5e4; @test !any(SF.usable_plasma(slow)) && all(SF.usable_plasma(slow; temperature_scale=1.4)) && all(isfinite, SF.checked_means(slow; temperature_scale=1.4).v)
+    # the false readings begin in a true slow wind: noticed when more than half of the readings of the last hour are hot (31 of 60)
+    slow.t[1:600] .= 2e4; slow.t[601:1200] .= 9e4; @test findfirst(!, SF.usable_plasma(slow)) == 631
+    # most records of the hour are missing or flagged: the rest is not trusted either
+    few = records(600); few.plasma_good[301:600] .= false; few.plasma_good[303:3:600] .= true; @test !any(SF.usable_plasma(few)[360:600]) && all(SF.usable_plasma(few)[1:300])
+    # values that do not change for a quarter of an hour, impossible values
+    hang = records(600); hang.v[301:400] .= hang.v[300]; hang.n[301:400] .= hang.n[300]; hang.bz[301:400] .= hang.bz[300]; hang.b[301:400] .= hang.b[300]
+    @test all(isnan, SF.checked_means(hang).v[64:80]) && all(isnan, SF.checked_means(hang).bz[64:80]) && isfinite(SF.checked_means(hang).v[81])
+    odd = records(600); odd.bz[301:305] .= -80; odd.v[306:310] .= 9999; @test isnan(SF.checked_means(odd).bz[61]) && isnan(SF.checked_means(odd).v[62])
+    # a jump of the speed: at once with a stronger field, after three means without it
+    shock = records(600); shock.v[301:600] .+= 250; shock.b[301:600] .*= 2.5; shock.bz[301:600] .*= 2.5; v = SF.checked_means(shock; restore_confirmed=false).v; @test isfinite(v[61]) && v[61] > 600
+    jump = records(600); jump.v[301:600] .+= 250; v = SF.checked_means(jump; restore_confirmed=false).v; @test all(isnan, v[61:62]) && v[63] > 600 && all(>(600), SF.checked_means(jump).v[61:63])
+    spike = records(600); spike.v[301:305] .+= 250; v = SF.checked_means(spike).v; @test isnan(v[61]) && isfinite(v[62])
+    fall = records(600; v=700.0); fall.v[301:600] .= 400 .+ randn(MersenneTwister(4), 300); v = SF.checked_means(fall; restore_confirmed=false).v; @test all(isnan, v[61:63]) && v[64] < 410
+    # false readings of a blinded sensor also reach higher speeds: usual are 62,700 K at 420 km/s, 40 times as much is impossible
+    mixed = records(600); mixed.t[301:302] .= [2.4e6, 2.6e6]; mixed.v[301:302] .= 420; @test SF.usable_plasma(mixed)[300:303] == [true, true, false, true]
+    # the scale of the speed is applied to what has passed the checks: 320 km/s of a blinded sensor stay false although 1.04 times 320 lies above the slow readings
+    @test SF.checked_means(r; speed_scale=1.025).v == 1.025 .* m.v && SF.checked_means(r; speed_scale=1.025).n == m.n
+    hot = records(600; v=320.0); hot.t .= 2e5; @test all(isnan, SF.checked_means(hot; speed_scale=1.04).v)
+    dense = records(600); dense.n[301:305] .= 60; n = SF.checked_means(dense).n; @test isnan(n[61]) && isfinite(n[62]) && isfinite(SF.checked_means(dense).v[61])
+end
+
+@testset "density scale" begin
+    n = 288 * 12; v = fill(400.0, n); @test all(isnan, SF.flux_medians(v, fill(2.0, n))[1:864]) && all(==(2.0), SF.flux_medians(v, fill(2.0, n))[865:end])
+    x = SF.flux_medians(v, fill(2.0, n); usual=3.5); @test all(==(3.5), x[1:864]) && all(==(2.0), x[865:end])        # the usual value until three days are known
+    @test SF.calibrated_density(400.0, 2.0, 2.0) ≈ 4.5 && SF.calibrated_density(800.0, 30.0, 2.0) ≈ sqrt(60^2 + 4.5^2 - 4) / 2
+    @test SF.calibrated_density(400.0, 7.0, NaN) == 7 && SF.calibrated_density(400.0, 7.0, 5.0) == 7 && SF.calibrated_density(400.0, 20.0, 18.0) == 10
+    @test SF.density_misfit(5.0) == 0 && SF.density_misfit(NaN) == Inf && SF.dynamic_pressure(5, 400) ≈ 1.6
+end
+
+@testset "several spacecraft" begin
+    a, b, c = (SF.checked_means(records(1200; v=x)) for x in (500.0, 505.0, 495.0)); m = SF.merge_sensors([a, b, c])
+    @test all(==(1), m.plasma_from) && isequal(m.v, a.v) && all(==(SF.SEVERAL_SPACECRAFT), m.field_from) && m.bz ≈ a.bz
+    wrong = merge(a, (; v=copy(a.v))); wrong.v[121:240] .*= 2; m = SF.merge_sensors([wrong, b, c]); @test all(==(2), m.plasma_from[121:240]) && all(==(1), m.plasma_from[1:100])
+    silent = merge(a, (; v=copy(a.v), bz=copy(a.bz))); silent.v[50:60] .= NaN; silent.bz[70:80] .= NaN; m = SF.merge_sensors([silent, b])
+    @test all(==(2), m.plasma_from[50:60]) && m.plasma_from[61] == 1 && all(==(2), m.field_from[70:80])
+    magnet = merge(a, (; bz=3 .* a.bz .+ 10, b=3 .* a.b .+ 10)); m = SF.merge_sensors([magnet, b, c]); @test all(==(SF.SEVERAL_SPACECRAFT), m.field_from) && m.bz ≈ b.bz && m.b ≈ b.b
+    # the mean field: of 4 and -10 nT the southward parts are 0 and 10, of 4 and 10 nT the mean is 7. A spacecraft that is not settled takes no part and fills only a gap
+    lone(x, bz) = (bx=fill(x, 70), by=fill(2x, 70), bz=bz, b=fill(abs(3x), 70), v=fill(400.0, 70), n=fill(5.0, 70), t=fill(8e4, 70))                # shorter than the comparison of the directions
+    m = SF.merge_sensors([lone(-1.0, fill(4.0, 70)), lone(3.0, [j <= 35 ? -10.0 : 10.0 for j in 1:70])]); @test all(==(-5), m.bz[1:35]) && all(==(7), m.bz[36:70]) && all(==(1), m.bx) && all(==(2), m.by) && all(==(6), m.b)
+    late = SF.merge_sensors([silent, b]; field_settled=[true, false], plasma_settled=[true, false]); @test all(==(2), late.field_from[70:80]) && all(==(1), late.field_from[1:69]) && isequal(late.bz[1:69], a.bz[1:69]) && all(==(1), late.density_from[1:49])
+    # the density is the geometric mean of all, or that of the best one while it has a value
+    dense(factor) = merge(a, (; n=factor .* a.n)); three = [dense(1.0), dense(2.0), dense(4.0)]; m = SF.merge_sensors(three); @test m.n ≈ 2 .* a.n && all(==(SF.SEVERAL_SPACECRAFT), m.density_from)
+    three[3].n[50:60] .= NaN; m = SF.merge_sensors(three; best_density=3); @test m.n[61:end] == three[3].n[61:end] && all(==(3), m.density_from[61:end]) && m.n[50:60] ≈ sqrt(2) .* a.n[50:60]
+    @test all(==(3), SF.merge_spacecraft(["ACE", "DSCOVR", "IMAP"], [a, b, c]).density_from) && all(==(SF.SEVERAL_SPACECRAFT), SF.merge_spacecraft(["ACE", "DSCOVR", "IMAP"], [a, b, c]; density_misfits=[0, 0, 0.6]).density_from)
+    @test_throws ArgumentError SF.merge_sensors([])
+    # the field and the plasma have orders of their own
+    m = SF.merge_sensors([a, b, c]; field_order=[3, 1, 2], plasma_order=[2, 3, 1], field_settled=falses(3), plasma_settled=falses(3)); @test all(==(3), m.field_from) && all(==(2), m.plasma_from) && all(==(2), m.density_from) && isequal(m.bz, c.bz) && isequal(m.v, b.v)
+    # without a look ahead nothing that comes later changes an earlier value; with it the hour after a value counts (false speeds from bin 121 on)
+    part = merge(a, (; v=copy(a.v))); part.v[121:240] .*= 2; cut(s, n) = map(x -> x[1:n], s); same(x, y) = all(isequal(selectdim(getfield(x, k), 1, 1:123), getfield(y, k)) for k in keys(y) if !(k in (:doubtful, :field_used, :contradiction)))
+    @test same(SF.merge_sensors([part, b, c]; look_ahead=false), SF.merge_sensors(cut.([part, b, c], 123); look_ahead=false)) && !same(SF.merge_sensors([part, b, c]), SF.merge_sensors(cut.([part, b, c], 123)))
+end
+
+@testset "a wrong direction or density within the hour" begin
+    # A field of 20 nT with 10 nT to the south. From bin 101 on the first spacecraft shows the south as north: after k bins its hour mean differs by 20k/12 nT, from the fifth on by more than 40% of the strength.
+    n = 190; craft(bz, density=fill(5.0, n)) = (bx=zeros(n), by=fill(sqrt(300), n), bz=bz, b=fill(20.0, n), v=fill(400.0, n), n=density, t=fill(1e5, n)); south = fill(-10.0, n); wrong = [j <= 100 ? -10.0 : 10.0 for j in 1:n]
+    go(series...; more...) = SF.merge_sensors(collect(series); look_ahead=false, more...)
+    m = go(craft(wrong), craft(south), craft(south)); @test all(==(-10), m.bz[1:100]) && m.bz[101:104] ≈ fill(-20 / 3, 4) && all(==(-10), m.bz[105:n]) && m.field_used == [2, 3] && m.contradiction == 0 && !any(m.turned)
+    # two spacecraft: nothing shows which one is right. The mean of the southward parts stays in use, and the contradiction is counted
+    m = go(craft(wrong), craft(south)); @test all(==(-5), m.bz[101:n]) && m.field_used == [1, 2] && m.contradiction == n - 104 && go(craft(south), craft(south)).contradiction == 0
+    # Three that all differ: the third shows no north or south from bin 101 on. After seven to nine bins it is still within 8 nT of either, but these two are not: the one in the middle remains. From the tenth on no two agree, and none is left out.
+    m = go(craft(wrong), craft(south), craft([j <= 100 ? -10.0 : 0.0 for j in 1:n])); @test m.field_used == [1, 2, 3] && m.bz[n] ≈ -10 / 3 && m.bz[107:109] == zeros(3) && m.contradiction == n - 109
+    # in a weak field a difference below 5 nT does not count; the 60 bins are too few for the comparison of the directions
+    weak(bz) = (bx=zeros(60), by=fill(1.0, 60), bz=fill(bz, 60), b=fill(3.0, 60), v=fill(400.0, 60), n=fill(5.0, 60), t=fill(1e5, 60)); @test go(weak(2.4), weak(-2.4), weak(-2.4)).field_used == [1, 2, 3] && go(weak(2.6), weak(-2.6), weak(-2.6)).field_used == [2, 3]
+    # the best density sensor counts ten times too much from bin 101 on: after k bins its hour mean is 1 + 9k/12 times that of the others, from the tenth on more than 8. Up to seven times are no fault
+    many = [j <= 100 ? 5.0 : 50.0 for j in 1:n]; m = go(craft(south, many), craft(south), craft(south); best_density=1); @test all(==(50), m.n[101:109]) && all(≈(5), m.n[110:n]) && all(==(1), m.density_from[1:109]) && all(==(SF.SEVERAL_SPACECRAFT), m.density_from[110:n])
+    dense = [j <= 100 ? 5.0 : 35.0 for j in 1:n]; @test go(craft(south, dense), craft(south), craft(south); best_density=1).n[n] == 35 && go(craft(south), craft(south, dense), craft(south, dense); best_density=1).n[n] == 5
+    # a tenth of the true density: 1 - 0.9k/12 of it after k bins, from the twelfth on less than an eighth. A sixth is no fault
+    few = [j <= 100 ? 5.0 : 0.5 for j in 1:n]; m = go(craft(south, few), craft(south), craft(south)); @test all(≈(5), m.n[112:n]) && all(≈((0.5 * 25)^(1 / 3)), m.n[101:111]) && go(craft(south, few .+ 0.34 * (few .< 1)), craft(south), craft(south)).n[n] ≈ (0.84 * 25)^(1 / 3) && go(craft(south, many), craft(south); best_density=1).n[n] == 50
+end
+
+@testset "speeds that contradict each other" begin
+    n = 4 * 288; craft(v) = (x = v isa Real ? fill(float(v), n) : float.(v); (bx=zeros(n), by=ones(n), bz=ones(n), b=fill(2.0, n), v=x, n=fill(5.0, n), t=fill(1e5, n))); until(j, v) = [i <= j ? v : NaN for i in 1:n]
+    go(series...) = SF.merge_sensors(collect(series); look_ahead=false)
+    # the second one shows 480 instead of 340 km/s. When the first one falls silent after bin 300, the wrong speed is not used for a day; one that agreed steps in at once
+    m = go(craft(until(300, 340)), craft(480)); @test all(==(1), m.plasma_from[1:300]) && all(==(0), m.plasma_from[301:588]) && all(==(2), m.plasma_from[589:n]) && all(isnan, m.v[301:588]) && all(≈(5), m.n[1:300]) && all(isnan, m.n[301:588])
+    @test go(craft(until(300, 340)), craft(380)).plasma_from[301] == 2 && go(craft(until(300, 340)), craft(400)).plasma_from[301] == 0 && go(craft(until(n, 340)), craft(480)).doubtful == [false, true]
+    # it showed 480, then agreed for eight hours. After a gap of all data it is believed at once, whatever it shows
+    @test go(craft(until(300, 340)), craft([i <= 200 ? 480 : i <= 300 ? 345 : i <= 320 ? NaN : 480 for i in 1:n])).plasma_from[321] == 2
+    # believed again when the mean of its last hour is near the last speed in use: from bin 401 on it shows 350 instead of 480, and with seven such values of twelve the mean is 404
+    @test findfirst(==(2), go(craft(until(300, 350)), craft([i <= 400 ? 480 : 350 for i in 1:n])).plasma_from) == 407
+    # the preferred one of three goes wrong slowly: the other two confirm each other, there is never a gap, and it does not step in when they fall silent
+    drift = [500 - 150 * clamp((i - 100) / 200, 0, 1) for i in 1:n]; m = go(craft(drift), craft(until(500, 500)), craft(until(500, 505))); @test all(>(0), m.plasma_from[1:500]) && m.plasma_from[1] == 1 && all(==(2), m.plasma_from[260:500]) && all(==(0), m.plasma_from[501:788]) && m.plasma_from[789] == 1
+    # The second one sees a shock 20 minutes before the preferred one, which falls silent 15 minutes after it. The hour means still differ, but the newest 15 minutes agree, and the speed goes on.
+    shock(at, last) = [j > last ? NaN : j < at ? 400 : 800 for j in 1:n]; m = go(craft(shock(105, 107)), craft(shock(101, n))); @test m.v[1:104] == fill(400, 104) && all(==(800), m.v[105:n]) && all(==(2), m.plasma_from[108:n])
+    # While the hour means differ, the density of the second one stays out of the mean. After the preferred one has fallen silent it is the only one.
+    two(at, last, n1) = merge(craft(shock(at, last)), (; n=[isfinite(x) ? n1 : NaN for x in shock(at, last)])); m = go(two(105, n, 4.0), two(101, n, 9.0)); k = findall(==(1), m.density_from)
+    @test k == 102:112 && all(≈(6), m.n[[1:101; 113:n]]) && all(==(4), m.n[k]) && all(==(9), go(two(105, 107, 4.0), two(101, n, 9.0)).n[108:n])
+    # after ten minutes nothing shows yet that both have seen the same: the speed of the second one is in doubt for a day after the last comparison
+    m = go(craft(shock(105, 106)), craft(shock(101, n))); @test count(isnan, m.v) == SF.COMPARISON_MEMORY_BINS && isnan(m.v[107]) && m.v[107+SF.COMPARISON_MEMORY_BINS] == 800
+    # one of the other two is wrong: the preferred one and the third confirm each other
+    m = go(craft(until(300, 500)), craft(700), craft(510)); @test all(==(1), m.plasma_from[1:300]) && all(==(3), m.plasma_from[301:n]) && m.doubtful == [false, true, false]
+end
+
+@testset "turned field" begin
+    n = 3 * 288; g = MersenneTwister(8); memory(x) = accumulate((y, e) -> 0.98y + e, x); true_field = complex.(memory(randn(g, n)), memory(randn(g, n)))      # bz + i by
+    craft(angles; field=true_field) = (z = field .* cis.(deg2rad.(angles)) .+ 0.1 .* complex.(randn(g, n), randn(g, n)); (bx=zeros(n), by=imag.(z), bz=real.(z), b=abs.(z) .+ 0.01, v=fill(400.0, n), n=fill(5.0, n), t=fill(1e5, n)))
+    right, right2, turned = craft(0), craft(0), craft(60)
+    # a northward field that is turned by 40 degrees points north and to dusk (by > 0)
+    north = (by=zeros(n), bz=ones(n)); dusk = (by=fill(sind(40), n), bz=fill(cosd(40), n)); @test all(≈(40), SF.field_turns(north, dusk)[72:n]) && all(isnan, SF.field_turns(north, dusk)[1:71]) && all(≈(-40), SF.field_turns(dusk, north)[72:n])
+    # the field of ACE is turned back by three degrees more than its latitude: what points 40 degrees from north to dusk at a latitude of 37 degrees points north
+    y, z = copy(dusk.by), copy(dusk.bz); SF.turn_back!(y, z, SF.ace_turn.(fill(37.0, n))); @test all(x -> abs(x) < 1e-12, y) && z ≈ ones(n) && SF.ace_turn(-3.0) == 0 && SF.ace_turn(NaN) == 3
+    y, z = [0.0, 0.0], [1.0, 1.0]; SF.turn_back!(y, z, [90.0, -30.0]); @test y ≈ [-1, 0.5] && isapprox(z, [0, sqrt(3) / 2]; atol=1e-12); @test_throws DimensionMismatch SF.turn_back!(y, z, [1.0])
+    @test all(x -> abs(x - 60) < 3, SF.field_turns(right, turned)[72:n]) && all(isnan, SF.field_turns(right, craft(0; field=complex.(randn(g, n), randn(g, n))))[288:n])
+    # the field of the turned one is left out, its plasma data stay in use
+    south(x...) = [(s = sum(z -> max(-z.bz[j], 0), x) / length(x); s > 0 ? -s : sum(z -> z.bz[j], x) / length(x)) for j in 1:n]
+    m = SF.merge_sensors([turned, right, right2]); @test m.bz[1:71] ≈ south(turned, right, right2)[1:71] && m.bz[72:n] ≈ south(right, right2)[72:n] && all(==(1), m.plasma_from)
+    @test SF.turned_fields([right, turned, right2])[n, :] == [false, true, false] && SF.turned_fields([right, right2, turned])[n, :] == [false, false, true] && !any(SF.turned_fields([right, craft(20), right2]))
+    # of two that disagree the preferred one is believed; its gaps stay open, while one that agrees fills them
+    gap = map(copy, right); foreach(k -> getfield(gap, k)[500:510] .= NaN, (:bx, :by, :bz, :b)); m = SF.merge_sensors([gap, turned]); @test all(isnan, m.bz[500:510]) && m.bz[511] == right.bz[511]
+    @test SF.merge_sensors([gap, right2]).bz[500:510] == right2.bz[500:510]
+    # the order decides between two, whatever their places in the list
+    @test SF.turned_fields([right, turned], [2, 1])[n, :] == [true, false] && SF.merge_sensors([right, turned]; field_order=[2, 1]).field_from[n] == 2
+    # the contradiction is reported as long as no third spacecraft confirms the one in use
+    @test SF.unconfirmed_direction([right, turned], fill(1, n)) == [2] && SF.unconfirmed_direction([turned, right], fill(2, n)) == [1] && isempty(SF.unconfirmed_direction([right, turned, right2], fill(1, n))) &&
+          isempty(SF.unconfirmed_direction([right, right2], fill(1, n))) && isempty(SF.unconfirmed_direction([right, turned], zeros(Int, n))) && isempty(SF.unconfirmed_direction([right, right2, turned], fill(SF.SEVERAL_SPACECRAFT, n)))
+    # when the right one falls silent the turned one is not believed for ten more days, counted from the last comparison (at least 72 common values of the last 288)
+    long(s, days) = map(x -> repeat(x, days ÷ 3), s); lost = map(copy, long(right, 15)); foreach(k -> getfield(lost, k)[865:end] .= NaN, (:bx, :by, :bz, :b)); x = SF.turned_fields([lost, long(turned, 15)])
+    last_comparison = 864 + 288 - 72; @test all(x[72:last_comparison+2880, 2]) && !any(x[last_comparison+2881:end, 2]) && !any(x[:, 1])
+    # a turn that begins at a certain time is noticed within a day and forgotten a day after its end
+    late = craft([288 < j <= 576 ? 60 : 0 for j in 1:n]); marked = SF.turned_fields([right, right2, late])[:, 3]; @test !any(marked[1:289]) && all(marked[500:576]) && !marked[n] && SF.turned_fields([late])[n, 1] == false
+end
+
+@testset "NOAA feed" begin
+    origin = DateTime(2026, 12, 22); row(; k...) = Dict{Symbol,Any}(k...)
+    mag = [row(time_tag="2026-12-22T00:03:00", source="ACE", bx_gsm=1.0, by_gsm=2.0, bz_gsm=-3.0, bt=3.8, overall_quality=0), row(time_tag="2026-12-22T00:04:00", source="ACE", bx_gsm=1.0, by_gsm=nothing, bz_gsm=-3.0, bt=3.8, overall_quality=0),
+           row(time_tag="nonsense", source="ACE"), row(time_tag="2026-12-23T00:04:00", source="ACE")]
+    wind = [row(time_tag="2026-12-22T00:03:00", source="SOLAR1", proton_speed=400.0, proton_density=5.0, proton_temperature=1e5, overall_quality=0), row(time_tag="2026-12-22T00:03:00", source="ACE", proton_speed=410.0, proton_density=5.0, proton_temperature=1e5, overall_quality=1)]
+    records = Dict{String,SF.SensorRecords}(); @test SF.read_noaa_records!(records, mag, wind, origin, 60) == (4, 2)
+    r = records["ACE"]; @test r.bz[4] == -3 && isnan(r.by[5]) && r.field_good[4] && r.v[4] == 410 && !r.plasma_good[4] && r.plasma_sent[5] && !r.plasma_good[5] && records["SOLAR1"].v[4] == 400
+end
+
+@testset "order of the spacecraft" begin
+    names = ["ACE", "DSCOVR", "IMAP", "NEW", "SOLAR1"]; n = 288 * 24; from_day(d) = (x = fill(NaN, n); x[Int(288d)+1:end] .= 1; x); order(preference, days; since=1) = names[SF.order_of_use(names, preference, from_day.(days); since)]
+    @test order(SF.FIELD_ORDER, zeros(Int, 5)) == ["SOLAR1", "DSCOVR", "IMAP", "ACE", "NEW"] && order(SF.PLASMA_ORDER, zeros(Int, 5)) == ["SOLAR1", "IMAP", "ACE", "DSCOVR", "NEW"]
+    # values in nine of the twenty days before the present one (day 23) are too few, ten are enough; the present day does not count
+    @test last(order(SF.FIELD_ORDER, [0, 0, 0, 0, 13.5])) == "SOLAR1"
+    @test order(SF.FIELD_ORDER, [0, 0, 0, 0, 14]) == ["DSCOVR", "IMAP", "ACE", "NEW", "SOLAR1"] && first(order(SF.FIELD_ORDER, [0, 0, 0, 0, 13])) == "SOLAR1" && order(SF.FIELD_ORDER, [0, 23, 0, 0, 23])[4:5] == ["SOLAR1", "DSCOVR"]
+    # days before `since` say nothing: only one spacecraft has them
+    @test first(order(SF.FIELD_ORDER, [0, 21, 21, 21, 21]; since=288 * 21 + 1)) == "SOLAR1" && first(order(SF.FIELD_ORDER, [0, 21, 21, 21, 21])) == "ACE" && first(order(SF.FIELD_ORDER, [0, 23, 23, 23, 23]; since=n - 287)) == "SOLAR1"
+    @test SF.order_of_use(["ACE", "SOLAR1"], SF.FIELD_ORDER, [ones(100), ones(100)]) == [2, 1]                           # less than two days of data
+    # together: a newcomer fills the gaps of the settled ones; after ten days its speed is used first and its field in the mean
+    craft(v; from=0, gap=0:0) = (x(value) = (y = from_day(from) .* value; y[filter(>(0), gap)] .= NaN; y); (bx=x(1.0), by=x(0.0), bz=x(-3.0), b=x(3.2), v=x(v), n=x(5.0), t=x(8e4)))
+    m = SF.merge_spacecraft(["ACE", "SOLAR1"], [craft(400.0; gap=n-20:n-10), craft(402.0; from=15)]); @test all(==(1), m.plasma_from[n-9:n]) && all(==(2), m.plasma_from[n-20:n-10]) && all(==(2), m.field_from[n-20:n-10]) && m.plasma_order == [1, 2]
+    m = SF.merge_spacecraft(["ACE", "SOLAR1"], [craft(400.0), craft(402.0; from=12)]); @test m.plasma_from[n] == 2 && m.field_from[n] == SF.SEVERAL_SPACECRAFT && m.field_from[288*12] == 1 && m.field_order == [2, 1]
+end
+
+"Bytes of one ensemble. A tree is the value of its single leaf or (inputs, thresholds, rules for missing values, left, right, leaves)."
+function ensemble_bytes(name, base, trees...)
+    io = IOBuffer(); write(io, UInt8(ncodeunits(name)), name, htol(Int32(length(trees))), htol(Float64(base)), [UInt8(t isa Number ? 1 : length(t[6])) for t in trees])
+    for (k, T) in enumerate((Int16, Float32, UInt8, Int8, Int8)), t in trees; t isa Number || write(io, htol.(T.(collect(t[k])))); end
+    for t in trees; write(io, htol.(Float32.(t isa Number ? [t] : collect(t[6])))); end
+    return take!(io)
+end
+tree_file(path, ensembles...) = open(io -> (write(io, "STORMTR1"); foreach(e -> write(io, e), ensembles)), path, "w")
+
+@testset "trees" begin
+    # tree 1: x1 <= 1.5 ? (x2 <= -1 ? 10 : 20) : 30, missing x1 to the right, missing x2 to the left; tree 2: one leaf
+    tree = ((1, 2), (1.5, -1), (0, 1), (1, -1), (-3, -2), (10, 20, 30)); changed(k, v) = Base.setindex(tree, v, k); one(t...) = SF.read_ensemble(IOBuffer(ensemble_bytes("test", 0.5, t...)))
+    m = one(tree, 0.25); value(x...) = m(Float32[x...]) - 0.75
+    @test value(1.5, -1) == 10 && value(1.0, 0) == 20 && value(2, -5) == 30 && value(NaN, -5) == 30 && value(0, NaN) == 10
+    @test one(tree, tree)(Float32[1, 0]) == 40.5 && one(0.25, tree)(Float32[2, 0]) == 30.75
+    @test one(changed(3, (2, 2)), 0.25)(Float32[NaN, NaN]) - 0.75 == 20       # never missing in training: counts as zero
+    for wrong in (changed(2, (Inf, 1)), changed(1, (0, 1)), changed(3, (0, 3)), changed(4, (2, -1)), changed(4, (0, -1)), changed(4, (1, 0)), changed(5, (-4, -2)), changed(6, (1, NaN, 2)))
+        @test_throws ArgumentError one(wrong)
+    end
+    @test_throws DimensionMismatch m(Float32[1])
+    mktempdir() do folder
+        path = joinpath(folder, "x.trees"); e = ensemble_bytes("a", 0, tree)
+        tree_file(path, e, ensemble_bytes("b", 1, 2.0)); found = SF.read_tree_file(path); @test sort(collect(keys(found))) == ["a", "b"] && found["b"](Float32[]) == 3
+        tree_file(path, e, e); @test_throws ArgumentError SF.read_tree_file(path)
+        tree_file(path, e[1:end-1]); @test_throws ArgumentError SF.read_tree_file(path)
+        write(path, "ensemble a 1 0"); @test_throws ArgumentError SF.read_tree_file(path)
+    end
+end
+
+@testset "distribution" begin
+    @test isapprox(SF.normal_quantile(0.975), 1.959963984540054; rtol=2e-9) && SF.normal_quantile(0.5) == 0 && isapprox(SF.normal_quantile(0.001), -3.090232306167813; rtol=2e-9)
+    @test isapprox(SF.normal_probability(1.0), 0.8413447460685429; rtol=1e-14) && isapprox(SF.normal_probability(-5.0), 2.866515718791939e-7; rtol=1e-12) && SF.normal_probability(0.0) == 0.5
+    scores = SF.normal_quantile.([0.05, 0.5, 0.95]); d = SF.ErrorDistribution(scores, [-30.0, 0.0, 10.0], 0.4)
+    @test SF.quantile_of(d, 0.05) ≈ -30 && SF.quantile_of(d, 0.95) ≈ 10 && SF.probability_below(d, 0.0) ≈ 0.5
+    @test all(p -> isapprox(SF.probability_below(d, SF.quantile_of(d, p)), p; rtol=1e-6), (1e-5, 0.003, 0.2, 0.6, 0.97, 0.9999))
+    # beyond the outermost point: slope 30/1.6449 for each unit of the score, growing by 0.4 for each unit
+    w = 1.0; @test SF.quantile_of(d, SF.normal_probability(scores[1] - w)) ≈ -30 - 30 / -scores[1] * w * 1.4 rtol = 1e-6
+    @test issorted(SF.probability_below(d, x) for x in -500:7:300)
+    # an independent error added to a normal distribution: the variances add, the median stays
+    z = SF.normal_quantile.([0.01, 0.05, 0.5, 0.95, 0.99]); g = SF.with_added_error(SF.ErrorDistribution(z, 7 .+ 3 .* z, 0.0), 4)
+    @test g.values ≈ 7 .+ 5 .* z && SF.with_added_error(d, 0) === d
+end
+
+@testset "uncertain start values" begin
+    # a start value that is more uncertain than any of the training widens the ranges of all hours
+    s = sample_history(); h = history(s); m = SF.equation_only_model(Q0); issue = 60 * 24 * 37 + 360; f = SF.forecast(m, h, issue)
+    half(x, k) = (x.high[k] - x.low[k]) / 2 / 1.6448536269514722; doubt(e) = SF.forecast(m, h, issue; known=SF.known_at(issue; level_error=e))
+    @test doubt(4.0).high == f.high && doubt(4.0).low == f.low
+    half(d) = (SF.quantile_of(d, 0.95) - SF.quantile_of(d, 0.05)) / 2 / 1.6448536269514722
+    u = doubt(20.0); @test u.hourly == f.hourly && u.lowest == f.lowest && all(k -> isapprox(half(u, k)^2, half(f, k)^2 + 20^2 - 4^2), 1:7) && isapprox(half(u.distributions[8])^2, half(f.distributions[8])^2 + 20^2 - 4^2) && u.low[8] < f.low[8]
+    lost = SF.KnownUntil(SF.known_at(issue).field, SF.known_at(issue).plasma, SF.NO_DATA, SF.NO_HOUR, 20.0); @test SF.forecast(m, h, issue; known=lost).high == SF.forecast(m, h, issue; known=SF.KnownUntil(lost.field, lost.plasma, SF.NO_DATA, SF.NO_HOUR)).high
+end
+
+@testset "the last two inputs of the ranges" begin
+    # first the depth of the forecast below the zero level, then its change from the present level. The trees look at one of the two.
+    tree(input, left) = SF.read_ensemble(IOBuffer(ensemble_bytes("r", 0, ((input,), (-50,), (1,), (-1,), (-2,), (left, left + 10)))))
+    model(input) = SF.StormModel("", Q0, SF.TreeEnsemble[], SF.TreeEnsemble[], nothing, SF.TreeEnsemble[], SF.DEFAULT_OPINION, reshape([tree(input, left) for left in (-3.0, -2.0, -1.0)], 1, 3), [0.05, 0.5, 0.95], ones(3), 0.4)
+    values_(input) = SF.error_distribution(model(input), Float32[0], 1, -60.0, 10.0, -55.0, 2.0).values               # 70 nT below the zero level, 5 nT below the present level
+    @test values_(2) ≈ -60 .+ 2 .* [-3, -2, -1] && values_(3) ≈ -60 .+ 2 .* [7, 8, 9]
+end
+
+"Writes a small model whose trees are constants, except one split of the correction on the level."
+function small_model(folder; identity="small", second="0,-40,0.8,-2000")
+    wind_names, input_names = SF.input_name_lists(); prob = [0.05, 0.5, 0.95]; level = findfirst(==("level"), input_names)
+    tree_file(joinpath(folder, "wind.trees"), (ensemble_bytes("wind_$k", 0, 0.3) for k in 1:7)...)
+    tree_file(joinpath(folder, "pressure.trees"), (ensemble_bytes("pressure_$k", 0, sqrt(1 + 0.1k)) for k in 1:7)...)
+    tree_file(joinpath(folder, "corrections.trees"), (ensemble_bytes("correction_$k", 0, ((level,), (-40,), (1,), (-1,), (-2,), (-6, 2))) for k in 1:8)...)
+    tree_file(joinpath(folder, "range.trees"), (ensemble_bytes("range_$(k)_$i", 0, (-1.0, 0.5, 2.0)[i]) for i in 1:3 for k in 1:8)...)
+    write(joinpath(folder, "model.txt"), "identity=$identity\nequation=$(join((getfield(Q0, k) for k in 1:11), ','))\nsecond_opinion=$second\nprobabilities=$(join(prob, ','))\nwidening=2.0,1.0,1.0\ntail=0.4\nwind_inputs=$(join(wind_names, ','))\ninputs=$(join(input_names, ','))\n")
+    write(joinpath(folder, "wind_spread.txt"), spread_text(simple_spread(factors=(0, 1, 2))))
+    sums(names=("model.txt", "wind_spread.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees")) = write(joinpath(folder, "SHA256SUMS"), join((bytes2hex(open(sha256, joinpath(folder, n))) * "  " * n for n in names), '\n')); sums()
+    return sums
+end
+@testset "a trained model from files" begin
+    mktempdir() do folder
+        sums = small_model(folder); m = SF.load_storm_model(folder); s = sample_history(); h = history(s); issue = 60 * 24 * 37 + 360
+        z = SF.zero_at(SF.prepare!(SF.Workspace(), h, Q0, SF.WindRun(Q0, h), issue, SF.known_at(issue)).zero, issue); ws = SF.Workspace(); f = SF.forecast(m, h, issue; workspace=ws); w = copy(ws.runs.spread); second = copy(ws.second); alone = SF.SecondOpinion(0, -40, 0.8, -2000); e = SF.forecast(SF.equation_only_model(Q0, alone), h, issue; workspace=SF.Workspace())
+        @test abs(z) > 1 && f.level - z < -40 && f.hourly ≈ f.equation .- 6 && f.lowest < minimum(f.equation) - 6 && f.identity == "small" && f.level == e.level
+        k = SF.known_at(issue); vb = sum(s.b[k.field-5:k.field]) / 6 * sum(s.v[k.field-5:k.field]) / 6 / 1000; @test all(x -> isapprox(x, 0.3vb; rtol=1e-6), f.driver)
+        # ranges: value + size * (0.5 + widening * (q - 0.5)) with the size of storm_size; the depth is counted from the zero level z
+        unit(k, f=f, w=w) = sqrt((2.2 + 0.45k)^2 + (1.3w[k])^2 + (0.45w[7])^2 + (0.5 * (f.equation[k] - f.level))^2 + (0.07 * (f.equation[k] - z))^2)
+        @test all(>(0), w) && w[7] > 5
+        @test all(k -> isapprox(f.median[k], f.hourly[k] + 0.5unit(k)) && isapprox(f.low[k], f.hourly[k] - 2.5unit(k)) && isapprox(f.high[k], f.hourly[k] + 2unit(k)), 1:7)
+        @test all(k -> isapprox(e.high[k] - e.hourly[k], 1.7unit(k, e, zeros(8))) && isapprox(e.low[k] - e.hourly[k], -2.48unit(k, e, zeros(8))), 1:7)        # without drawn winds their spread counts as zero
+        @test all(f.odds[i, 8] >= maximum(f.odds[i, 1:7]) for i in 1:4) && issorted(f.odds[:, 3]; rev=true)
+        @test f.odds[:, 8] == [SF.chance_of_lowest(f, level) for level in SF.STORM_LEVELS_NT] && issorted([SF.chance_of_lowest(f, level) for level in -400:10:50])
+        # the limits of the lowest hour agree with its chances and never lie above those of a single hour, whatever the widths of the ranges
+        for widths in (ones(8), [2.5, 1, 1, 1, 1, 1, 1, 0.6], [0.6, 0.6, 0.6, 2.5, 0.6, 0.6, 0.6, 1])
+            r = SF.forecast(m, h, issue; widths)
+            for (x, p) in ((r.low, 0.05), (r.median, 0.5), (r.high, 0.95)); @test x[8] <= minimum(x[1:7]) && isapprox(SF.chance_of_lowest(r, x[8]), p; atol=1e-9); end
+        end
+        # the predicted pressure is the present one times the square of the trees' value
+        p = SF.measured_pressure(ws.window); @test p > 5 && all(k -> isapprox(ws.pressures[k], p * (1 + 0.1k); rtol=1e-6), 1:7)
+        # without the total field of the last three hours no driving is predicted, but the pressure still is, as in the training
+        total = copy(s.b); total[10689:10728] .= NaN; SF.forecast(m, history(altered(s; b=total)), issue; workspace=ws)
+        p = SF.measured_pressure(ws.window); @test all(isnan, ws.hours) && p > 5 && all(k -> isapprox(ws.pressures[k], p * (1 + 0.1k); rtol=1e-6), 1:7)
+        # the second equation: weight 0.2 (k - 1)/6 per 100 nT below -40 nT, never more than the limit, none for the lowest value; the ranges move with the forecast
+        small_model(folder; second="0.2,-40,0.8,-2000"); g = SF.forecast(SF.load_storm_model(folder), h, issue); depth = (-40 - (f.level - z)) / 100; weight = 0.2 * depth .* (0:6) ./ 6
+        @test 0 < weight[7] < 0.8 && g.hourly ≈ f.hourly .+ weight .* (second[1:7] .- f.hourly) && g.lowest ≈ min(f.lowest, minimum(g.hourly)) && g.equation == f.equation
+        @test g.high[1:7] .- g.hourly ≈ f.high[1:7] .- f.hourly && second[8] == minimum(second[1:7]) && maximum(abs.(second[1:7] .- f.hourly)) > 3
+        small_model(folder; second="60,-40,0.8,-2000"); g = SF.forecast(SF.load_storm_model(folder), h, issue); @test g.hourly[1] == f.hourly[1] && g.hourly[2:7] ≈ (0.2 .* f.hourly .+ 0.8 .* second[1:7])[2:7]
+        # a storm beyond the training: the model knows levels down to 20 nT above this one, so the weight for the seventh hour is 0.8 * 20/50; from 50 nT on it is 0.8
+        for (beyond, last) in ((20, 0.32), (60, 0.8))
+            small_model(folder; second="0,-40,0.8,$(f.level - z + beyond)"); g = SF.forecast(SF.load_storm_model(folder), h, issue)
+            @test g.hourly ≈ f.hourly .+ last .* (0:6) ./ 6 .* (second[1:7] .- f.hourly) && g.equation == f.equation && g.hourly[7] != f.hourly[7]
+        end
+        for wrong in ("-0.6,-40,0.8,-300", "0.6,-40,1.2,-300", "0.6,-40,0.8"); small_model(folder; second=wrong); @test_throws ArgumentError SF.load_storm_model(folder); end; small_model(folder)
+        calm = SF.forecast(m, h, 60 * 24 * 30); @test calm.level > -30 && calm.hourly ≈ calm.equation .+ 2
+        # a width of 1.5 stretches the range of its target around the median and changes nothing else
+        wide = SF.forecast(m, h, issue; widths=[1, 1, 1.5, 1, 1, 1, 1, 1]); @test wide.hourly == f.hourly && wide.median == f.median && wide.low[[1, 2, 4]] == f.low[[1, 2, 4]]
+        @test wide.median[3] - wide.low[3] ≈ 1.5 * (f.median[3] - f.low[3]) && wide.high[3] - wide.median[3] ≈ 1.5 * (f.high[3] - f.median[3])
+        @test_throws ArgumentError SF.forecast(m, h, issue; widths=ones(7))
+        @test_throws ArgumentError SF.forecast(m, h, issue; widths=[0; ones(7)])
+        # a changed file, a missing ensemble and other input names are refused
+        tree_file(joinpath(folder, "wind.trees"), (ensemble_bytes("wind_$k", 0, 0.4) for k in 1:7)...); @test_throws ArgumentError SF.load_storm_model(folder); sums(); @test isapprox(SF.forecast(SF.load_storm_model(folder), h, issue).driver, f.driver ./ 0.3 .* 0.4; rtol=1e-6)
+        text = read(joinpath(folder, "model.txt"), String); write(joinpath(folder, "model.txt"), replace(text, "level_minus_dst" => "other")); sums(); @test_throws ArgumentError SF.load_storm_model(folder)
+        write(joinpath(folder, "model.txt"), text); sums(("model.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees")); @test_throws ArgumentError SF.load_storm_model(folder)
+        sums(("model.txt", "wind_spread.txt", "wind.trees", "corrections.trees", "range.trees")); @test_throws ArgumentError SF.load_storm_model(folder); sums(); @test SF.load_storm_model(folder) isa SF.StormModel
+        tree_file(joinpath(folder, "corrections.trees"), ensemble_bytes("correction_1", 0, 0.0)); sums(); @test_throws ArgumentError SF.load_storm_model(folder)
+        small_model(folder); write(joinpath(folder, "wind_spread.txt"), "damaged"); @test_throws ArgumentError SF.load_storm_model(folder); @test !still_open(folder)
+    end
+end
+
+@testset "ranges from an old start value" begin
+    # Without the trees the ranges grow with the age of the storm level, and with the hours in which neither the level nor the wind was known.
+    @test SF.old_level_error(0, 0) == 0 && SF.old_level_error(1e6, 0) ≈ 4.1 && SF.old_level_error(2.7log(4), 0) ≈ 4.1sqrt(0.75) && SF.old_level_error(2.7log(4), 2) ≈ sqrt(4.1^2 * 0.75 + 3.2^2)
+    h = history(sample_history()); issue = 60 * 24 * 37 + 360; k = SF.known_at(issue); half(d) = (SF.quantile_of(d, 0.95) - SF.quantile_of(d, 0.05)) / 2 / 1.6448536269514722; plain = SF.equation_only_model(Q0)
+    lost = 999; known(index, dst, wind) = SF.KnownUntil(k.field - 12wind, k.plasma - 12wind, index == lost ? SF.NO_DATA : k.index - 12index, dst == lost ? SF.NO_HOUR : k.hour - dst); grown(hours) = 4.1sqrt(1 - exp(-hours / 2.7))
+    trained = mktempdir(folder -> (small_model(folder); SF.load_storm_model(folder)))
+    # Either the index or the hourly value is enough to know the level. An index without any hourly value is not, because nothing ties it to the scale of Dst.
+    for (index, dst, wind, more) in ((1, 1, 0, grown(1)), (5, 5, 3, hypot(grown(5), 4.8)), (2, 2, 6, hypot(grown(2), 3.2)), (30, 30, 0, 8.0), (lost, lost, 0, 8.0), (lost, 3, 0, grown(3)), (3, 20, 0, grown(3)), (0, lost, 0, 8.0)), m in (plain, trained)
+        now = known(index, dst, wind); f = SF.forecast(m, h, issue; known=now); wind_run = SF.WindRun(m.equation, h); ws = SF.Workspace(); state = SF.prepare!(ws, h, m.equation, wind_run, issue, now); zero = SF.zero_at(state.zero, issue)
+        @test isapprox(SF.old_level_error(state), more; atol=0.15)                                                      # the newest index is a few minutes old at the time of issue
+        SF.predict_wind!(ws, m, state); SF.main_inputs!(ws, h, m.equation, wind_run, state, m.spread); x = view(ws.inputs.values, 1:ws.inputs.count); all_ = [f.hourly; f.lowest]
+        own = [half(SF.error_distribution(m, x, i, all_[i], zero, state.level, SF.storm_size(i, state.level - zero, ws.runs.base[i] - zero, ws.runs.spread[i], ws.runs.spread[7]))) for i in 1:8]
+        @test all(i -> isapprox(half(f.distributions[i])^2, own[i]^2 + (m === plain ? SF.old_level_error(state)^2 : 0.0); rtol=1e-6), 1:8)
+    end
+end
+
+@testset "correction of the range width" begin
+    c = SF.RangeControl(); @test SF.range_widths(c) == ones(8)
+    SF.learn!(c, 3, -20, 10, -25); @test c.log_width ≈ [0, 0, 0.009, 0, 0, 0, 0, 0]
+    SF.learn!(c, 3, -20, 10, 10); SF.learn!(c, 4, -20, 10, NaN); SF.learn!(c, 5, NaN, 10, 3); @test c.log_width ≈ [0, 0, 0.008, 0, 0, 0, 0, 0]
+    foreach(_ -> SF.learn!(c, 1, 0, 1, 2), 1:1000); foreach(_ -> SF.learn!(c, 2, 0, 1, 0.5), 1:1000); @test c.log_width[1:2] == [0.9, -0.5]
+    # errors twice as wide as stated: the width finds the factor two and one outcome in ten is missed
+    c = SF.RangeControl(); r = MersenneTwister(3); missed = 0
+    for i in 1:40_000
+        w = SF.range_widths(c)[1]; y = 2randn(r); i > 10_000 && (missed += abs(y) > 1.6449w); SF.learn!(c, 1, -1.6449w, 1.6449w, y)
+    end
+    @test isapprox(missed / 30_000, 0.1; atol=0.004) && isapprox(SF.range_widths(c)[1], 2; atol=0.25)
+    @test_throws ArgumentError SF.RangeControl(zeros(7))
+end
+
+@testset "real-time start value" begin
+    s = sample_history(); h = history(s); issue = 60 * 24 * 37; q = Q0; wind_run = SF.WindRun(q, h); at = findfirst(==("level_error"), SF.input_name_lists()[2])
+    input(known) = (ws = SF.Workspace(); state = SF.prepare!(ws, h, q, wind_run, issue, known); SF.main_inputs!(ws, h, q, wind_run, state); ws.inputs.values[at])
+    @test input(SF.known_at(issue)) == 0 && input(SF.known_at(issue; level_error=2.5)) == 2.5f0
+    k = SF.known_at(issue; level_error=2.5); @test isnan(input(SF.KnownUntil(k.field, k.plasma, k.index - 3000, k.hour, 2.5)))
+    # other hourly values with the same five-minute series
+    other = copy(s.dst); other[24 * 37] -= 7; g = SF.StormHistory(h, other); @test g.bz === h.bz && SF.hourly_dst(g, 24 * 37 - 1) == s.dst[24 * 37] - 7 && SF.hourly_dst(h, 24 * 37 - 1) == s.dst[24 * 37]
+    m = SF.equation_only_model(q); @test SF.forecast(m, g, issue).level ≈ SF.forecast(m, h, issue).level - 7
+end
+
+@testset "storms far beyond the measured ones" begin
+    s = sample_history(); m = SF.equation_only_model(); issue = 60 * 24 * 37 + 360; k = SF.known_at(issue); lowest = Float64[]
+    for factor in (0.5, 1, 2, 4, 8, 16)
+        x = altered(s); r = k.field-23:length(x.bz); x.bz[r] .*= factor; x.by[r] .*= factor; x.bx[r] .*= factor; x.b[r] .= max.(x.b[r] .* factor, 0.1); f = SF.forecast(m, history(x), issue)
+        push!(lowest, f.lowest); @test all(isfinite, f.hourly) && all(SF.LOWEST_DST_NT .<= f.low .<= f.high .<= SF.HIGHEST_DST_NT)
+    end
+    # every stronger field gives a deeper storm, and none passes the level that the largest possible input could keep up. (No field at
+    # all is not the weakest case here: at -330 nT the loss that comes with weak driving is larger than its input.)
+    @test all(<(-5), diff(lowest))
+    q = m.equation; largest = (0.95 * q.decay_floor + 0.05 * 7) * SF.injection(q, 1e6, maximum(s.p)) + minimum(x -> isfinite(x) ? x : 0.0, s.index)
+    @test lowest[end] > largest
+    # an index and hourly values that are wrong by the same amount: the present level keeps the limits of the forecast, and values of several thousand nT count as missing
+    shifted(shift, t) = SF.forecast(m, history(altered(s; index=s.index .+ shift, dst=s.dst .+ shift)), t)
+    f = shifted(-2500, issue); @test f.level == f.hourly[1] == SF.LOWEST_DST_NT && all(>=(SF.LOWEST_DST_NT), f.low)
+    f = shifted(400, 60 * 24 * 30); @test f.level == SF.HIGHEST_DST_NT && all(<=(SF.HIGHEST_DST_NT), f.high)
+    @test shifted(-9000, issue).level == shifted(3000, issue).level && -300 < shifted(3000, issue).level < -50
+end
+end

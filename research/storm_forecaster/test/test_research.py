@@ -1,0 +1,307 @@
+"""Synthetic research regressions. Pass the research folder as an optional argument."""
+import io
+import json
+import os
+import runpy
+from contextlib import redirect_stdout
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
+
+SOURCE = Path(sys.argv.pop(1)) if len(sys.argv)>1 and not sys.argv[1].startswith('-') else Path(__file__).resolve().parent.parent/'research'
+sys.path.insert(0, str(SOURCE.resolve()))
+HOME = tempfile.TemporaryDirectory()
+ROOT = Path(HOME.name)
+TABLE = ROOT/'table'
+TABLE.mkdir()
+ARCHIVE = ROOT/'archive'
+ARCHIVE.mkdir()
+os.environ.update(STORM_HOME=str(ROOT),STORM_TABLE=str(TABLE),STORM_ARCHIVE_STORE=str(ARCHIVE),
+                  STORM_SHOWN_STORE=str(ARCHIVE),STORM_OLD=str(ROOT/'present.pkl'),VIEW='0',BOOT='500',WORKERS='1')
+for key in ('STORM_ALLOW_POST2019','HOLD_SCORES'):
+    os.environ.pop(key,None)
+import train
+import score
+import score_lost
+import score_training
+import score_unseen
+import check_months
+
+
+def write(path, values, dtype='f4'):
+    np.asarray(values,dtype=dtype).tofile(path)
+
+
+def make_rows(minute):
+    t=minute//60 - 1
+    write(TABLE/'issues.i64', minute,'i8')
+    write(TABLE/'arrived.i64', minute,'i8')
+    write(TABLE/'known_hours.i64',t,'i8')
+    write(TABLE/'kinds.i8',np.zeros(len(t)),'i1')
+    write(TABLE/'views.i8',np.zeros(len(t)),'i1')
+    write(TABLE/'wind_bin.i64',(minute-5)//5,'i8')
+    write(TABLE/'wind_size.f32', np.ones(len(t)))
+    return t
+
+
+def make_run(label,train_bounds,test_bounds,**kwargs):
+    f=ROOT/'runs'/label
+    f.mkdir(exist_ok=True,parents=True)
+    (f/'split.json').write_text(json.dumps(dict(train=train_bounds,test=test_bounds,**kwargs)))
+    write(f/'left_out.u8',np.zeros(220000),'u1')
+    return f
+
+
+class Split(unittest.TestCase):
+    def test_calendar(self):
+        minutes=60*(np.array([720,8752,8753,8760,166368,166560,219136,219136,219137])+1)
+        minutes[-2]+=5
+        make_rows(minutes)
+        f=make_run('origin',[720,166368],[166560,219143])
+        tr,te,fold,hour,*_=train.split_masks(str(f))
+        np.testing.assert_array_equal(np.flatnonzero(tr),[0,1,3,4])
+        np.testing.assert_array_equal(np.flatnonzero(te),[5,6])
+        self.assertEqual(fold[3],1996%5)
+        self.assertEqual(train.last_target_hour(minutes[-3]),219143)
+        self.assertEqual(train.last_target_hour(minutes[-2]),219144)
+        self.assertFalse((tr&te).any())
+        bins=(minutes-5)//5
+        bins[3]=8760*12-1
+        bins[4]=0
+        write(TABLE/'wind_bin.i64',bins,'i8')
+        self.assertFalse(train.wind_targets_in_year(hour)[3])
+        self.assertFalse(train.wind_targets_in_year(hour)[4])
+        for stage in ('targets','wind'):
+            (TABLE/(stage+'_last_hour.txt')).write_text('219143')
+        train.preflight(str(f),720,166368)
+        with self.assertRaises(ValueError):
+            train.preflight(str(f),720,166367)
+
+    def test_gap(self):
+        train.read_split(make_run('gap',[720,900],[1076,1800]))
+        with self.assertRaises(ValueError):
+            train.read_split(make_run('nogap',[720,900],[1075,1800]))
+
+    def test_holdout(self):
+        t=make_rows(np.arange(1001,1601)*60)
+        f=make_run('held',[1000,1599],[1000,1599],leave_out=-200)
+        with self.assertRaises(ValueError):
+            train.split_masks(str(f))
+        y=np.zeros((len(t),7))
+        write(TABLE/'targets.f32',y)
+        with self.assertRaises(ValueError):
+            train.split(str(f))
+        y[300,3]=-210.
+        write(TABLE/'targets.f32',y)
+        train.split(str(f))
+        tr,te,*_=train.split_masks(str(f))
+        np.testing.assert_array_equal(t[te],np.arange(1304-72,1304+73))
+        self.assertFalse(np.any(tr&te))
+        self.assertFalse(tr[300])
+        protected=np.fromfile(f/'left_out_targets.u8','u1')
+        np.testing.assert_array_equal(np.flatnonzero(protected),np.arange(1233,1384))
+        train_hours=set((t[tr,None]+np.arange(1,8)).ravel())
+        test_hours=set((t[te,None]+np.arange(1,8)).ravel())
+        self.assertFalse(train_hours & test_hours)
+        self.assertTrue(tr[t==1225].all() and tr[t==1383].all())
+        bins=(t+1)*12-1
+        bins[t==1383]=1370*12
+        write(TABLE/'wind_bin.i64',bins,'i8')
+        self.assertFalse(train.wind_targets_in_year(t,str(f))[t==1383].any())
+        protected[1304]=0
+        write(f/'left_out_targets.u8',protected,'u1')
+        with self.assertRaises(ValueError):
+            train.split_masks(str(f))
+
+    def test_interpolated_holdout(self):
+        issues=np.array([60*101,60*102+5,60*111])
+        protected=train.held_target_hours(issues,np.array([True,True,False]),130)
+        np.testing.assert_array_equal(np.flatnonzero(protected),np.arange(101,110))
+        overlaps=train.overlaps(protected,np.array([99,100,109,110]),np.array([100,101,115,116]))
+        np.testing.assert_array_equal(overlaps,[False,True,True,False])
+
+    def test_seal(self):
+        make_run('origin',[720,166368],[166560,219143])
+        make_run('held',[1000,1599],[1000,1599],leave_out=-200)
+        f=make_run('sealed',[720,218952],[219144,227927])
+        with self.assertRaisesRegex(ValueError,'sealed'):
+            train.read_split(str(f))
+        with self.assertRaisesRegex(ValueError,'sealed'):
+            score.collect(['absent'],(2014,2020))
+        with self.assertRaisesRegex(ValueError,'sealed'):
+            check_months.run('sealed',0)
+        with patch.dict(os.environ,HOLD_SCORES='1'):
+            for func,args in ((score.collect,(['absent'],(2014,2019))),
+                              (score_training.collect,('origin',)),(score_unseen.rows,('held',0))):
+                with self.assertRaisesRegex(ValueError,'HOLD_SCORES'):
+                    func(*args)
+
+
+class Calibration(unittest.TestCase):
+    def test_inverse(self):
+        prob=train.PROB
+        q=np.array([[-100,-60,-20,5,11,20,30],[-100,-60,-10,-5,11,20,30]],float)
+        tails=np.array([0.,.8])
+        for p in (.0005,.01,.123,.4,.5,.95,.99,.9995):
+            x=score.quantiles(q,prob,tails,[p])[:,0]
+            np.testing.assert_allclose(score.below(q,prob,tails,x),[p,p],atol=1e-12,rtol=0)
+        actual=score.below(q,prob,tails,-9.)
+        self.assertLess(np.max(actual),.353)
+        self.assertGreater(score.below(q.min(0)[None,:],prob,.8,-9.)[0],.428)
+
+    def test_causal_ranges(self):
+        q=np.broadcast_to([-60.,-30.,-9.,0.,9.,30.,60.],(9,8,7))
+        d=dict(minute=60*np.arange(9),q=q,y=np.full((9,7),40.),level_error=np.zeros(9),nominal_nt=q[:,:7],gap_nt=np.full((9,7),.02))
+        lo,hi,width=score.corrected_ranges(d,1,0,np.log(1.3)/.9)
+        self.assertAlmostEqual(width[1],1.3)
+        self.assertAlmostEqual(hi[1],39.)
+        self.assertLess(hi[1],40.)
+        self.assertGreater(width[2],width[1])
+        for h,view,first in ((1,1,3),(4,0,4),(4,1,6),(7,0,7)):
+            width=score.corrected_ranges(d,h,view)[2]
+            np.testing.assert_array_equal(width[:first],1.)
+            self.assertAlmostEqual(width[first],np.exp(.009))
+            perm=np.random.default_rng(42).permutation(len(width))
+            shuffled={k:a[perm] for k,a in d.items()}
+            np.testing.assert_array_equal(score.corrected_ranges(shuffled,h,view)[2],width[perm])
+        d['y'][0]=np.nan
+        np.testing.assert_array_equal(score.corrected_ranges(d,1,0)[2][:2],1.)
+        d['y'][0]=40.
+        d['level_error'][:]=7.
+        learned=30**2
+        expected=np.sqrt(learned*1.30**2+(7**2-4**2)*score.norm.ppf(.95)**2)
+        self.assertAlmostEqual(score.corrected_ranges(d,1,0,np.log(1.3)/.9)[1][1],expected)
+
+    def test_width_before_spacing(self):
+        raw=np.array([-1.,-.0001,-.00001,0.,.00001,.0001,1.])
+        d=dict(minute=np.array([0,60]),y=np.full((2,7),40.),level_error=np.zeros(2),
+               nominal_nt=np.broadcast_to(20*raw,(2,7,7)),gap_nt=np.full((2,7),.020))
+        lo,hi,width=score.corrected_ranges(d,1,0,np.log(1.3)/.9)
+        self.assertAlmostEqual(width[1],1.30)
+        self.assertAlmostEqual(lo[1],-.0026)
+        self.assertAlmostEqual(hi[1],.0774)
+
+    def test_false_warning_ties(self):
+        free=np.ones(3,bool)
+        event=np.zeros(3,bool)
+        ref=np.array([-70.,-5.,-3.])
+        tied=score.announced(np.full(3,.2),ref,event,free,-50.)
+        self.assertEqual(tied[2:],(1,0))
+        untied=score.announced(np.array([.3,.2,.1]),ref,event,free,-50.)
+        self.assertEqual(untied[2:],(1,1))
+
+    def test_missing_other_targets(self):
+        n=36
+        y=np.zeros((n,7)); y[:6,6]=np.nan
+        d=dict(minute=60*np.arange(n)+5,t=np.arange(n),kind=np.zeros(n),view=np.zeros(n),
+               y=y, last=np.ones(n),level=np.zeros(n),core=np.zeros((n,7)),new=np.zeros((n,8)),
+               ref=np.ones((n,4,7)),q=np.broadcast_to(np.arange(-3,4),(n,8,7)))
+        d.update({k:np.ones(n) for k in ('arrived','field_age','plasma_age','index_age','dst_age')})
+        out=io.StringIO()
+        with patch.object(score_lost,'collect',return_value=d),redirect_stdout(out):
+            score_lost.main(1995,1995,['synthetic'])
+        self.assertIn('1h n=36 ',out.getvalue())
+        self.assertIn('7h n=30 ',out.getvalue())
+
+    def test_watch_missing_quiet_hour(self):
+        # At 29 the preceding day contains four unavailable hours. At 54 it is complete.
+        t=np.r_[0:11,21:69]
+        n=len(t)
+        y=np.where(np.isin(t[:,None]+np.arange(1,8),[29,54]),-250.,0.)
+        d=dict(t=t,y=y,new=np.zeros((n,8)),level=np.zeros(n),q=np.broadcast_to(np.arange(-3,4.), (n,8,7)),
+               prob=score.PROB,tail=np.zeros(n))
+        def report():
+            out=io.StringIO()
+            with patch.object(score,'collect',return_value=d),patch.object(sys,'argv',['watch_rates.py','2000','2000','synthetic']),redirect_stdout(out):
+                runpy.run_path(str(SOURCE/'watch_rates.py'),run_name='__main__')
+            return out.getvalue()
+        self.assertEqual(report().count('of 1 announced'),16)
+        d['y'][:]=0
+        self.assertEqual(report().count('no storms with a complete preceding day'),4)
+
+        # One unavailable episode, one known crossing and one fully observed quiet episode.
+        d.update(t=np.array([0,9,18]),y=np.array([[np.nan]*7,[-250.]+[np.nan]*6,[0.]*7]),
+                 new=np.full((3,8),-250.),level=np.zeros(3),q=np.broadcast_to(np.arange(-3,4.),(3,8,7)),tail=np.zeros(3))
+        out=report()
+        self.assertEqual(out.count('50.0% of 2 forecasts, 1 inconclusive'),4)
+        self.assertEqual(out.count('50.0% of 2 episodes, 50.0% of 2 hours'),4)
+
+    def test_arrivals(self):
+        delay=np.array([1,3,8,24,72,240])
+        d={k:np.ones(6) for k in ('view','index_age','field_age','plasma_age','dst_age')}
+        d.update(kind=np.full(6,5),minute=np.full(6,60000),arrived=60000-60*delay)
+        groups=dict(score_lost.groups(d))
+        for i,a in enumerate(delay):
+            np.testing.assert_array_equal(np.flatnonzero(groups[f'hourly Dst late {a} h']),[i])
+
+
+class Experiment(unittest.TestCase):
+    def test_synthetic_two_runs(self):
+        t=make_rows(np.arange(721,3001)*60)
+        data=np.where(np.arange(3050)%23==0,-160.,-12.) + np.sin(np.arange(3050))
+        write(ARCHIVE/'10.f64',data,'f8')
+        (ARCHIVE/'history.bin').write_text('0')
+        y=data[t[:,None]+np.arange(1,8)[None,:]]
+        write(TABLE/'targets.f32',y)
+        names=(*score.KNOWN,'field_age','plasma_age','index_age','dst_age','level_error')
+        for name,bounds,delta,tail in [('a',[1300,2050],2.,.0),('b',[2051,2999],19.,1.)]:
+            f=make_run(name,[720,1100],bounds)
+            (f/'names.txt').write_text('\n'.join(names))
+            write(f/'inputs.f32',np.ones((len(t),len(names))))
+            tr,te,*_=train.split_masks(str(f))
+            v=data[t,None] + np.arange(8)[None,:]
+            for field in ('final','base'):
+                write(f/(field+'.f32'),v)
+            for field in ('level','persistence'):
+                write(f/(field+'.f32'),data[t])
+            refs=np.repeat((data[t,None]+np.arange(7))[...,None,:],4,axis=1)
+            refs[tr,1]=y[tr]-delta
+            write(f/'references.f32',refs)
+            q=v[:,:,None]+np.array([-60.,-30.,-9.,0.,9.,30.,60.])
+            for filename,mask in (('range.npz',te),('range_training.npz',tr)):
+                np.savez(f/filename,rows=np.flatnonzero(mask),q=q[mask],probabilities=train.PROB,tail=tail,
+                         replay_rows=np.flatnonzero(mask),nominal_nt=q[mask,:7],gap_nt=np.full((mask.sum(),7),.02))
+        old=[]
+        for label in 'AC':
+            for h in score.STEPS:
+                p=pd.DataFrame({k:data[t] for k in score.FORECASTS})
+                p['run']=label
+                p['model_step_hours']=h
+                p['t']=t
+                p['superlearner_e_lo_nt']-=20.
+                p['superlearner_e_hi_nt']+=20.
+                old.append(p)
+        pd.concat(old,ignore_index=True).to_pickle(score.OLD)
+        Path(score.OLD+'.last_hour').write_text(str(int(t.max())+7))
+        d=score.collect(['b','a'],(1995,1995))
+        self.assertEqual(len(d['t']),1699-13)
+        self.assertTrue(np.all(d['tail'][d['run']==0]==1.))
+        self.assertTrue(np.all(d['tail'][d['run']==1]==0.))
+        self.assertTrue(np.all(d['q'][:,7] > d['q'][:,0]))
+        ref=score.reference_quantiles(['b','a'],np.array([0,1,0]),1,0,np.zeros(3),np.zeros(3))
+        np.testing.assert_allclose(ref[:,50],[19.,2.,19.],atol=2e-5)
+        with self.assertRaises(ValueError):
+            score.collect(['a','a'],(1995,1995))
+        with self.assertRaises(ValueError):
+            score_unseen.rows('a',0)
+        capture=io.StringIO()
+        with redirect_stdout(capture):
+            score.main(1995,1995,['a','b'])
+            check_months.run('a',0)
+        out=capture.getvalue()
+        self.assertEqual(out.count('C5 coverage'),6)
+        self.assertEqual(out.count('ranked probability score new'),6)
+        self.assertEqual(out.count('step 0.01,'),6)
+        self.assertEqual(out.count('WARNINGS of'),2)
+
+
+if __name__=='__main__':
+    try:
+        unittest.main(verbosity=2)
+    finally:
+        HOME.cleanup()

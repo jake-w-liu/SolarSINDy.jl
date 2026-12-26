@@ -1,0 +1,147 @@
+# Training and tests of the storm forecaster
+
+These programs train and test the model of the storm forecaster. A forecast does not need them. They use the same module as a live
+forecast (`src/storm_forecaster`), so a forecast in a test and a forecast in operation come from the same code. After a change to the
+tables or to the choice of the training rows, the fits and scores that depend on them have to be made again.
+
+## Development and evaluation
+
+Development ends on 31 December 2019 UTC. The default training and scoring paths stop there, including the last clock
+hour needed by the seven-hour target. The between-hour target can use one additional clock hour for interpolation.
+Later rows keep their identifiers but have no computed targets in development tables. Keep
+`STORM_ALLOW_POST2019` unset while the later assessment remains sealed. The value `1` is reserved for an explicitly
+released assessment. The plan for a test and all code changes must be recorded before release.
+`HOLD_SCORES=1` independently suppresses training error reports on test rows and blocks the score programs.
+It does not release any year.
+
+Use fresh table and run folders after changes to data, code, release scope, row metadata, or splits. Restarting a run
+can reuse completed files. The files `wind_last_hour.txt` and `targets_last_hour.txt` identify the data scope,
+and `wind_bin.i64` locates the last measured field bin of each wind continuation. Old tables lack these records.
+Generate the hourly estimates and the row estimates together. The row estimates have two companions: `start_rows.i64` holds the time of issue
+and the delay of each row, and `start_late.f32` holds the estimates of the hours for which the quick-look values had not arrived yet. All three files belong together. The optional `STORM_ANY_START_ROWS=1` is limited to the preliminary
+`wind` and `targets` stages, which do not depend on station estimates. The main tables and references always check
+the exact correspondence of the estimates.
+
+## What is needed
+
+- Julia with the environment of this package. Use a POSIX system supporting Python process forks for training.
+- Python 3.14 with `numpy`, `scipy`, `pandas` and `lightgbm` 4.7. Older versions have not been tried.
+- 16 GB of memory, about 10 GB of disk space for the data and 1.2 GB for every run. One complete run takes between one and two hours
+  on a laptop with eight processors.
+
+The programs work in one folder, which `STORM_HOME` names (default: the present folder).
+
+| Setting | Default | Content |
+|---|---|---|
+| `STORM_HOME` | present folder | everything below |
+| `STORM_ARCHIVE` | `$STORM_HOME/omni` | OMNI files `omni_5minYYYY.asc` from 1995 on and `omni2_all_years.dat` |
+| `STORM_ARCHIVE_STORE` | `$STORM_HOME/archive` | the same data on the time axis of their measurement (made at the first use) |
+| `STORM_REALTIME_STORE` | `$STORM_HOME/realtime` | real-time wind and start values, as they were received |
+| `STORM_SHOWN_STORE` | `$STORM_HOME/shown` | hourly Dst in the versions that were shown in real time |
+| `STORM_TABLE` | `$STORM_HOME/table/` | inputs and targets of all rows |
+| `STORM_OLD` | `$STORM_HOME/present.pkl` | stored forecasts of the hourly mixture, for `score.py` |
+| `PYTHON`, `JULIA`, `JL_THREADS`, `WORKERS` | `python3`, `julia`, 4, 4 | programs and number of processors |
+
+## Data
+
+| Data | Source |
+|---|---|
+| Solar wind and SYM-H every five minutes, hourly solar wind and Dst | OMNI, <https://spdf.gsfc.nasa.gov/pub/data/omni/> |
+| Wind of ACE as it was received in real time, one-minute values from August 2001 | <https://sohoftp.nascom.nasa.gov/sdb/goes/ace/daily/> |
+| Predicted positions of ACE, one file for each month, `YYYYMM_ace_loc_1h.txt` | <https://sohoftp.nascom.nasa.gov/sdb/goes/ace/monthly/> |
+| Wind of DSCOVR (August 2016 to June 2026) and SOLAR-1 (from June 2026) as it was received, one-minute values | <https://archive.data.noaa.gov/satellite-spaceweather/>, products `m1m`, `f1m`, `mag-l3`, `swips-l3` and `swips-l2` |
+| Minutes of seven magnetic stations and the index Dst4 | USGS Geomagnetism Program, INTERMAGNET, World Data Center for Geomagnetism in Kyoto |
+| Dst that was computed later, one line `2004-01-01T00:29:30Z,-31,10` for each hour | World Data Center for Geomagnetism in Kyoto |
+| Zero level of the Dst that was shown in real time: `ql_offset.csv`, `ql_jump.csv` | this folder, February 2011 to November 2026 |
+
+The page on the storm forecaster in the manual states the conditions of use of these data.
+
+## Order of the steps
+
+1. `ace_minutes.py DAILY_FOLDER MINUTES/ACE` and `l1_minutes.py DSCOVR|SOLAR1 FILES MINUTES/NAME` read the files of the spacecraft, and
+   `ace_latitude.py LOCATIONS MINUTES/ACE` reads the positions of ACE. `realtime.jl MINUTES OUT` then makes one record of them, with the sensor checks and the merging rules of the live service. It corrects the
+   direction of ACE's field; its head explains why.
+2. `shown_dst.py KYOTO_FILE LEVEL_FOLDER OUT` writes the hourly Dst as users saw it in real time. The program explains how the zero level of these
+   values differs from that of the later ones.
+3. `start_values.py STATE_DATA OUT` collects the station minutes. `start_values.jl hours|rows DSTNOW_FOLDER MINUTES OUT` then computes
+   the start value that a user would have had at each time of issue since February 2012. For rows in which the quick-look values are late, it also
+   computes the estimates that the service would have made at the end of each hour in between, because the service keeps and uses them.
+4. `build_table.jl wind OUT` writes the inputs and targets of the wind models, `build_table.jl targets OUT` the times of issue and the outcomes. All
+   runs share these tables.
+5. Every run has a folder `runs/NAME` with a file `split.json` that names its hours, counted from 1 January 1995:
+
+   ```json
+   {"train": [720, 166368], "test": [166560, 219143]}
+   ```
+
+   Training bounds describe issue anchors. There must be at least 168 complete hours between the last training
+   target and the first test anchor. The test end bounds the last contributing clock hour. For a storm holdout, use the
+   same bounds in both fields and add exactly one criterion, such as `"leave_out": -200` for Dst or
+   `"leave_out_wind": 10` for V·B in mV/m. Test rows include the three days on each side of a selected hour.
+   An empty holdout fails. Training also excludes any forecast that would use an outcome hour of a held-out row.
+6. `chain.sh NAME FIRST LAST` makes the complete training on the hours from FIRST to LAST. Run it from a dedicated data directory, or set `STORM_HOME`. Use one new run folder with
+   only `split.json`. Set `PYTHON` and `JULIA` to interpreter paths if needed. The launcher records SHA-256 hashes
+   of the split, data tables, station and delay files, sources and outputs in `.completed.json`. It records each step
+   only after the program exits successfully and writes all required files. A second invocation checks these records
+   before resuming. Changed or unrecorded files require a fresh run folder. A crash can leave `.chain.lock`.
+   Verify that the previous job has stopped before recovering. Keep old outputs separate from the new folder.
+
+   | Step | Program | Result in the run folder |
+   |---|---|---|
+   | hours and outcomes left out | `train.py split` | `left_out.u8`, `left_out_targets.u8` |
+   | coefficients of the storm equation | `fit_equation.jl` | `equation` |
+   | wind that follows the newest measurement | `train.py wind` | `wind.trees`, `driver.f32` |
+   | pressure in the same hours | `train.py pressure` | `pressure.trees`, `pressure.f32` |
+   | spread of the wind around this prediction | `train.py spread` | `wind_spread.txt` |
+   | equation runs and inputs of the corrections | `build_table.jl main` | `inputs.f32`, `base.f32`, `spread.f32`, `second.f32`, `level.f32` |
+   | corrections of the equation | `train.py mean` | `mean.f32`, `corrections.trees` |
+   | share of the second equation in deep storms | `train.py share` | `second_opinion.txt`, `final.f32` |
+   | ranges and odds | `train.py range` | `range.npz`, `range.trees` |
+   | published equations on the same rows | `references.jl` | `references.f32` |
+
+   Calendar groups use UTC years. A training label must fit inside its group, including any extra clock hour.
+   The wind, pressure, correction and range trees omit the group they predict for training diagnostics.
+   The storm equation, wind spread and range calibration use the training period as a whole. Training scores
+   therefore describe individual fitting stages and cannot establish independent performance of the full model.
+7. `train.py package runs/NAME MODEL_FOLDER IDENTITY` writes the files that the service loads. IDENTITY is the name of the model that
+   appears in every product.
+
+## Checks
+
+| Program | Question |
+|---|---|
+| `check_package.jl RUN MODEL_FOLDER` | Does Julia give the same forecasts as the training program? In 4,000 rows none may differ by more than 0.001 nT, unless an input lies within one rounding step of a threshold of a tree; the program then repeats the forecast with the rounded numbers of the training program and demands agreement. |
+| `score.py FIRST_YEAR LAST_YEAR RUN…` | How good are the forecasts against the older method, persistence and published equations? |
+| `score_training.py RUN` | What do the training diagnostics show for the component models? |
+| `score_unseen.py RUN` | How good are they in storms that the run has never seen? |
+| `score_lost.py FIRST_YEAR LAST_YEAR RUN…` | How good are they between the full hours and with lost data? |
+| `old_storms.jl MODEL_FOLDER HOURLY_FILE` | How good are they in the storms before 1995? |
+| `check_months.py RUN` | Do the 90% ranges hold in every month? |
+| `watch_rates.py FIRST_YEAR LAST_YEAR RUN` | How often do alert levels and watches occur, and how often does the storm follow? |
+| `extremes.jl MODEL_FOLDER` | What happens with wind stronger than ever measured and with impossible values? |
+| `wrong_level.jl RUN MODEL_FOLDER FIRST_YEAR LAST_YEAR` | What happens when the zero level of the shown Dst is wrong for weeks? |
+| `size_of_errors.py RUN…` | Does the expected size of the error agree with the errors? |
+| `fallback_errors.py RUN` | How large are the errors of the equation without trees? |
+| `later_wind.py` | How does the wind go on after strong driving? Its table gives the two time constants with which old wind returns to ordinary values. |
+
+Two sets of tests check the programs themselves. They need no data and take less than a minute:
+
+```bash
+julia --project=. research/storm_forecaster/test/test_research.jl research/storm_forecaster
+cd research/storm_forecaster/test && python3 test_research.py .. && python3 test_baseline.py ..
+```
+
+`test/synthetic/pipeline.sh research/storm_forecaster NEW_FOLDER` runs the complete training on a small invented data set and compares
+the forecasts of Julia and Python at the end. It takes about ten minutes.
+
+`collect_present.py RUNS OUT` reads hourly mixture forecasts under
+`RUNS/A/operational/superlearner_rolling/` and the corresponding `C` folder. It writes `OUT` and `OUT.last_hour`.
+Set `STORM_OLD` to that output file and keep its time record alongside it. The default comparison covers 2014–2019.
+A released run reads through 2025 unless `STORM_BASELINE_LAST_YEAR` specifies another year. The same input layout
+and both baseline variants are required in every year. A separate 2026 forecast file needs a verified conversion
+before it can be used.
+
+`score.py` reports full-hour coverage with the slow correction using only outcomes available at that issue.
+The odds and ranked probability scores use fixed model distributions. If a probability tie prevents a strict threshold
+from matching the reference false-alarm count, the warning comparison cannot pass. `VIEW=1` before
+`score.py`, `score_training.py`, `score_lost.py` and `watch_rates.py` selects the wind as it was received in real time.

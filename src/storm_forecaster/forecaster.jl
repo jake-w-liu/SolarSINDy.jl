@@ -1,0 +1,210 @@
+# The trained forecaster: loading, one forecast, and what it returns.
+
+const TARGET_COUNT = FORECAST_HOURS + 1                 # seven hourly means and the lowest of them
+const LOWEST_DST_NT = -2000.0
+const HIGHEST_DST_NT = 100.0
+"Values of Dst [nT] for which every forecast gives the probability that the index falls to them or lower."
+const STORM_LEVELS_NT = (-50.0, -100.0, -200.0, -300.0)
+const LEVEL_ERROR_LEARNED_NT = 4.0                      # the training holds start values with a standard error of up to about this much
+const DEFAULT_EQUATION = StormEquation(11.5, 6.97, 4.66, 0.242, 9.41, 1.52, 50.0, 0.268, 0.0543, 80.0, 2.4)
+const DEFAULT_OPINION = SecondOpinion(1.07, -100.0, 0.8, -297.0)
+
+"""
+    StormModel
+
+Storm equation with its trained corrections and the weight of the second equation. Without trees (`corrections` empty) the two
+equations give the forecast, with a wind that relaxes to its ordinary value and with fixed relative ranges.
+"""
+struct StormModel
+    identity::String
+    equation::StormEquation
+    wind::Vector{TreeEnsemble}            # driving divided by the present V*B, one for each hour after the newest measurement
+    pressure::Vector{TreeEnsemble}        # square root of the pressure divided by the present pressure, for the same hours
+    spread::Union{Nothing,WindSpread}     # winds that may follow these predictions
+    corrections::Vector{TreeEnsemble}     # one for each target
+    second::SecondOpinion                 # weight of the second equation in deep storms
+    quantiles::Matrix{TreeEnsemble}       # target x probability
+    probabilities::Vector{Float64}
+    widening::Vector{Float64}             # factor of the distance from the median, one for each probability
+    tail::Float64
+end
+
+"Model that consists of the storm equation and the second equation; it needs no files."
+equation_only_model(q::StormEquation=DEFAULT_EQUATION, second::SecondOpinion=DEFAULT_OPINION) =
+    StormModel("storm-equation", q, TreeEnsemble[], TreeEnsemble[], nothing, TreeEnsemble[], second, Matrix{TreeEnsemble}(undef, 0, 0), Float64[], Float64[], 0.0)
+
+"Ensembles of a tree file as an array; their names are `prefix_1`, `prefix_2`, ... or `prefix_1_1`, `prefix_1_2`, ..."
+function read_ensembles(path::AbstractString, prefix::AbstractString, sizes::Int...)
+    found = read_tree_file(path)
+    length(found) == prod(sizes) || throw(ArgumentError("$(basename(path)) holds $(length(found)) ensembles instead of $(prod(sizes))"))
+    return [get(() -> throw(ArgumentError("$(basename(path)): $(join((prefix, k...), '_')) is missing")), found, join((prefix, k...), '_')) for k in Iterators.product((1:n for n in sizes)...)]
+end
+
+"""
+    load_storm_model(folder)
+
+Reads a trained model. The folder holds `SHA256SUMS`, `model.txt` (identity, coefficients of the equation, weight of the second
+equation, names of the inputs, probabilities), `wind_spread.txt` and the tree files `wind.trees`, `pressure.trees`, `corrections.trees`, `range.trees`.
+Every file is checked against its sum and the names of the inputs against those of this code.
+"""
+function load_storm_model(folder::AbstractString)
+    checked = String[]
+    for line in readlines(joinpath(folder, "SHA256SUMS"))
+        isempty(strip(line)) && continue
+        sum, name = split(line, limit=2); name = strip(name, [' ', '*'])
+        basename(name) == name || throw(ArgumentError("SHA256SUMS names a file outside the model folder"))
+        bytes2hex(open(sha256, joinpath(folder, name))) == sum || throw(ArgumentError("$name of the storm model does not match its checksum"))
+        push!(checked, name)
+    end
+    for name in ("model.txt", "wind_spread.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees"); name in checked || throw(ArgumentError("SHA256SUMS has no sum for $name")); end
+    fields = read_fields(joinpath(folder, "model.txt")); numbers(key) = field_numbers(fields, key)
+    exactly(count, key) = (x = numbers(key); length(x) == count ? x : throw(ArgumentError("$key in model.txt needs $count numbers")))
+    wind_names, input_names = input_name_lists()
+    all(k -> haskey(fields, k), ("identity", "equation", "second_opinion", "wind_inputs", "inputs")) || throw(ArgumentError("model.txt is not complete"))
+    split(fields["wind_inputs"], ',') == wind_names || throw(ArgumentError("the wind inputs of the storm model differ from those of this code"))
+    split(fields["inputs"], ',') == input_names || throw(ArgumentError("the inputs of the storm model differ from those of this code"))
+    probabilities = numbers("probabilities"); widening = numbers("widening"); tail = only(numbers("tail"))
+    length(widening) == length(probabilities) && isodd(length(probabilities)) && issorted(probabilities) && all(p -> 0 < p < 1, probabilities) && all(>(0), widening) && 0 <= tail < 10 ||
+        throw(ArgumentError("the ranges of the storm model are not described correctly"))
+    model = StormModel(fields["identity"], StormEquation(exactly(11, "equation")...), read_ensembles(joinpath(folder, "wind.trees"), "wind", FORECAST_HOURS), read_ensembles(joinpath(folder, "pressure.trees"), "pressure", FORECAST_HOURS), read_wind_spread(joinpath(folder, "wind_spread.txt")),
+                       read_ensembles(joinpath(folder, "corrections.trees"), "correction", TARGET_COUNT), SecondOpinion(exactly(4, "second_opinion")...), read_ensembles(joinpath(folder, "range.trees"), "range", TARGET_COUNT, length(probabilities)),
+                       probabilities, widening, tail)
+    maximum(input_count, model.wind) <= length(wind_names) && maximum(input_count, model.pressure) <= length(wind_names) && maximum(input_count, model.corrections) <= length(input_names) && maximum(input_count, model.quantiles) <= length(input_names) + 2 ||
+        throw(ArgumentError("the trees of the storm model use unknown inputs"))
+    return model
+end
+
+"Names of the inputs of the wind continuation and of the corrections, in order."
+function input_name_lists()
+    h = StormHistory(DateTime(2000), (fill(NaN, 600) for _ in 1:9)..., 0, fill(NaN, 50)); q = DEFAULT_EQUATION; wind_run = WindRun(q, h)
+    ws = Workspace(naming_writer(), naming_writer())
+    main_inputs!(ws, h, q, wind_run, prepare!(ws, h, q, wind_run, 3000, known_at(3000)))
+    return ws.wind_inputs.names, ws.inputs.names
+end
+
+"""
+    StormForecast
+
+Forecast issued at `time`. `hourly[h]` is the mean index of hour `h` after the issue [nT], `lowest` the
+expected lowest hourly mean. `low`, `median` and `high` bound the central 90% range for the seven hours and
+the lowest value (last element). `odds[level, target]` is the probability of a value at or below
+`STORM_LEVELS_NT[level]`; [`chance_of_lowest`](@ref) gives it for any other level. `equation` is the forecast of the storm equation alone, `driver` the predicted mean driving
+[mV/m] in the hours after the newest measurement. `ages` are the minutes since the newest field, plasma and index data and since the end of the last hour with a known Dst.
+"""
+struct StormForecast
+    time::DateTime
+    identity::String
+    level::Float64
+    hourly::Vector{Float64}
+    lowest::Float64
+    low::Vector{Float64}
+    median::Vector{Float64}
+    high::Vector{Float64}
+    odds::Matrix{Float64}
+    equation::Vector{Float64}
+    driver::Vector{Float64}
+    ages::NTuple{4,Int}
+    distributions::Vector{ErrorDistribution}
+end
+
+"Probability that the lowest of the seven hourly values is at or below `level` [nT]. It is never smaller than that of a single hour."
+chance_of_lowest(f::StormForecast, level::Real) = chance_of_lowest(f.distributions, level)
+chance_of_lowest(d::Vector{ErrorDistribution}, level::Real) = maximum(probability_below(x, level) for x in d)
+
+"""
+    storm_size(target, level, run, spread, last_spread)
+
+Size of the error to expect [nT]; the ranges are learned in units of it, so that they grow with storms beyond the learned ones. It
+contains the forecast hour, the standard deviations `spread` and `last_spread` of the runs with drawn winds for this target and for
+the seventh hour, the change from the present `level` to the mean `run`, and the depth of the run. Both are counted from the zero level.
+The factors come from the errors in the training years (`research/size_of_errors.py`). Without drawn winds the spreads are NaN and count as zero.
+"""
+@inline function storm_size(target::Int, level::Float64, run::Float64, spread::Float64, last_spread::Float64)
+    a = isfinite(spread) ? 1.3 * spread : 0.0; b = isfinite(last_spread) ? 0.45 * last_spread : 0.0
+    return sqrt((2.2 + 0.45 * min(target, FORECAST_HOURS))^2 + a^2 + b^2 + (0.5 * (run - level))^2 + (0.07 * min(run, 0.0))^2)
+end
+
+"""
+Part of the standard error of the start value [nT] that the trained ranges do not contain, because the training has no start values as
+uncertain as this. It lasts for all hours: a wrong start value is usually wrong in its zero level.
+"""
+unlearned_level_error(known::KnownUntil) = isfinite(known.level_error) ? sqrt(max(known.level_error^2 - LEVEL_ERROR_LEARNED_NT^2, 0.0)) : 0.0
+
+# standard error that an old or missing start value adds to the equations alone (training years, research/fallback_errors.py)
+const OLD_LEVEL_NT, OLD_LEVEL_HOURS, UNSEEN_WIND_NT, NO_LEVEL_NT = 4.1, 2.7, 1.6, 8.0
+"The same for a start value that is `hours` hours old, when the wind of `unseen` of these hours is not known either. Only the ranges without trees need it, the trained ones see the ages of the data."
+old_level_error(hours::Real, unseen::Real) = hypot(OLD_LEVEL_NT * sqrt(1 - exp(-hours / OLD_LEVEL_HOURS)), UNSEEN_WIND_NT * unseen)
+function old_level_error(s::IssueState)
+    field, _, index, dst = data_ages(s.issue, s.known); isfinite(s.storm.level) || (index = AGE_LIMIT_BINS); steps = min(index, dst)
+    steps <= CARRY_LIMIT_STEPS || return NO_LEVEL_NT          # no level of the last day: the wind alone gave the start value
+    return old_level_error(steps / 12, min(steps, field) / 12)
+end
+
+"""
+Predicted driving and pressure in the seven hours after the newest measurement, NaN without the measurements or the trees for them. Each of the
+two needs only its own present value, as in the training: without a total field or a speed there is no driving, but still a pressure.
+"""
+function predict_wind!(ws::Workspace, m::StormModel, s::IssueState)
+    fill!(ws.hours, NaN); fill!(ws.pressures, NaN); x = view(ws.wind_inputs.values, 1:ws.wind_inputs.count); p = measured_pressure(ws.window)
+    if !isempty(m.wind) && isfinite(s.size) && s.size > 0; for k in 1:FORECAST_HOURS; ws.hours[k] = s.size * max(m.wind[k](x), 0.0); end; end
+    if !isempty(m.pressure) && isfinite(p); for k in 1:FORECAST_HOURS; ws.pressures[k] = p * max(m.pressure[k](x), 0.0)^2; end; end
+    return nothing
+end
+
+"""
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace())
+
+Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
+distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
+A start value that states a large standard error (`known.level_error`) widens the ranges of all hours.
+"""
+function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
+                  wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace())
+    s = prepare!(workspace, h, m.equation, wind_run, issue, known); predict_wind!(workspace, m, s)
+    return complete_forecast(m, h, wind_run, s, widths, workspace)
+end
+
+"The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
+function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace)
+    length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
+    present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
+    run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
+    x = view(ws.inputs.values, 1:ws.inputs.count)
+    if !isempty(m.corrections)
+        for k in 1:TARGET_COUNT; value[k] += m.corrections[k](x); end
+    end
+    for k in 1:FORECAST_HOURS; value[k] += opinion_weight(m.second, k, s.level - present) * (ws.second[k] - value[k]); end
+    clamp!(value, LOWEST_DST_NT, HIGHEST_DST_NT)
+    value[end] = min(value[end], minimum(view(value, 1:FORECAST_HOURS)))
+    low = similar(value); middle = similar(value); high = similar(value); odds = zeros(length(STORM_LEVELS_NT), TARGET_COUNT); distributions = Vector{ErrorDistribution}(undef, TARGET_COUNT)
+    uncertain = isfinite(s.storm.level) ? unlearned_level_error(s.known) : 0.0
+    isempty(m.quantiles) && (uncertain = hypot(uncertain, old_level_error(s)))
+    for k in 1:TARGET_COUNT
+        size_nt = storm_size(k, s.level - present, run[k] - present, ws.runs.spread[k], ws.runs.spread[FORECAST_HOURS])
+        d = error_distribution(m, x, k, value[k], present, s.level, size_nt, Float64(widths[k]))
+        d = distributions[k] = with_added_error(d, uncertain)
+        low[k] = clamp(quantile_of(d, 0.05), LOWEST_DST_NT, HIGHEST_DST_NT); middle[k] = clamp(quantile_of(d, 0.5), LOWEST_DST_NT, HIGHEST_DST_NT); high[k] = clamp(quantile_of(d, 0.95), LOWEST_DST_NT, HIGHEST_DST_NT)
+        for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, k] = probability_below(d, limit); end
+    end
+    # The lowest hour of seven cannot be less likely to reach a level than any single hour. Its chance is therefore the largest of the eight, and its quantiles are the smallest.
+    for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, end] = chance_of_lowest(distributions, limit); end
+    low[end], middle[end], high[end] = minimum(low), minimum(middle), minimum(high)
+    return StormForecast(h.origin + Minute(s.issue), m.identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), 5 .* data_ages(s.issue, s.known), distributions)
+end
+
+# errors of the equation alone with relaxing wind in units of storm_size (training years, research/fallback_errors.py)
+const EQUATION_ONLY_PROBABILITIES = [0.05, 0.25, 0.5, 0.75, 0.95]
+const EQUATION_ONLY_ERRORS = [-2.48, -0.96, -0.22, 0.48, 1.7]
+
+"Distribution of the index for one target around the forecast `value` with errors in units of `size_nt`; `width` stretches it around its median. The trees see the depth of the forecast below the `zero` level and its change from the present `level`."
+function error_distribution(m::StormModel, x::AbstractVector{Float32}, target::Int, value::Float64, zero::Float64, level::Float64, size_nt::Float64, width::Float64=1.0)
+    if isempty(m.quantiles)
+        return ErrorDistribution(normal_quantile.(EQUATION_ONLY_PROBABILITIES), value .+ width * size_nt .* EQUATION_ONLY_ERRORS, 0.2)
+    end
+    n = length(m.probabilities); q = Vector{Float64}(undef, n); inputs = vcat(x, Float32(value - zero), Float32(value - level))
+    for i in 1:n; q[i] = m.quantiles[target, i](inputs); end
+    sort!(q); middle = q[(n+1)÷2]
+    for i in 1:n; q[i] = middle + width * m.widening[i] * (q[i] - middle); end
+    for i in 2:n; q[i] = max(q[i], q[i-1] + 1e-3); end
+    return ErrorDistribution(normal_quantile.(m.probabilities), value .+ size_nt .* q, m.tail)
+end
