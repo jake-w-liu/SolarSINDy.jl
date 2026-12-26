@@ -58,6 +58,8 @@ const FEED_LAG = 95                                   # minutes: the newest hour
 const LOWEST, HIGHEST = -2000.0, 200.0                # nT: quick-look values outside are refused
 const REFUSE_A, REFUSE_B = 35.0, 0.35                 # nT, share: a quick-look value that is farther from all stations and from the value before it is wrong
 const AGREE = ((45.0, 1.0), (30.0, 0.3), (25.0, 0.2)) # nT, share: the same without a look at the value before it, when 2, 3, or 4 and more stations agree
+const CONFIRM = 2                                     # so many stations within half of the last limit show that the value is right and a majority against it wrong
+const SCATTER = 1.0                                   # share: a quick-look value refutes a station later when the others scatter widely, see `beyond_scatter`
 const VALUE_SAME = 12                                 # hours: Dst has never kept one value for longer than nine hours; so many equal ones are a stuck feed
 const LEVEL_SHARE, LEVEL_HOURS = 0.95, [240, 480]     # quantile of the quick-look values of 25 days that shows their level; numbers of values for these limits:
 const LEVEL_LOW, LEVEL_HIGH = [-55.0, -35.0], 40.0    # nT: beyond them no level of Dst (24 years: -51 ... 36 nT in 240 values, -30 ... 33 nT in 480 values)
@@ -401,7 +403,8 @@ judged(v, lon) = count_finite(v) > FEW ? unsupported(v, lon) : falses(length(v))
 """
 Baseline steps.  `hh[source, hour]` hourly means (whole days), `ref` quick-look values, `g` latitude factors.  The change of H/g - ref against the
 last value at the same UT hour, relative to the median of all sources (from three on), must lie beyond $(STEP_NT) nT in at least $(STEP_COUNT) of
-$(STEP_HOURS) hours with little scatter.  Returns for every source the hours (1-based) at which a step begins.
+$(STEP_HOURS) hours with little scatter.  When most of the sources step together and the others follow the quick-look values, the median is that of the
+others, see [`refuted_majority`](@ref).  Returns for every source the hours (1-based) at which a step begins.
 """
 function baseline_steps(hh, ref, g)
     ns, n = size(hh); nd = n ÷ 24; N = 24nd; q = fill(NaN, ns, N)
@@ -416,7 +419,7 @@ function baseline_steps(hh, ref, g)
     for j in 1:N
         c = @view q[:, j]
         abs(ref[j]) < STEP_QUIET || (c .= NaN; continue)
-        count_finite(c) >= 3 && (c .-= nanmedian(c))                       # with one or two sources the change itself is tested
+        count_finite(c) >= 3 && (c .-= nanmedian(c[.!refuted_majority(c, ref[j])]))                      # with one or two sources the change itself is tested
     end
     out = [Int[] for _ in 1:ns]
     for s in 1:ns
@@ -470,7 +473,9 @@ mutable struct State
     O::Matrix{Float64}               # offset curves (hours 1 ... n+1)
     U::Matrix{Float64}               # hourly disturbances
     rejected::Matrix{Int}
-    wrong::BitMatrix                 # station hours that the final quick-look value refutes
+    wrong::BitMatrix                 # station hours that lie far from the final quick-look value: they never enter the offsets
+    out::BitMatrix                   # those of them that no healthy station can reach: the station is not used until a later value confirms it
+    right::BitMatrix                 # station hours that a final quick-look value confirms, see `confirms`
     refused::Vector{Int}             # positions of the quick-look values that the stations contradict
     misfit::BitVector                # stations whose history does not belong to the quick-look values; all of them when these or the clock are at fault
     usable::Vector{Bool}
@@ -547,7 +552,7 @@ function State(par::Parameters, now::Real, names, series, dst4, qhour, qvalue, q
     repeated > 0 && push!(notes, "$repeated quick-look values left out: one and the same for $VALUE_SAME hours or longer")
     newest = something(findlast(isfinite, ref), 0)
     st = State(par, now, set, X, g, par.lon[set], lo, n, ref, copy(ref), newest, sort!(young), hourly(X, 0, n), fill(NaN, ns + 1, n + 1),
-        fill(NaN, ns + 1, n), zeros(Int, ns + 1, n), falses(ns, n), Int[], falses(ns), falses(ns), falses(ns), false, zeros(ns), Dict{String,Vector{Int}}(), notes,
+        fill(NaN, ns + 1, n), zeros(Int, ns + 1, n), falses(ns, n), falses(ns, n), falses(ns, n), Int[], falses(ns), falses(ns), falses(ns), false, zeros(ns), Dict{String,Vector{Int}}(), notes,
         Dict{UInt,Vector{Float64}}())
     newest == 0 && return st
     refuse_values!(st); st.newest == 0 && return st
@@ -583,14 +588,48 @@ Do the stations contradict the quick-look value q?  `d`: their distances from it
 farther than $(REFUSE_A) nT + $(REFUSE_B)|q| on the same side and q also differs that much from `before`: a storm that only this value shows does not
 exist.  Two stations beyond $(AGREE[1][1]) nT + $(AGREE[1][2])|q| on the same side, three beyond $(AGREE[2][1]) nT + $(AGREE[2][2])|q|, or four and
 more than half of all beyond $(AGREE[3][1]) nT + $(AGREE[3][2])|q| need no such second reason: in 24 years of hourly values this has happened to
-fewer than one in 100,000 pairs or triples and to no larger group.
+fewer than one in 100,000 pairs or triples and to no larger group.  A value that $(CONFIRM) stations confirm is right, whatever the others say, see [`confirmed`](@ref).
 """
 function contradicted(d, q, before)
-    v = filter(isfinite, d); n = length(v); n == 0 && return false
+    v = filter(isfinite, d); n = length(v); (n == 0 || confirmed(v, q)) && return false
     beyond(limit) = max(count(>(limit), v), count(<(-limit), v)); limit = REFUSE_A + REFUSE_B * abs(q)
     beyond(limit) == n && abs(q - before) > limit && return true
     a, b = AGREE[clamp(n - 1, 1, 3)]
     return n > 1 && beyond(a + b * abs(q)) >= clamp(n ÷ 2 + 1, min(n, 4), n)
+end
+
+"do a quick-look value q and a station at the distance x from it confirm each other?  They do within half of $(AGREE[3][1]) nT + $(AGREE[3][2])|q|"
+confirms(x, q) = abs(x) <= (AGREE[3][1] + AGREE[3][2] * abs(q)) / 2
+
+"""
+Do at least $(CONFIRM) stations confirm the quick-look value q?  `d`: their distances from it, see [`confirms`](@ref).  A wrong value would not be confirmed by
+independent stations.  One station is not enough: it can be at fault itself.
+"""
+confirmed(d, q) = count(x -> confirms(x, q), d) >= CONFIRM
+
+"""
+The stations of a majority that a confirmed quick-look value q refutes, or nobody.  `d`: the distances of all stations from q.  The majority lies beyond
+$(AGREE[3][1]) nT + $(AGREE[3][2])|q| on the same side, also after the scatter of the others has been allowed for, see [`beyond_scatter`](@ref).  Stations that share a data service can
+go wrong together.  With two confirming stations there are at least five.
+"""
+function refuted_majority(d, q)
+    limit = AGREE[3][1] + AGREE[3][2] * abs(q); n = count_finite(d); far = count(>(limit), d) > count(<(-limit), d) ? d .> limit : d .< -limit
+    2count(far) > n && confirmed(d, q) || return falses(length(d))
+    far = beyond_scatter(d, far, limit); return 2count(far) > n ? far : falses(length(d))
+end
+
+"""
+Those of the stations `far` that lie farther from a quick-look value than any healthy one: beyond `limit` + $(SCATTER) times the largest distance among the others.
+In the first hours of a storm the ring current is much stronger on one side of the Earth.  All stations then scatter around Dst, and a single one can lie far away without a
+fault.  A fault stands out while the others agree.
+"""
+function beyond_scatter(d, far, limit)
+    while any(far)
+        others = maximum((abs(d[s]) for s in eachindex(d) if !far[s] && isfinite(d[s])); init=0.0); left = far .& (abs.(d) .> limit + SCATTER * others)
+        left == far && break
+        far = left
+    end
+    return far
 end
 
 """
@@ -606,7 +645,7 @@ function refuse_values!(st)
         if contradicted(@view(d[:, i]), q, before)
             push!(st.refused, i); st.ref[i] = st.known[i] = NaN
         else
-            before = q
+            before = q; x[refuted_majority(@view(d[:, i]), q), i] .= NaN       # these hours say nothing about the clock or the unit
         end
     end
     isempty(st.refused) || push!(st.notes, "$(length(st.refused)) quick-look values refused: the stations contradict them")
@@ -661,17 +700,27 @@ function misfit(x, q; gain=FIT_GAIN, weak=true)
 end
 
 """
-Station hours that their final quick-look value refutes: farther from it than $(WRONG_A) nT + $(WRONG_B)|value| (that far, single stations differ from
-Dst in fewer than one of 10,000 hours).  They never enter the offsets, and where no majority of stations judges, their minutes are not used either.
-When a majority itself is far from the value, it stays a contradiction for [`conflict`](@ref).
+Station hours that lie farther from their final quick-look value than $(WRONG_A) nT + $(WRONG_B)|value| (that far, single stations differ from
+Dst in fewer than one of 10,000 hours).  They never enter the offsets.  With at most $(FEW) stations their minutes are not used either.  With more stations this holds only beyond the
+scatter of the others, see [`beyond_scatter`](@ref), and the majority judges the rest.
+When a majority itself is far from the value, it stays a contradiction for [`conflict`](@ref), unless the other stations confirm the value: then it is
+wrong, see [`refuted_majority`](@ref).  The stations that the value confirms are marked as well.
 """
 function find_wrong_hours!(st)
     d = deviations(st)
     for i in 1:st.newest
         isfinite(st.ref[i]) || continue
-        far = abs.(@view d[:, i]) .> WRONG_A + WRONG_B * abs(st.ref[i]); n = count_finite(@view d[:, i])
-        n > FEW && 2count(far) > n || (st.wrong[:, i] = far)
+        far = abs.(@view d[:, i]) .> WRONG_A + WRONG_B * abs(st.ref[i]); n = count_finite(@view d[:, i]); majority = refuted_majority(@view(d[:, i]), st.ref[i])
+        any(majority) ? (far .|= majority) : n > FEW && 2count(far) > n && continue
+        st.right[:, i] = confirms.(@view(d[:, i]), st.ref[i])
+        st.wrong[:, i] = far; st.out[:, i] = n > FEW ? beyond_scatter(@view(d[:, i]), far, WRONG_A + WRONG_B * abs(st.ref[i])) .| majority : far
     end
+end
+
+"stations that the quick-look value of hour i, or the newest one before it, refutes while it leaves others: they are not used, and nobody is judged by them"
+function out_of_use(st, i)
+    k = something(findlast(isfinite, @view st.ref[1:min(i, st.newest)]), 0); k == 0 && return falses(size(st.out, 1))
+    far = st.out[:, k]; return any(s -> !far[s] && !st.misfit[s] && isfinite(st.H[s, k]), eachindex(far)) ? far : falses(length(far))
 end
 
 "baseline steps found: the hours before the last one of a source are left out"
@@ -720,11 +769,12 @@ dst4_limit(st, S, x) = (DST4_A + DST4_B * abs(x)) * sqrt(relative_variance(st.pa
 
 """
 Stations that rest after the newest final quick-look value until a later value confirms them: it refutes them and confirms another one.  `v`: disturbances
-of that hour.  This is for sets without a majority.  When the value refutes all stations, it is a contradiction, see [`conflict`](@ref).
+of that hour.  Several stations with the same fault support each other, so that the majority alone would not find them.  When the value refutes all stations,
+it is a contradiction, see [`conflict`](@ref).
 """
 function resting(st, v)
-    there = isfinite.(v) .& .!st.misfit; far = st.wrong[:, st.newest]
-    return count(there) <= FEW && any(there .& .!far) ? far : falses(length(far))
+    there = isfinite.(v) .& .!st.misfit; far = st.out[:, st.newest]
+    return any(there .& .!far) ? far : falses(length(far))
 end
 
 "offset curves, hourly disturbances and own values; an offset needs days with data whose weights exp(-age/5 days) add up to more than one"
@@ -749,7 +799,12 @@ function offset_curves!(st)
         end
         v = st.U[1:ns, i] ./ @view(st.g[1:ns])
         i == st.newest && (st.rest = resting(st, v))
-        bad = count_finite(v) > FEW ? unsupported(v, st.lon) : i > st.newest ? st.rest : st.wrong[:, i]; st.U[findall(bad), i] .= NaN
+        if count_finite(v) > FEW
+            out = out_of_use(st, i); bad = out .| judged(ifelse.(out, NaN, v), st.lon)
+        else
+            bad = i > st.newest ? st.rest : st.wrong[:, i]
+        end
+        st.U[findall(bad), i] .= NaN
         st.newest < i < n || continue                                 # quick-look value missing: the own value stands in for the offsets
         st.known[i] = own_hour(st, i)
         st.wrong[:, i] = abs.(v .- st.known[i]) .> WRONG_A + WRONG_B * abs(st.known[i])        # after the newest value this counts for the offsets only
@@ -763,15 +818,23 @@ function offset_at(st, s, t)
     return a * (1 - f) + b * f
 end
 
-"hourly means of the last 30 hours without the rejected minutes"
+"""
+Hourly means of the last 30 hours without the rejected minutes.  A station whose minutes were rejected rests for some hours, but not for an hour that a
+quick-look value refuted when a later value has confirmed the station: at the sudden beginning of a storm a healthy station can differ that much.
+"""
 function reject_minutes!(st)
     ns = length(st.set); u, v = zeros(ns, 60), zeros(ns)
     for i in max(25, st.n - 29):st.n
-        lost, gone = zeros(Int, ns), falses(ns)
+        lost, out = zeros(Int, ns), out_of_use(st, i); gone = copy(out); confirmed_since = [any(@view st.right[s, i+1:st.newest]) for s in 1:ns]
         for k in 1:60
             t = 60(st.lo + i - 1) + k - 1
             for s in 1:ns
                 u[s, k] = st.X[s, t-60st.lo+1] - offset_at(st, s, t); v[s] = u[s, k] / st.g[s]
+            end
+            many = count_finite(v) > FEW
+            for s in findall(out)
+                many && isfinite(v[s]) && !confirmed_since[s] && (lost[s] += 1)
+                u[s, k] = v[s] = NaN
             end
             bad = judged(v, st.lon); few = count_finite(v) <= FEW && i <= st.newest
             for s in 1:ns
@@ -851,11 +914,11 @@ Disturbances (station - offset) from minute a - $(LOOK) to b-1, missing where a 
 minute with a majority and whom it rejected.
 """
 function disturbances(st, a, b)
-    ns = length(st.set); t0 = max(60st.lo + 1440, a - LOOK); u = fill(NaN, ns, b - t0); v = zeros(ns); last, rejected = t0 - 1, falses(ns)
+    ns = length(st.set); t0 = max(60st.lo + 1440, a - LOOK); u = fill(NaN, ns, b - t0); v = zeros(ns); last, rejected = t0 - 1, falses(ns); hour, use = 0, falses(ns)
     for k in 1:b-t0
-        t = t0 + k - 1; i = t ÷ 60 - st.lo + 1
+        t = t0 + k - 1; i = t ÷ 60 - st.lo + 1; i == hour || ((hour, use) = (i, st.usable .& .!out_of_use(st, i)))
         for s in 1:ns
-            u[s, k] = st.usable[s] ? st.X[s, t-60st.lo+1] - offset_at(st, s, t) : NaN; v[s] = u[s, k] / st.g[s]
+            u[s, k] = use[s] ? st.X[s, t-60st.lo+1] - offset_at(st, s, t) : NaN; v[s] = u[s, k] / st.g[s]
         end
         bad = judged(v, st.lon); few = count_finite(v) <= FEW; few || ((last, rejected) = (t, bad))
         for s in 1:ns
@@ -1436,7 +1499,7 @@ function nowcast(par::Parameters, now::Real, names, series, dst4, qhour, qvalue,
     faulty = Dict(source_name(st, c.s) => q for (q, c) in zip(pic.p, pic.cases) if c.s > 0 && q > 0.01)
     for s in eachindex(st.set)
         st.late[s] > 0 && (faulty[source_name(st, s)] = st.late[s])
-        refuted = st.wrong[s, st.newest] || sum(@view st.rejected[s, max(1, st.n - REST_HOURS):st.n-1]) >= REST_MINUTES
+        refuted = st.out[s, st.newest] || sum(@view st.rejected[s, max(1, st.n - REST_HOURS):st.n-1]) >= REST_MINUTES
         !st.usable[s] && refuted && (faulty[source_name(st, s)] = 1.0)                                    # not used at all
     end
     carry = [n for n in (source_name(st, s) for s in stations_in_use(st)) if get(faulty, n, 0.0) <= 0.5]

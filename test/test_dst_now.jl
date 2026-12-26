@@ -354,7 +354,17 @@ const NOW_S = 26 * 1440 + 12 * 60 + 40.5           # in the main phase of the st
         @test !c([144.0, 150.0], -100.0, -90.0) && c([146.0, 150.0], -100.0, -90.0) && !c([146.0, -150.0], -100.0, -90.0)                               # two without that: 45 + 100
         @test !c([59.0, 70.0, 80.0], -100.0, -90.0) && c([61.0, 70.0, 80.0], -100.0, -90.0) && c([-61.0, -70.0, -80.0], -100.0, -90.0)                 # three: 30 + 30
         @test c([46.0, 47.0, 48.0, 49.0], -100.0, -90.0) && !c([44.0, 47.0, 48.0, 49.0], -100.0, -90.0)                                                 # four: 25 + 20
-        @test c([46.0, 47.0, 48.0, 49.0, 0.0, -60.0, 10.0], -100.0, -90.0) && !c([46.0, 47.0, 48.0, 0.0, 0.0, -60.0, 10.0], -100.0, -90.0)               # four of seven, three of seven
+        @test c([46.0, 47.0, 48.0, 49.0, 0.0, -60.0, 23.0], -100.0, -90.0) && !c([46.0, 47.0, 48.0, 0.0, 0.0, -60.0, 10.0], -100.0, -90.0)               # four of seven, three of seven
+        # two others within half of the limit of 45 nT confirm the value, whatever the rest says
+        @test !c([46.0, 47.0, 48.0, 49.0, 0.0, -60.0, 22.0], -100.0, -90.0) && N.confirmed([146.0, 0.0, -22.0], -100.0) && !N.confirmed([146.0, 0.0, -23.0, NaN], -100.0)
+        # a limit that grows with the largest distance among the others. Whoever falls below it joins them and raises it further
+        b = N.beyond_scatter; @test b([100.0, 10.0, -20.0], Bool[1, 0, 0], 70.0) == [1, 0, 0] && !any(b([100.0, 10.0, -40.0], Bool[1, 0, 0], 70.0))                       # 70 + 20 and 70 + 40
+        @test b([200.0, 100.0, -40.0, NaN], Bool[1, 1, 0, 0], 70.0) == [1, 0, 0, 0] && !any(b([-160.0, 100.0, -40.0], Bool[1, 1, 0], 70.0)) && b([100.0, -90.0], Bool[1, 1], 70.0) == [1, 1]        # 110, then 170; nobody is left
+        # four of seven are wrong: farther than 45 + 22 nT on the same side, and two others confirm the value
+        m = N.refuted_majority; four_ = [68.0, 69.0, 70.0, 71.0, 0.0, -20.0, 22.0]; @test m(four_, -100.0) == [1, 1, 1, 1, 0, 0, 0] && m(-four_, -100.0) == [1, 1, 1, 1, 0, 0, 0]
+        @test !any(m([66.0, 69.0, 70.0, 71.0, 0.0, -20.0, 22.0], -100.0)) && !any(m([168.0, 169.0, 170.0, 171.0, 0.0, -60.0, 23.0], -100.0))                              # one of the four within the scatter; only one confirms
+        @test !any(m([44.0, 147.0, 148.0, 149.0, 0.0, 10.0, 5.0], -100.0)) && !any(m([146.0, 147.0, -148.0, -149.0, 0.0, 10.0, 5.0], -100.0))                             # three of seven, two on each side
+        @test m([51.0, 52.0, 53.0, 0.0, 5.0, NaN], -100.0) == [1, 1, 1, 0, 0, 0] && !any(m([49.0, 52.0, 53.0, 0.0, 5.0, NaN], -100.0)) && !any(m([146.0, 147.0, 0.0, 5.0, NaN], -100.0)) && !any(m([146.0, 147.0, 148.0, 0.0], -100.0)) && !any(m(fill(NaN, 3), -100.0))        # three of five; without a majority nobody
         x = -20.0 .+ mod.(1:40, 3); x[11:21] .= -30.0; y = N.drop_stuck!(copy(x), N.VALUE_SAME); @test isequal(x, y); x[11:22] .= -30.0; y = N.drop_stuck!(copy(x), N.VALUE_SAME); @test findall(isnan, y) == 12:22          # twelve equal hours
     end
     @testset "who is at fault: parts, by hand" begin
@@ -425,9 +435,11 @@ const NOW_S = 26 * 1440 + 12 * 60 + 40.5           # in the main phase of the st
         @test isempty(rests(part(four))) && isempty(rests(jump(part(four), "TUC", 150.0; from=newest - 200, to=newest - 5)))                                  # no fault; a fault that is over: the newest value confirms the station
         @test isempty(rests(jump(series, "HYB" in keys(series) ? "HYB" : "KAK", 150.0; from=newest + 10)) ∩ four)                                            # the others never rest
         H = final_hours(store, NOW_Q); low = with_values(store, H[end] => store.values[H[end]][1] - 90); @test isempty(rests(part(four), low))                  # all stations contradict the value: the value is wrong
-        v = [-10.0, -12.0, 150.0, -11.0, NaN]; st = N.State(PAR, N.plain_input(at_(NOW_Q), T0, series, store, nothing)...); st.wrong[:, st.newest] .= [false, false, true, false, false]
-        @test N.resting(st, v) == [false, false, true, false, false] && !any(N.resting(st, [v[1:4]; -9.0]))                                                 # by hand: at most four stations; with five the majority judges
-        st.wrong[:, st.newest] .= true; @test !any(N.resting(st, v))                                                                                         # nobody is right
+        v = [-10.0, -12.0, 150.0, -11.0, NaN]; st = N.State(PAR, N.plain_input(at_(NOW_Q), T0, series, store, nothing)...); st.out[:, st.newest] .= [false, false, true, false, false]
+        @test N.resting(st, v) == [false, false, true, false, false] && N.resting(st, [v[1:4]; -9.0]) == [false, false, true, false, false]                  # by hand, with four and with five stations
+        @test N.out_of_use(st, st.newest) == N.out_of_use(st, st.newest + 1) == [false, false, true, false, false]; st.ref[st.newest] = NaN; st.out[:, st.newest-1] .= [true, false, false, false, false]
+        @test N.out_of_use(st, st.newest) == N.out_of_use(st, st.newest + 1) == [true, false, false, false, false]; st.ref[st.newest] = -10.0                    # a missing value: the one before it counts
+        st.out[:, st.newest] .= true; @test !any(N.resting(st, v)) && !any(N.out_of_use(st, st.newest + 1))                                                 # nobody is right
         # a fifth station without a level of its own makes no majority: the four others are examined as if they were alone
         young = copy(series); young["KAK"] = [t < stop - 360 ? NaN : v for (t, v) in zip(0:length(young["KAK"])-1, young["KAK"])]
         a, b = (run(jump(y, "SJG", 150.0; from=stop - 60)) for y in (young, part(four))); @test a.faulty == b.faulty && a.faulty["SJG"] > 0.99 && a.stations == b.stations && isapprox(a.last.value, b.last.value; atol=0.1) && near(a)
@@ -436,6 +448,61 @@ const NOW_S = 26 * 1440 + 12 * 60 + 40.5           # in the main phase of the st
         for late in (5, 20, 28), d in (3, 8, 20), z in (150.0, -150.0)
             x = jump(series, "SJG", z; from=stop - late - d); x["KAK"] = [t >= stop - late ? NaN : v for (t, v) in zip(0:length(x["KAK"])-1, x["KAK"])]; r = run(x); @test near(r) && r.last.half90 < 4 && r.running.half90 < 6
         end
+        # stations with the same fault support each other. The newest final value decides, also against a majority, when two others confirm it
+        full, store7, _ = world(NOW_Q; D=QUIET, names=["GUA", "GUI", "HON", "HYB", "KAK", "SJG", "TUC"]); silent7 = world(NOW_Q; D=QUIET, silent=30)[2]; at_fault(r) = sort!([s for (s, p) in r.faulty if p > 0.5]); group(who, z, x=full; from, to=Inf) = foldl((y, s) -> jump(y, s, z; from, to), who; init=x)
+        for who in (["GUI", "HYB", "KAK"], ["GUA", "HON", "SJG", "TUC"], ["GUA", "HYB", "KAK"], ["GUI", "HON", "SJG", "TUC"]), z in (-150.0, 100.0), begun in (0, 3, 30, 72, 240)
+            r = run(group(who, z; from=newest - 60begun), store7); @test near(r, 0.5) && r.last.half90 < 2.5 && r.running.half90 < 4.5 && !any(contains("quick-look values refused"), r.notes)
+            @test begun >= 72 ? length(r.stations) == 7 : sort([r.stations; who]) == sort(collect(keys(full)))                                              # they stay out until their new base level is known
+            @test begun <= 3 ? at_fault(r) == who && isempty(r.steps) : isempty(at_fault(r)) && sort(collect(keys(r.steps))) == who                          # after a day it is a step of the base level
+        end
+        # every pair, and every group of three, four and five, also when the feed has been silent for 30 hours, so that own values stand in for the quick-look values of a day
+        for hours in (0, 30), z in (-150.0, 60.0), b in 1:126
+            who = [s for (i, s) in enumerate(sort(collect(keys(full)))) if b >> (i - 1) & 1 == 1]; 2 <= length(who) <= 5 || continue
+            r = run(group(who, z; from=newest - 60hours), hours == 0 ? store7 : silent7); @test near(r, hours == 0 ? 0.5 : 2.0) && at_fault(r) == who && isempty(intersect(r.stations, who))
+        end
+        r = run(group(["GUI", "HYB", "KAK"], -150.0; from=newest - 600, to=newest - 60), store7); @test near(r, 2.5) && isempty(at_fault(r))                      # over, and the newest value confirms them
+        # A fault from 8:00 to 10:00. The value of the next hour confirms the stations, and they are used again at once. A station that has sent nothing since then is not confirmed: it rests
+        for (who, z) in ((["TUC"], 66.0), (["TUC"], -75.0), (["GUI", "HYB", "KAK"], 66.0), (["GUA", "HON", "SJG", "TUC"], -66.0))
+            x = group(who, z; from=newest - 180, to=newest - 60); r = run(x, store7); @test near(r, 0.5) && isempty(r.faulty) && length(r.stations) == 7
+            for s in who; x[s] = [newest - 60 <= t < newest + 90 ? NaN : v for (t, v) in zip(0:length(x[s])-1, x[s])]; end
+            r = run(x, store7); @test near(r, 1.5) && at_fault(r) == who && isempty(intersect(r.stations, who))
+        end
+        # by hand: the limit grows by the largest distance among the stations that are not suspected, and whoever is inside then counts among them
+        beyond(d, limit=50.0) = findall(N.beyond_scatter(d, abs.(d) .> limit, limit))
+        @test beyond([-78.0, 0, 5, -5, 3, 2, NaN]) == [1] && beyond([-78.0, -35, -30, 10, 34, 38, 34]) == [] && beyond([-120.0, -60, 5, 3, -2, 0, 1]) == [1, 2]
+        @test beyond([-130.0, -60, 20, 3, -2, 0, 1]) == [1] && beyond([-100.0, -60, 20, 3, -2, 0, 1]) == []
+        # by hand: four of seven lie on the same side beyond 25 nT + 0.2 * 8 nT, and two others confirm the value. With a large scatter only one of the four is left, which is no majority: nobody is refuted
+        @test findall(N.refuted_majority([-55.0, -60, -62, -120, 5, -5, 4], -8.0)) == 1:4 && !any(N.refuted_majority([-55.0, -60, -62, -120, 5, -5, 40], -8.0)) && !any(N.refuted_majority([-55.0, -60, -62, -120, 5, -25, 24], -8.0))
+        # a fault from 11:10 to 12:50 is over, but the newest value (11:00 to 12:00) still refutes the stations: their good minutes and their bad ones stay out until the next value
+        for who in (["GUA", "HON", "TUC"], ["GUI", "HYB", "KAK"], ["HON", "HYB", "KAK", "TUC"]), z in (-150.0, 90.0)
+            r = run(group(who, z; from=newest + 10, to=newest + 110), store7); @test near(r, 1.5) && at_fault(r) == who && isempty(intersect(r.stations, who))
+        end
+        for who in (["GUA", "HON", "TUC"], ["GUI", "HYB", "KAK"]), z in (-90.0, 90.0)                                                                          # ... also one that ends 28 minutes after the beginning of that hour
+            r = run(group(who, z; from=newest - 90, to=newest + 28), store7); @test near(r, 0.5) && at_fault(r) == who && isempty(intersect(r.stations, who))
+        end
+        # two of three share a fault for hours. The third seems to have stepped, and the values refute the two others: no estimate instead of a wrong one
+        for right in ("HON", "TUC"), begun in (480, 560)
+            who = filter(!=(right), ["GUA", "HON", "TUC"]); @test run(group(who, -60.0, Dict(s => full[s] for s in ("GUA", "HON", "TUC")); from=stop - begun), store7).status == "no stations"
+        end
+        six = Dict(s => full[s] for s in keys(full) if s != "GUI"); r = run(group(["GUA", "HON", "SJG", "TUC"], -150.0, six; from=newest), store7); @test near(r, 2.5) && at_fault(r) == ["GUA", "HON", "SJG", "TUC"]           # four of six
+        five = Dict(s => full[s] for s in ("GUA", "HON", "SJG", "KAK", "GUI")); r = run(group(["GUA", "HON", "SJG"], -150.0, five; from=newest), store7); @test near(r, 2.5) && at_fault(r) == ["GUA", "HON", "SJG"]            # three of five
+        r = run(group(["GUA", "HON", "SJG", "TUC"], -150.0, Dict(s => full[s] for s in ("GUA", "HON", "SJG", "TUC", "KAK")); from=newest), store7); @test r.status != "ok" || r.last.half90 > 30 && r.running.half90 > 30      # only one confirms it: nobody knows
+        # A storm that is much stronger on one side of the Earth. In the newest final hour Kakioka lies 84 nT below Dst, beyond the limit of 45 + 4 nT, and the stations of the other side lie up to 42 nT above it. That is no
+        # fault, and all of them stay in use. The same distance is a fault while the six others agree. The third case is a storm in its main phase with twice these distances
+        sides = Dict("KAK" => -78.0, "GUA" => -35.0, "HYB" => -30.0, "HON" => 10.0, "TUC" => 34.0, "SJG" => 38.0, "GUI" => 34.0)
+        function one_sided(D, now, scale, who)
+            y, q, h = world(now; D, names=collect(keys(sides))); st = N.State(PAR, N.plain_input(at_(now), T0, y, q, nothing)...); middle = 60(st.lo + st.newest - 1) + 30
+            x = Dict(s => s in who ? [v + scale * sides[s] * exp(-((t - middle) / 60)^2 / 2) for (t, v) in zip(0:length(z)-1, z)] : z for (s, z) in y)
+            st = N.State(PAR, N.plain_input(at_(now), T0, x, q, nothing)...); named(b) = [PAR.stations[i] for (i, v) in zip(st.set, b) if v]; r = nowcast(PAR, at_(now), T0, x, q)
+            return named(st.wrong[:, st.newest]), named(st.out[:, st.newest]), named(st.rest), r, abs(r.last.value - hour_mean(D, h - 1)), abs(r.running.value - hour_mean(D, h))
+        end
+        for (D, now, scale) in ((QUIET, NOW_Q, 1.0), (QUIET, NOW_Q, -1.0), (STORM, NOW_S, 2.0))
+            wrong, out, rest, r, a, b = one_sided(D, now, scale, keys(sides)); @test wrong == ["KAK"] && isempty(out) && isempty(rest) && isempty(at_fault(r)) && a < r.last.half90 && b < r.running.half90
+            D === QUIET && @test length(r.stations) == 7
+            wrong, out, rest, r, a, b = one_sided(D, now, scale, ["KAK"]); @test wrong == out == rest == at_fault(r) == ["KAK"] && a < 1 && b < 4
+        end
+        # four stations: the limit does not grow with the scatter of the others
+        merge!(empty!(sides), Dict("GUA" => -66.0, "HON" => 10.0, "SJG" => 38.0, "TUC" => 34.0)); wrong, out, rest, _ = one_sided(QUIET, NOW_Q, 1.0, keys(sides)); @test wrong == out == rest == ["GUA"]
         # after 35 minutes there is no majority any more, and the four are examined
         x = jump(series, "SJG", -150.0; from=stop - 45); x["KAK"] = [t >= stop - 35 ? NaN : v for (t, v) in zip(0:length(x["KAK"])-1, x["KAK"])]; r = run(x); @test near(r) && r.faulty["SJG"] > 0.99 && r.running.half90 < 15
     end

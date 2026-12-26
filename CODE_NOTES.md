@@ -124,6 +124,9 @@ A change has to respect these points:
   delivered six of them, and a false jump in the last minutes moved the index by hundreds of nT.
 - With four or fewer stations a false judgement costs as much as a fault that nobody sees. A new rule therefore needs both
   kinds of tests: artificial faults, and real sudden changes without a fault.
+- Stations that share a data service can fail together and form the majority. The newest settled quick-look value then decides, if two other
+  stations confirm it. A rule of this kind must be tried on all storms of many years. In a strong storm a station without a fault can
+  lie far from Dst, Tucson for example by 270 nT on 29 October 2003. A fixed limit would take it for faulty.
 
 ## Storm forecaster (27 December 2026)
 

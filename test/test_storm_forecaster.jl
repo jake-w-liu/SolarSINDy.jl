@@ -310,6 +310,11 @@ end
     # the newest values that exist, and streams that are too old
     gap = altered(s); j = 12 * 24 * 38; gap.v[j-20:j] .= NaN; gap.bz[j-577:j] .= NaN; g = SF.newest_known(history(gap), k, issue)
     @test g.plasma == j - 21 && g.field == SF.NO_DATA && g.index == j - 1 && g.hour == 24 * 38 - 1
+    # the same when the data exist, but were received only until five days ago, for the field two days
+    ends(age) = (e = SF.newest_known(h, SF.KnownUntil(j - min(age, 576), j - age, j - age, k.hour), issue); (j - e.field, j - e.plasma, j - e.index))
+    @test ends(1440) == (576, 1440, 1440) && ends(1441)[2:3] == (j - SF.NO_DATA, j - SF.NO_DATA) && SF.newest_known(h, SF.KnownUntil(j - 577, j, j, k.hour), issue).field == SF.NO_DATA
+    # the last pressure is held for two hours, also when it was measured 50 minutes before the window begins: for 14 more bins of the window
+    w = SF.fill_window!(SF.WindWindow(), h, SF.KnownUntil(j, j - SF.WINDOW_BINS - 10, j, k.hour)); @test all(==(s.p[j-SF.WINDOW_BINS-10]), w.pressure[1:14]) && all(isnan, w.pressure[15:end])
     # speed after plasma data are lost: 420 + (400 - 420) exp(-24/60) + (1 - exp(-24/12)) (8.4 (40 - 6) - 26) after a day in a field of 40 nT
     keeper = SF.SpeedKeeper(); SF.keep!(keeper, 400.0, NaN); value = 0.0
     for _ in 1:288; value = SF.keep!(keeper, NaN, 40.0); end
@@ -501,6 +506,8 @@ end
     wind = [row(time_tag="2026-12-22T00:03:00", source="SOLAR1", proton_speed=400.0, proton_density=5.0, proton_temperature=1e5, overall_quality=0), row(time_tag="2026-12-22T00:03:00", source="ACE", proton_speed=410.0, proton_density=5.0, proton_temperature=1e5, overall_quality=1)]
     records = Dict{String,SF.SensorRecords}(); @test SF.read_noaa_records!(records, mag, wind, origin, 60) == (4, 2)
     r = records["ACE"]; @test r.bz[4] == -3 && isnan(r.by[5]) && r.field_good[4] && r.v[4] == 410 && !r.plasma_good[4] && r.plasma_sent[5] && !r.plasma_good[5] && records["SOLAR1"].v[4] == 400
+    # the measured speeds were 0.974 and 0.976 of those of the archive, and ACE needs no factor
+    @test isapprox(0.974 * SF.SPEED_SCALE["SOLAR1"], 1; atol=0.003) && isapprox(0.976 * SF.SPEED_SCALE["IMAP"], 1; atol=0.003) && !haskey(SF.SPEED_SCALE, "ACE")
 end
 
 @testset "order of the spacecraft" begin
@@ -577,6 +584,13 @@ end
     model(input) = SF.StormModel("", Q0, SF.TreeEnsemble[], SF.TreeEnsemble[], nothing, SF.TreeEnsemble[], SF.DEFAULT_OPINION, reshape([tree(input, left) for left in (-3.0, -2.0, -1.0)], 1, 3), [0.05, 0.5, 0.95], ones(3), 0.4)
     values_(input) = SF.error_distribution(model(input), Float32[0], 1, -60.0, 10.0, -55.0, 2.0).values               # 70 nT below the zero level, 5 nT below the present level
     @test values_(2) ≈ -60 .+ 2 .* [-3, -2, -1] && values_(3) ≈ -60 .+ 2 .* [7, 8, 9]
+end
+
+@testset "the lowest hour" begin
+    # a correction that raises only the lowest value cannot lift it above the hours, and one that lowers it counts in full
+    h = history(sample_history()); issue = 60 * 24 * 37 + 360; m = SF.equation_only_model(Q0); plain = SF.forecast(m, h, issue)
+    corrected(x) = SF.forecast(SF.StormModel("", Q0, m.wind, m.pressure, m.spread, [SF.read_ensemble(IOBuffer(ensemble_bytes("c", k == 8 ? x : 0.0, 0.0))) for k in 1:8], m.second, m.quantiles, m.probabilities, m.widening, m.tail), h, issue)
+    @test corrected(40.0).lowest == minimum(corrected(40.0).hourly) && corrected(40.0).hourly == plain.hourly && corrected(-40.0).lowest ≈ plain.lowest - 40
 end
 
 "Writes a small model whose trees are constants, except one split of the correction on the level."

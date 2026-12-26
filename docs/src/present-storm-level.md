@@ -46,6 +46,11 @@ expect and the quick-look values that have come in since. When the evidence does
 The three observatories of the INTERMAGNET network report about ten minutes later than the four of the U.S. Geological Survey. The newest minutes therefore often
 come from the four alone, and the module examines them in this second way.
 
+Several observatories can also fail together, for example when the data service that they share sends wrong numbers. They can then be the majority. The newest settled quick-look
+value decides in this case. When it contradicts the majority, and at least two other observatories confirm it, the majority is left out. Each observatory returns as soon as a later
+quick-look value confirms it. A strong storm is deeper on one side of the Earth than on the other, so observatories without a fault can lie far from the index as well. An observatory is
+therefore left out only when it lies much farther from the settled value than the others do.
+
 Quick-look values can be wrong as well. A value that all observatories contradict is not used. The result gives the probability that an observatory is at fault, and its notes say what was left
 out.
 
@@ -70,13 +75,13 @@ There were 2,110 hours at or below −50 nT and 348 at or below −100 nT. In 20
 value 6.0 nT. The storm equation
 ([O'Brien and McPherron 2000](https://doi.org/10.1029/1998JA000437)) starts from the newest settled value.
 
-The ranges should hold nine of ten outcomes. Over 2020 to 2026 they held between 88.7% and 94.6% of all hours and between 90.6% and 95.7% of the hours at or below −50 nT, depending on the observatories and on whether Dst4 was there.
-Single years differ more. With seven observatories and Dst4 the ranges of the 120 storm hours of 2022 held only 76% for the last finished hour and 82% for the running one.
+The ranges should hold nine of ten outcomes. Over 2020 to 2026 they held between 87.7% and 94.6% of all hours and between 90.7% and 95.6% of the hours at or below −50 nT, depending on the observatories and on whether Dst4 was there.
+Single years differ more. With seven observatories and Dst4 the ranges of the 120 storm hours of 2022 held only 75% for the last finished hour and 79% for the running one.
 
 Real faults are rare, so faults were also made artificially. One observatory after another jumped, drifted, stood still or
-sent wrong numbers, and half of these faults began in a storm. During such faults the errors in storm hours were 31%
-smaller than those of the first complete version of the module, as a mean over 88 combinations of observatories and storm levels. The opposite mistake is to take a real shock for a fault. At 5,560 moments shortly after 695 real
-sudden changes, one of the observatories was wrongly suspected in 2.7% of the cases with seven observatories and in 2.0% with four.
+sent wrong numbers, and half of these faults began in a storm. In about 1,200 hours at or below −50 nT with such a fault, the error of the last finished hour rose from 2.6 to 5.2 nT with seven
+observatories and from 4.0 to 6.9 nT with four. The error of the running hour rose from 4.5 to 6.6 nT and from 6.4 to 10.0 nT. The opposite mistake is to take a real shock for a fault. At 5,560 moments shortly after 695 real
+sudden changes, one of the observatories was wrongly suspected in 2.6% of the cases with seven observatories and in 2.0% with four.
 
 ### How far these numbers are independent
 
@@ -84,19 +89,28 @@ The weights of the observatories come from 2012 to 2019 and those of Dst4 from D
 2020 to 2026 were kept for one check at the end, and its rule was written down before. The version that was chosen first did not pass. In ten hours of 2021 to 2025 an instrument had jumped by 100 to 1,100 nT within its newest
 minutes, and the module believed it. The ranges with Dst4 were also too narrow. After both had been repaired, the same check was made a second time. The table shows the result, which passed.
 
-The second check is therefore not a fully independent one, because two of the faults had been found in the same years. An earlier version had also been developed with 2021 to 2025. Independent
-evidence can only come from a record of live estimates, which has not begun yet.
+The second check is therefore not a fully independent one, because two of the faults had been found in the same years. An earlier version had also been developed with 2021 to 2025.
+
+The rule for faults that several observatories share came last. It was found with invented data and had to leave the other results as they were. Two earlier forms did not. One took an observatory for
+faulty when a storm was much stronger on its side of the Earth. The other one kept an observatory out for hours in a storm of January 2026, although later quick-look values had confirmed it. The present
+form raises the errors without shared faults by at most 0.02% over all hours and 0.2% in storms. It was tested on the same years, so this is no independent test either. Independent evidence can only come
+from a record of live estimates, which has not begun yet.
 
 ## What it cannot do
 
 - **Small faults in the newest minutes.** A jump of less than about 30 to 50 nT in the newest minutes of a single observatory cannot be told from the beginning of a storm. The estimate then lies between both cases until more data arrive.
-- **Faults that several observatories share.** Observatories that send their data through the same service can go wrong together and then form the majority. The module believes them or finds no estimate until
-  the fault ends. In 11,475 trials several observatories were moved together by 40 to 400 nT. The error of the last finished hour was then 50 nT with seven observatories, and the range held the true value in only 66% of the trials.
+- **An observatory that jumps back and forth.** An observatory that was wrong is believed again as soon as a settled quick-look value confirms it. If it then jumps a second time, by less than about 90 nT, the
+  comparison among the observatories does not reveal it. This happened at Guam on 2 September 2021. The estimate was then 6 nT wrong for the last finished hour and 9 nT for the running one, more than the stated range.
+- **Faults that several observatories share.** Observatories that send their data through the same service can go wrong together. Which of them are right shows only when a quick-look value from the time of the
+  fault has settled, about two hours later. Until then the module may believe the wrong ones. In 11,475 trials with five to seven observatories a step of 40 to 400 nT was added to all observatories of one data
+  service, or to three or four drawn at random. The error of the last finished hour was 42 nT during the first two hours of the fault. After three hours it was 7 nT, as long as the newest settled value was at most
+  three hours old. When the quick-look feed had stopped as well, the error was 94 nT, because nothing shows then who is right. The stated range nearly always shows this doubt. For this hour, an error above
+  30 nT with a range of less than 30 nT on each side occurred three times.
 - **The first half hour after a sudden change.** The index of the newest minutes then has an error of 14 nT with seven observatories and 16 nT with four. The module often cannot rule out a fault so early. In 35% of
   these cases with seven observatories, and in 58% with four, the range is at least 30 nT wide on each side.
 - **Few observatories.** With only two of the U.S. observatories the error of the running hour was 13 to 21 nT at or below −100 nT, depending on the pair. With all four it was 11 nT.
-- **Wrong quick-look values together with wrong station data.** In 32,000 trials with random damage to all inputs the module never stopped. In six of them it was more than 60 nT wrong and gave a range of less than 30 nT. All six had wrong
-  quick-look values, and most had wrong station data too.
+- **Wrong quick-look values together with wrong station data.** In 32,000 trials with random damage to all inputs the module never stopped. In four of them it was more than 60 nT wrong and gave a range of less than 30 nT. Three
+  of these had wrong quick-look values. In the fourth one all seven observatories drifted at the same time.
 - **Old data.** There is no estimate when the newest usable minute is more than 45 minutes old, or when a single observatory has had no settled quick-look value for six hours.
 
 ## Use from Julia

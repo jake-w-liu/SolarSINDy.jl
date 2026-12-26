@@ -73,9 +73,10 @@ stands still and of one that is noisy.
 `test_dst_now.jl` needs no network. An artificial ring current that is known at every minute gives most of the expected values, and the others come
 from calculations by hand. One recorded storm issue is compared with a separate program in Python.
 The faults of a station begin 1 to 28 minutes before the end of the data, or during a gap, or before the quick-look feed fell silent. Shocks that move
-all stations, but not equally far, must not make a station suspicious.
+all stations, but not equally far, must not make a station suspicious. Three or four of seven stations with the same fault must not outvote a
+quick-look value that the others confirm, and a station is used again as soon as a later value confirms it.
 
-Fifteen mistakes were planted in the rules against faults, one at a time. The tests notice each of them.
+Forty-seven mistakes were planted in the rules against faults, one at a time. The tests notice each of them.
 
 ## Storm forecaster (27 December 2026)
 
@@ -90,6 +91,8 @@ The storm equation agrees with its closed solution for constant driving, and wit
 
 **Tolerances.** The trees use inputs with 32 bits, so stored values agree to 1e-4. The comparison with the training program allows 0.001 nT. A rounded input can
 lie on the other side of a threshold of a tree. The program proves for each larger difference that this is its reason.
+
+Eighty-four mistakes were planted in the module, one at a time. The tests notice each of them.
 
 ## Audit of 22 December 2026
 
