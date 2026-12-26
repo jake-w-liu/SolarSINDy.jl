@@ -155,7 +155,7 @@ end
 
 # ---- online correction --------------------------------------------------------------------------------------------
 const CORRECTED_LEVEL = 0.9
-"Bounds of the learned shifts in units of the spread, chosen with the forecasts for 2023 and 2024 of a model trained on 2001 to 2022."
+# Bounds of the learned shifts in units of the spread, chosen with the forecasts for 2023 and 2024 of a model trained on 2001 to 2022.
 const LOWEST_SHIFT, HIGHEST_SHIFT = -0.1, 1.0
 bounded(shift) = clamp(shift, LOWEST_SHIFT, HIGHEST_SHIFT)
 "A station is called disturbed when the expected largest rate [nT/min] is above this value (auroral, middle, low latitude)."
