@@ -24,6 +24,7 @@ The table lists what the new libraries do differently and how the package keeps 
 | Library | Difference | Treatment |
 |---|---|---|
 | Julia 1.13, Statistics 1.11.5 | `sum` and `mean` add 16 or more numbers in another order, so the last digit of a mean can differ. The same holds for some quantiles that lie between two values. | This is accepted. The program that draws the published figures compares stored quantiles with a tolerance of 10⁻¹². Of the live forecasts of October and November 2026, 468 were computed again from their stored inputs with the old and the new code. They agree within 4 × 10⁻¹⁴ nT. |
+| Julia 1.13.5 | `findfirst(==(t), r)` and `findlast(==(t), r)` throw a `MethodError` when `r` is a range of `DateTime` or `Date`. This is a fault of Julia itself. | The package searches for times only in vectors. New code uses `collect(r)` or calculates the position. |
 | JSON | JSON3 is no longer maintained. Its successor JSON.jl returns text keys when a program walks through an object, and it keeps `1.0` as a decimal number where JSON3 usually made an integer. | Programs that need symbols convert the keys. The evidence archive writes whole numbers as integers before it forms a digest. All digests of the live record were formed again and agree. |
 | JSON, times | A `DateTime` is written as `2026-01-02T03:04:05` instead of `2026-01-02T03:04:05.0`. | Nearly all programs turn times into this text themselves. Only the file of `examples/cme_storm_outlook.jl --json` changes. |
 | CSV 1.3, damaged files | A quotation mark that is never closed swallows the rest of the file without an error. Surplus fields of a row are dropped, and text behind a closing quotation mark is kept. The old version stopped or made the damage visible. | `read_table` refuses such files with the number of the row. The dashboard uses the same function. |
@@ -100,6 +101,29 @@ A change has to respect these points:
 - `Corrector` needs the time between two forecasts, because its step was chosen for one forecast every minute.
 - The learned shifts stay between `LOWEST_SHIFT` and `HIGHEST_SHIFT`. Without these bounds a month of data from an
   instrument that stands still lowers the limits so far that they fail for more than a week afterwards.
+
+## Present storm level from magnetic observatories (27 December 2026)
+
+`src/dst_now/DstNow.jl` estimates the storm index Dst of this moment from the minute values of up to seven magnetic
+observatories. The page `docs/src/present-storm-level.md` explains the method and its tests. The monitor and the
+dashboard do not use it yet.
+
+| File | Content |
+|---|---|
+| `src/dst_now/DstNow.jl` | the module, which needs only the standard library |
+| `deploy/dst_now/dstnow_parameters.txt` | the fitted numbers as text, with the years of the fits in its first line |
+| `test/reference/dst_now/test_case.bin` | one storm issue with the numbers of a separate program in Python. It holds only data of the U.S. Geological Survey, which are in the public domain |
+
+The parameters were fitted in Python. These programs are not in the repository yet.
+
+A change has to respect these points:
+
+- Every input counts only from the time at which it was received. `QuickLookStore` keeps this time for each value, and
+  a value counts as settled when it was received at least 125 minutes after the beginning of its hour.
+- A station whose minutes enter the estimate must also be examined. A first version examined the newest minutes only when a station had
+  delivered six of them, and a false jump in the last minutes moved the index by hundreds of nT.
+- With four or fewer stations a false judgement costs as much as a fault that nobody sees. A new rule therefore needs both
+  kinds of tests: artificial faults, and real sudden changes without a fault.
 
 ## Audit of 22 December 2026
 

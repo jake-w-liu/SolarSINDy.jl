@@ -33,7 +33,7 @@ The old and the new code were also compared with each other. The old code ran wi
 | Compared | Result |
 |---|---|
 | Live record with 5,696 rows and 457 evidence records, read, checked, cut, extended and written | the same bytes |
-| 468 live forecasts of October and November 2026, computed again from their stored inputs | equal within 4 × 10⁻¹⁴ nT |
+| 468 live forecasts of October and November 2026, four from each of 117 issues, computed again from their stored inputs | equal within 4 × 10⁻¹⁴ nT |
 | Forecasts of the six served tree models for 49,200 rows | the same bits |
 | 670 tables of this project, read with the old and the new library | the same content, except in two tables with rows of different length, and except that a month such as `2017-01` is now text and no longer a date |
 | 14 kinds of damaged tables | the three kinds that the new library would accept are refused |
@@ -67,6 +67,15 @@ An independent check had planted 45 mistakes in the module and in a live program
 passed the tests. There is now a test for each of them, and all five are found.
 The same check had found that the online correction had no bounds. The tests now follow it through thirty days of an instrument that
 stands still and of one that is noisy.
+
+## Present storm level from magnetic observatories (27 December 2026)
+
+`test_dst_now.jl` needs no network. An artificial ring current that is known at every minute gives most of the expected values, and the others come
+from calculations by hand. One recorded storm issue is compared with a separate program in Python.
+The faults of a station begin 1 to 28 minutes before the end of the data, or during a gap, or before the quick-look feed fell silent. Shocks that move
+all stations, but not equally far, must not make a station suspicious.
+
+Fifteen mistakes were planted in the rules against faults, one at a time. The tests notice each of them.
 
 ## Audit of 22 December 2026
 

@@ -13,6 +13,7 @@ makedocs(
     format = Documenter.HTML(prettyurls=false),
     pages = [
         "Home" => "index.md",
+        "Present Storm Level" => "present-storm-level.md",
         "Storm Odds of Coronal Mass Ejections" => "cme-storm-odds.md",
         "Rate of Change of the Ground Field" => "ground-rates.md",
         "API Reference" => [

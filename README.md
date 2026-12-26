@@ -29,6 +29,9 @@ A matched forecasting experiment is still required before any skill claim.
 
 A new storm forecast service is being built. These parts of it are finished and work on their own:
 
+- **Present storm level** (`DstNow`). It estimates the storm index Dst of this moment from the minute values of a few magnetic
+  observatories, one to two hours before a settled value is published. See
+  [the method and its tests](docs/src/present-storm-level.md).
 - **Storm odds of coronal mass ejections** (`CMEStormOdds`, `LiveInputs`). They give the chance of a geomagnetic storm for
   the next three days from the coronal mass ejections that NASA has catalogued, their simulated arrival and the present state
   near the Earth. `julia --project=. examples/cme_storm_outlook.jl` prints the outlook of this moment. See
