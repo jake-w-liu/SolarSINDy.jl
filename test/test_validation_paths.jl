@@ -140,5 +140,14 @@ end
             @test a == normalized(pdf(second_title, "20270101120000")) == pdf(fixed, "20000101000000")
         end
         @test_throws ErrorException normalized(pdf("other.html", "20261222050449"))
+        # PlotlySupply 2.2 blanks the two timestamp fields inside the Info dictionary.
+        current = "%PDF-1.4\n1 0 obj\n<</Title (index.html)\n/Creator (Chromium)\n/Producer (Skia/PDF m140)\n" *
+                  repeat(" ", 39) * "\n" * repeat(" ", 34) * ">>\nendobj\ntrailer\n<</Info 1 0 R>>\n%%EOF\n"
+        @test normalized(current) == current
+        @test normalized(normalized(current)) == current
+        @test_throws ErrorException normalized(replace(current, "%%EOF" => ""))
+        @test_throws ErrorException normalized(replace(current, "/Creator (Chromium)" => ""))
+        @test_throws ErrorException normalized(replace(current, ">>\nendobj" => "/ModDate (invalid)>>\nendobj"))
+        @test_throws ErrorException normalized(replace(current, ">>\nendobj" => "/CreationDate (invalid)>>\nendobj"))
     end
 end

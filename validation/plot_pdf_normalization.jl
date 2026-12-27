@@ -46,6 +46,7 @@ Replace Chromium's volatile creation/modification timestamps and temporary HTML 
 fixed, equal-length values. Equal-length substitution preserves every PDF object and xref offset,
 so plotted content is untouched while repeated PlotlySupply exports become byte-identical.
 PlotlySupply 1.8 titles a PDF with a random `jl_*.html` name; later versions always use `index.html`.
+PlotlySupply 2.2 already removes both dates. Leave its normalized Chromium output unchanged.
 """
 function normalize_plotlysupply_pdf!(path::AbstractString)
     lowercase(splitext(path)[2]) == ".pdf" || throw(ArgumentError(
@@ -61,6 +62,15 @@ function normalize_plotlysupply_pdf!(path::AbstractString)
 
     title_range = _pdf_parenthesized_value(data, "Title")
     title = String(copy(data[title_range]))
+    contains_bytes(s) = _pdf_find_bytes(data, collect(codeunits(s))) !== nothing
+    if !contains_bytes("/CreationDate") && !contains_bytes("/ModDate")
+        # A single missing date, an unknown producer or a truncated file still
+        # signals a bad export. Only the complete date-free format is accepted.
+        title == "index.html" && contains_bytes("/Creator (Chromium)") &&
+            contains_bytes("/Producer (Skia/PDF ") && contains_bytes("%%EOF") ||
+            error("unrecognized or incomplete PlotlySupply PDF without dates: $path")
+        return path
+    end
     if title != "index.html"
         token = match(r"^jl_(.+)\.html$", title)
         token === nothing && error("unexpected PlotlySupply PDF title: $title")
