@@ -2884,17 +2884,29 @@ esac
             empty!(_DBDT_CACHE)
             empty!(_DBDT_REFRESH_TASKS)
         end
-        timeout_release = Channel{Nothing}(1)
-        elapsed = @elapsed pending = usgs_dbdt(
-            station="FRD", minutes=120, reference=reference, wait_timeout=0.02,
-            compute_fn=(station, minutes) -> begin
-                take!(timeout_release)
-                (station=station, available=true, current_time_utc=sample_time)
-            end,
-        )
-        @test !pending.available
-        @test elapsed < 0.5
-        put!(timeout_release, nothing)
+        # Use the callback compiled in the coalescing check above. Drain its spare
+        # permits so a fresh owner blocks until the timed request has returned.
+        while isready(release)
+            take!(release)
+        end
+        before_timeout = calls[]
+        try
+            elapsed = @elapsed pending = usgs_dbdt(
+                station="FRD", minutes=120, reference=reference, wait_timeout=0.02,
+                compute_fn=compute,
+            )
+            @test !pending.available
+            @test elapsed < 0.5
+            @test pending.refresh_in_progress
+            @test Base.timedwait(() -> calls[] > before_timeout, 2.0; pollint=0.01) === :ok
+            @test calls[] == before_timeout + 1
+            @test lock(_DBDT_LOCK) do
+                task = get(_DBDT_REFRESH_TASKS, ("FRD", 120), nothing)
+                task !== nothing && !istaskdone(task)
+            end
+        finally
+            put!(release, nothing)
+        end
         @test Base.timedwait(
             () -> lock(_DBDT_LOCK) do; isempty(_DBDT_REFRESH_TASKS); end,
             2.0; pollint=0.01,
