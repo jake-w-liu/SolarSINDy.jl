@@ -31,9 +31,16 @@ include(GSCALE_REPLAY_SCRIPT)
             @test noaa_g_level(8.67) == 4
             @test noaa_g_level(0.0) == 0
 
-            kp = load_gfz_kp()
+            # Use the definitive observations for the entire replay period. A missing
+            # fixture must fail locally before the production loader attempts a download.
+            source = joinpath(@__DIR__, "reference", "gfz_kp_1932_2025.txt")
+            isfile(source) && filesize(source) > 0 || error("missing GFZ test data at $source")
+            kp = load_gfz_kp(source)
             @test nrow(kp) > 250_000
             @test minimum(kp.utc) == DateTime(1932, 1, 1)
+            @test kp.utc == DateTime(1932):Hour(3):DateTime(2025, 12, 31, 21)
+            @test all(==(2), kp.definitive)
+            @test kp.ap[1:8] == [18, 12, 9, 12, 18, 12, 18, 18]
 
             may2024 = kp[(kp.utc .>= DateTime(2024, 5, 10)) .&
                          (kp.utc .<= DateTime(2024, 5, 12, 21)), :]
