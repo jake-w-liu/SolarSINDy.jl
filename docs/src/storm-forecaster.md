@@ -159,6 +159,15 @@ Strong storms remain difficult. With inputs as received and outcomes at or below
 51.88 nT. Across 14 archive storms reaching −100 nT, the mean continuous warning was 1.64 hours, against
 2.50 hours for the Burton equation with predicted wind. Both gave 11 false warnings.
 
+When the simulated storm level stopped updating for one to three hours, the one-hour range covered
+196 of 231 observations (84.85%), below the required 85%. Three other comparisons also fell short.
+
+| Missing or delayed input | Starting Dst | Lead | Hours | Model RMSE (nT) | Best reference RMSE (nT) |
+|---|---|---:|---:|---:|---:|
+| Wind delayed by 16 to 30 hours | All | 1 h | 342 | 3.38 | 3.36 (last level) |
+| No wind | ≤ −50 nT | 1 h | 51 | 8.77 | 8.72 (last level) |
+| No minute index | ≤ −50 nT | 6 h | 51 | 22.49 | 22.39 (O'Brien–McPherron with predicted wind) |
+
 These results describe model development. The operational monitor still uses the earlier mixture.
 
 ## Training

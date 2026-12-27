@@ -30,17 +30,25 @@ def groups(d):
 
 def main(first, last, runs):
     d = collect(runs, (first, last), other=True); w = Weeks(d['t']); H = (1, 2, 3, 4, 6, 7); bad = []; print('other rows;', ('archive', 'wind as received')[VIEW], len(d['t']), 'rows')
+    low_coverage = []
     for name, g in groups(d):
         for cell, m in (('all', g), ('start <= -50', g & (d['level'] <= -50)), ('observed <= -100', None)):
             line = []
             for h in H:
                 y = d['y'][:, h-1]; ok = np.isfinite(y) & np.isfinite(d['last']) & np.isfinite(d['ref'][:, :, h-1]).all(1) & ((g & (y <= -100)) if m is None else m)
-                if ok.sum() < 30: continue
+                n = int(ok.sum())
+                if n < 30: continue
                 r = lambda f: np.sqrt(np.mean((f - y)[ok]**2)); R = {'last level': d['last'], "O'Brien": d['ref'][:, 0, h-1], "O'Brien pred.": d['ref'][:, 1, h-1], 'Burton': d['ref'][:, 2, h-1], 'Burton pred.': d['ref'][:, 3, h-1]}
-                best = min(R, key=lambda k: r(R[k])); new = d['new'][:, h-1]; iv = w.rms_diff(np.where(ok, new - y, 0), np.where(ok, R[best] - y, 0), ok); q = np.clip(d['q'][:, h-1], -2000., 100.); hold = 100*np.mean(((y >= q[:, 1]) & (y <= q[:, 5]))[ok])
+                best = min(R, key=lambda k: r(R[k])); new = d['new'][:, h-1]; iv = w.rms_diff(np.where(ok, new - y, 0), np.where(ok, R[best] - y, 0), ok); q = np.clip(d['q'][:, h-1], -2000., 100.)
+                covered = int(np.count_nonzero(ok & (y >= q[:, 1]) & (y <= q[:, 5])))
+                # Compare exact counts. For example, 196/231 rounds to 85% but falls short.
+                # The groups between hours have no simulated loss and are assessed separately.
+                if n >= 200 and np.all(d['kind'][ok] != 0) and 100 * covered < 85 * n:
+                    low_coverage.append((name, cell, h, covered, n))
                 if r(new) > r(R[best]): bad.append((name, cell, h))
-                line.append(f'{h}h n={ok.sum()} {r(new):.2f}{mark(iv)}/{r(d["core"][:, h-1]):.2f}/{r(R[best]):.2f} ({best}) {hold:.0f}%')
+                line.append(f'{h}h n={n} {r(new):.2f}{mark(iv)}/{r(d["core"][:, h-1]):.2f}/{r(R[best]):.2f} ({best}) {100*covered/n:.2f}% ({covered}/{n})')
             if line: print(f'{name:28s} {cell:17s} ' + ' | '.join(line))
     print('new above the best reference:', bad)
+    print('loss cells below 85% with at least 200 targets:', low_coverage)
 
 if __name__ == '__main__': main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:])

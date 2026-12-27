@@ -195,6 +195,28 @@ class Calibration(unittest.TestCase):
         untied=score.announced(np.array([.3,.2,.1]),ref,event,free,-50.)
         self.assertEqual(untied[2:],(1,1))
 
+    def test_lost_coverage_before_rounding(self):
+        # 196/231 prints as 85% when rounded to whole percentages. Hour 2
+        # is exactly at the limit. Hour 3 lacks the 200 required outcomes.
+        n=231
+        y=np.zeros((n,7))
+        y[196:,0]=3.
+        y[170:200,1]=3.
+        y[200:,1]=np.nan
+        y[169:199,2]=3.
+        y[199:,2]=np.nan
+        d=dict(minute=60*np.arange(n),t=np.arange(n),kind=np.full(n,3),view=np.ones(n),
+               y=y,last=np.ones(n),level=np.zeros(n),core=np.zeros((n,7)),new=np.zeros((n,8)),
+               ref=np.ones((n,4,7)),q=np.broadcast_to(np.arange(-3,4),(n,8,7)))
+        d.update({k:np.ones(n) for k in ('arrived','field_age','plasma_age','index_age','dst_age')})
+        out=io.StringIO()
+        with patch.object(score_lost,'collect',return_value=d),redirect_stdout(out):
+            score_lost.main(1995,1995,['synthetic'])
+        self.assertIn('84.85% (196/231)',out.getvalue())
+        self.assertIn('85.00% (170/200)',out.getvalue())
+        self.assertIn("loss cells below 85% with at least 200 targets: [('wind lost', 'all', 1, 196, 231)]\n",
+                      out.getvalue())
+
     def test_missing_other_targets(self):
         n=36
         y=np.zeros((n,7)); y[:6,6]=np.nan
