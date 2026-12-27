@@ -605,6 +605,56 @@ function small_model(folder; identity="small", second="0,-40,0.8,-2000")
     sums(names=("model.txt", "wind_spread.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees")) = write(joinpath(folder, "SHA256SUMS"), join((bytes2hex(open(sha256, joinpath(folder, n))) * "  " * n for n in names), '\n')); sums()
     return sums
 end
+
+@testset "unambiguous model files and probability levels" begin
+    mktempdir() do folder
+        sums = small_model(folder)
+        path = joinpath(folder, "model.txt")
+        text = read(path, String)
+        for (original, invalid) in (
+            "0.05,0.5,0.95" => "0.5,0.5,0.95",
+            "probabilities=0.05,0.5,0.95\nwidening=2.0,1.0,1.0" => "probabilities=0.5\nwidening=1.0",
+            "0.05,0.5,0.95" => "0.05,0.5,0.5",
+            "0.05,0.5,0.95" => "0.05,0.6,0.95",
+            "widening=2.0" => "widening=Inf",
+            "identity=small" => "identity=  ",
+            "identity=small" => "identity=small\nidentity=other",
+            "tail=0.4" => "tail=1\n tail =0.4",
+        )
+            changed = replace(text, original => invalid)
+            @test changed != text
+            write(path, changed)
+            sums()
+            @test_throws ArgumentError SF.load_storm_model(folder)
+        end
+        write(path, text)
+        sums()
+        spread = joinpath(folder, "wind_spread.txt")
+        original = read(spread, String)
+        write(spread, original * "\n" * first(split(original, '\n')))
+        sums()
+        @test_throws ArgumentError SF.load_storm_model(folder)
+        write(spread, original)
+        sums()
+        manifest = joinpath(folder, "SHA256SUMS")
+        receipts = read(manifest, String)
+        for extra in (first(split(receipts, '\n')), "bad line without a valid receipt", "truncated", repeat("0", 64) * "  extra.csv")
+            write(manifest, receipts * "\n" * extra)
+            @test_throws ArgumentError SF.load_storm_model(folder)
+        end
+        sums()
+        @test SF.load_storm_model(folder).identity == "small"
+    end
+end
+
+@testset "tail probabilities approach the linear limit" begin
+    scores = SF.normal_quantile.([0.05, 0.5, 0.95])
+    for tail in (0.0, 1e-18, 1e-12, 1e-8, 0.2, 1.2), p in (0.001, 0.03, 0.97, 0.999)
+        d = SF.ErrorDistribution(scores, [-30.0, 0.0, 10.0], tail)
+        @test isapprox(SF.probability_below(d, SF.quantile_of(d, p)), p; atol=1e-8)
+    end
+end
+
 @testset "a trained model from files" begin
     mktempdir() do folder
         sums = small_model(folder); m = SF.load_storm_model(folder); s = sample_history(); h = history(s); issue = 60 * 24 * 37 + 360

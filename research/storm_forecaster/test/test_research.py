@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-SOURCE = Path(sys.argv.pop(1)) if len(sys.argv)>1 and not sys.argv[1].startswith('-') else Path(__file__).resolve().parent.parent/'research'
+SOURCE = Path(sys.argv.pop(1)) if len(sys.argv)>1 and not sys.argv[1].startswith('-') else Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE.resolve()))
 HOME = tempfile.TemporaryDirectory()
 ROOT = Path(HOME.name)
@@ -143,6 +143,51 @@ class Split(unittest.TestCase):
 
 
 class Calibration(unittest.TestCase):
+    def test_capped_second_equation(self):
+        # At hour seven the two weights grow as x and x/10. Once the first
+        # weight saturates at 0.8, x = 4 is a local minimum. The global
+        # minimum solves (2x - 0.2)^2 + (x/10 - 0.4)^2 before that cap.
+        level = np.array([-200., -110.])
+        delta = np.zeros((2, 8))
+        target = np.zeros_like(delta)
+        delta[:, 6] = [2., 1.]
+        target[:, 6] = [.2, .4]
+        fit = train.fit_opinion_slope
+        self.assertAlmostEqual(fit(level, delta, target), .44 / 4.01)
+        self.assertEqual(fit(level, delta, -target), 0.)
+        self.assertEqual(fit(level, delta * 0, target), 0.)
+        self.assertEqual(fit(level, delta, 10 * target), 5.)
+        # The fallback beyond the training depths remains active at zero slope.
+        w = train.opinion_weight(0., -135., level)
+        np.testing.assert_allclose(w[0], np.r_[.8 * np.arange(7) / 6, 0.])
+        np.testing.assert_array_equal(w[1], 0.)
+
+    def test_opinion_against_direct_loss(self):
+        # Independent check at all caps, endpoints and stationary points.
+        rng = np.random.default_rng(123)
+        for _ in range(25):
+            level = rng.choice([-90., -110., -160., -300.], 6)
+            delta, target = rng.normal(size=(2, 6, 8))
+            trial = train.fit_opinion_slope(level, delta, target)
+            def loss(x):
+                w = train.opinion_weight(x, -np.inf, level)
+                return np.sum((w * delta - target)[:, :7] ** 2)
+            cuts = {0., 5.}
+            for z in level[level < -100.]:
+                for hour in range(1, 7):
+                    cuts.add(min(5., 480 / ((-100. - z) * hour)))
+            cuts = sorted(cuts)
+            candidates = list(cuts)
+            for a, b in zip(cuts, cuts[1:]):
+                mid = (a + b) / 2
+                l, m, r = loss(a), loss(mid), loss(b)
+                curvature = l + r - 2 * m
+                if curvature > 1e-12:
+                    candidates.append(np.clip(mid + (b-a) * (l-r) / (4 * curvature), a, b))
+            self.assertGreaterEqual(trial, 0.)
+            self.assertLessEqual(trial, 5.)
+            self.assertAlmostEqual(loss(trial), min(map(loss, candidates)), places=9)
+
     def test_inverse(self):
         prob=train.PROB
         q=np.array([[-100,-60,-20,5,11,20,30],[-100,-60,-10,-5,11,20,30]],float)

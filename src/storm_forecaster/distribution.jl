@@ -69,7 +69,12 @@ end
 "Probability of a value at or below `x`."
 function probability_below(d::ErrorDistribution, x::Real)
     s = d.scores; v = d.values; n = length(s)
-    outer(distance, slope) = d.tail == 0 ? distance / slope : (sqrt(1 + 4 * d.tail * distance / slope) - 1) / (2 * d.tail)
+    # Invert r = w + tail*w^2 without subtracting two nearly equal numbers
+    # when the tail is close to linear or x is near an outer quantile.
+    function outer(distance, slope)
+        r = distance / slope
+        return d.tail == 0 || !isfinite(r) ? r : r / (0.5 + sqrt(0.25 + d.tail * r))
+    end
     if x <= v[1]
         return normal_probability(s[1] - outer(v[1] - x, (v[2] - v[1]) / (s[2] - s[1])))
     elseif x >= v[n]

@@ -325,6 +325,38 @@ OPINION_START, OPINION_LIMIT, OPINION_HOURS, BEYOND_TRAINING = -100., .8, 40, 50
 def opinion_weight(slope, known, level, limit=OPINION_LIMIT):
     """the same formula as in second_equation.jl, for the seven hours and, always zero, the lowest value. `slope` and `known` are numbers or hold one value for every row"""
     part = np.append(np.arange(7)/6, 0.); return np.maximum(np.minimum((slope*np.maximum(OPINION_START - level, 0)/100)[:, None]*part, limit), limit*np.clip((known - level)/BEYOND_TRAINING, 0, 1)[:, None]*part)
+def fit_opinion_slope(level, difference, target):
+    """Minimize squared error on [0, 5] with the same per-hour cap as opinion_weight.
+
+    Each error is linear in the slope until its weight saturates. The sum of squares
+    can have several local minima. Solve the quadratic between every pair of caps.
+    Hours one and the predicted minimum have zero weight and can be omitted.
+    """
+    rate = np.maximum(OPINION_START - level, 0)[:, None] * (np.arange(1, 7) / 600)
+    delta, residual = difference[:, 1:7], target[:, 1:7]
+    use = (rate > 0) & (delta != 0)
+    if not use.any():
+        return 0.
+    cap = OPINION_LIMIT / rate[use]
+    order = np.argsort(cap, kind='stable')
+    cap = cap[order]
+    delta, residual = delta[use][order], residual[use][order]
+    gradient = rate[use][order] * delta
+
+    # At each interval the prefix is capped and the suffix is still linear.
+    n = np.searchsorted(cap, 5.)
+    bounds = np.r_[0., cap[:n], 5.]
+    saturated = np.r_[0., np.cumsum((OPINION_LIMIT * delta[:n] - residual[:n]) ** 2)]
+    def suffix(values):
+        return np.r_[np.cumsum(values[::-1])[::-1], 0.][:n + 1]
+    a = suffix(gradient ** 2)
+    b = suffix(gradient * residual)
+    c = saturated + suffix(residual ** 2)
+    roots = np.divide(b, a, out=np.zeros_like(a), where=a > 0)
+    slope = np.clip(roots, bounds[:-1], bounds[1:])
+    loss = c + slope * (a * slope - 2 * b)
+    return float(slope[np.argmin(loss)])
+
 def zero_levels(run):
     """zero level of the index at the time of issue of every row [nT]; depths are counted from it"""
     names = open(run + '/names.txt').read().split('\n'); return np.array(load('inputs.f32', np.float32, len(names), run)[:, names.index('zero_level')], float)
@@ -332,14 +364,13 @@ def share(run):
     """The weight of the second equation and the final forecasts of all rows. Its slope comes from least squares over the forecasts for training years that the corrections had not
     seen; `known` is the level that OPINION_HOURS different hours of the training reach. A training with fewer deep hours cannot tell the slope, and only the
     part beyond the training counts. The forecasts for a training year get the weight that the other years give."""
-    from scipy.optimize import minimize_scalar
     Y = targets(np.array(load('targets.f32', np.float32, 7), float)); level = np.array(load('level.f32', np.float32, None, run), float); own = np.array(load('mean.f32', np.float32, 8, run), float); second = np.array(load('second.f32', np.float32, 8, run), float); base = np.array(load('base.f32', np.float32, 8, run), float); depth = level - zero_levels(run)
     train, test, fold, hour, kind, s = split_masks(run); issue = np.array(load('issues.i64', np.int64)); vw = views(); use = np.where(train & (kind == 0) & np.isfinite(depth) & np.isfinite(own).all(1) & np.isfinite(second).all(1) & np.isfinite(Y).all(1))[0]; d = (second - own)[use]; e = (Y - own)[use]; l = depth[use]; hours = issue[use]//60
     def fit(rows):
         """slope and known level from some of the rows"""
         u, i = np.unique(hours[rows], return_inverse=True); low = np.full(len(u), np.inf); np.minimum.at(low, i, l[rows]); known = min(np.sort(low)[OPINION_HOURS - 1], 0.) if len(u) >= OPINION_HOURS else 0.; rows = rows[l[rows] <= OPINION_START]
         if len(np.unique(hours[rows])) < OPINION_HOURS: return 0., known
-        return minimize_scalar(lambda x: np.sum((opinion_weight(x, -np.inf, l[rows])*d[rows] - e[rows])[:, :7]**2), bounds=(0, 5), method='bounded', options=dict(xatol=1e-4)).x, known
+        return fit_opinion_slope(l[rows], d[rows], e[rows]), known
     every = np.arange(len(use)); slope, known = fit(every); slope, known = round(slope, 4), round(known, 1); open(run + '/second_opinion.txt', 'w').write(f'{slope:.4f},{OPINION_START:g},{OPINION_LIMIT:g},{known:.1f}')
     S, K = np.full(len(level), slope), np.full(len(level), known); parts = [fit(every[fold[use] != f]) for f in range(FOLDS)]
     for f, (a, b) in enumerate(parts): r = train & (fold == f); S[r] = a; K[r] = b

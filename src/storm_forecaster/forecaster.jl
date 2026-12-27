@@ -8,7 +8,7 @@ const STORM_LEVELS_NT = (-50.0, -100.0, -200.0, -300.0)
 const LEVEL_ERROR_LEARNED_NT = 4.0                      # the training holds start values with a standard error of up to about this much
 # Equation-only forecasts use the ordinary development fit in deploy/storm_forecaster.
 const DEFAULT_EQUATION = StormEquation(11.28624554994727, 6.893429234921793, 4.61845720862135, 0.23173940953082786, 9.250042655293534, 1.5589468464202305, 50.0, 0.2727832126916238, 0.05444664518421056, 80.0, 2.4)
-const DEFAULT_OPINION = SecondOpinion(1.2202, -100.0, 0.8, -297.0)
+const DEFAULT_OPINION = SecondOpinion(1.2532, -100.0, 0.8, -297.0)
 
 """
     StormModel
@@ -49,15 +49,21 @@ equation, names of the inputs, probabilities), `wind_spread.txt` and the tree fi
 Every file is checked against its sum and the names of the inputs against those of this code.
 """
 function load_storm_model(folder::AbstractString)
-    checked = String[]
+    required = ("model.txt", "wind_spread.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees")
+    checked = Set{String}()
     for line in readlines(joinpath(folder, "SHA256SUMS"))
         isempty(strip(line)) && continue
-        sum, name = split(line, limit=2); name = strip(name, [' ', '*'])
-        basename(name) == name || throw(ArgumentError("SHA256SUMS names a file outside the model folder"))
-        bytes2hex(open(sha256, joinpath(folder, name))) == sum || throw(ArgumentError("$name of the storm model does not match its checksum"))
+        entry = match(r"^([0-9a-f]{64})[ \t]+\*?(\S+)$", strip(line))
+        isnothing(entry) && throw(ArgumentError("malformed entry in SHA256SUMS"))
+        digest, name = entry.captures
+        name in required || throw(ArgumentError("unexpected storm model file $name in SHA256SUMS"))
+        name in checked && throw(ArgumentError("duplicate entry for $name in SHA256SUMS"))
+        bytes2hex(open(sha256, joinpath(folder, name))) == digest || throw(ArgumentError("$name of the storm model does not match its checksum"))
         push!(checked, name)
     end
-    for name in ("model.txt", "wind_spread.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees"); name in checked || throw(ArgumentError("SHA256SUMS has no sum for $name")); end
+    for name in required
+        name in checked || throw(ArgumentError("SHA256SUMS has no sum for $name"))
+    end
     fields = read_fields(joinpath(folder, "model.txt")); numbers(key) = field_numbers(fields, key)
     exactly(count, key) = (x = numbers(key); length(x) == count ? x : throw(ArgumentError("$key in model.txt needs $count numbers")))
     wind_names, input_names = input_name_lists()
@@ -65,7 +71,11 @@ function load_storm_model(folder::AbstractString)
     split(fields["wind_inputs"], ',') == wind_names || throw(ArgumentError("the wind inputs of the storm model differ from those of this code"))
     split(fields["inputs"], ',') == input_names || throw(ArgumentError("the inputs of the storm model differ from those of this code"))
     probabilities = numbers("probabilities"); widening = numbers("widening"); tail = only(numbers("tail"))
-    length(widening) == length(probabilities) && isodd(length(probabilities)) && issorted(probabilities) && all(p -> 0 < p < 1, probabilities) && all(>(0), widening) && 0 <= tail < 10 ||
+    # Interpolation needs a positive interval on both sides of the median.
+    n = length(probabilities)
+    length(widening) == n && n >= 3 && isodd(n) && probabilities[(n + 1) ÷ 2] == 0.5 &&
+        all(>(0), diff(probabilities)) && 0 < first(probabilities) && last(probabilities) < 1 &&
+        all(>(0), widening) && 0 <= tail < 10 ||
         throw(ArgumentError("the ranges of the storm model are not described correctly"))
     model = StormModel(fields["identity"], StormEquation(exactly(11, "equation")...), read_ensembles(joinpath(folder, "wind.trees"), "wind", FORECAST_HOURS), read_ensembles(joinpath(folder, "pressure.trees"), "pressure", FORECAST_HOURS), read_wind_spread(joinpath(folder, "wind_spread.txt")),
                        read_ensembles(joinpath(folder, "corrections.trees"), "correction", TARGET_COUNT), SecondOpinion(exactly(4, "second_opinion")...), read_ensembles(joinpath(folder, "range.trees"), "range", TARGET_COUNT, length(probabilities)),

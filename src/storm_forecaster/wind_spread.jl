@@ -50,14 +50,19 @@ function read_fields(path::AbstractString)
     for line in readlines(path)                                     # `eachline` would leave the file open when a line is refused
         isempty(strip(line)) && continue
         occursin('=', line) || throw(ArgumentError("$(basename(path)) holds a line without a value"))
-        key, value = split(line, '='; limit=2); fields[strip(key)] = strip(value)
+        key, value = strip.(split(line, '='; limit=2))
+        (isempty(key) || isempty(value)) && throw(ArgumentError("empty name or value in $(basename(path))"))
+        haskey(fields, key) && throw(ArgumentError("duplicate entry $key in $(basename(path))"))
+        fields[key] = value
     end
     return fields
 end
 "Numbers of one field, separated by commas."
 function field_numbers(fields::Dict{String,String}, key::AbstractString)
     haskey(fields, key) || throw(ArgumentError("the model has no entry $key"))
-    return parse.(Float64, split(fields[key], ','))
+    values = parse.(Float64, split(fields[key], ','))
+    all(isfinite, values) || throw(ArgumentError("non-finite number in $key"))
+    return values
 end
 
 "Reads the spread of the wind from `wind_spread.txt` of a model."

@@ -155,7 +155,7 @@ For the 52,088 common development hours in 2014–2019 the root mean square erro
 8.18 nT at seven hours. The earlier mixture gave 3.49 and 9.66 nT on the same hours.
 
 Strong storms remain difficult. With inputs as received and outcomes at or below −100 nT, the model gave
-46.65 and 52.19 nT at six and seven hours. The O'Brien–McPherron equation with predicted wind gave 46.48 and
+46.66 and 52.19 nT at six and seven hours. The O'Brien–McPherron equation with predicted wind gave 46.48 and
 51.88 nT. Across 14 archive storms reaching −100 nT, the mean continuous warning was 1.64 hours, against
 2.50 hours for the Burton equation with predicted wind. Both gave 11 false warnings.
 
@@ -166,7 +166,7 @@ When the simulated storm level stopped updating for one to three hours, the one-
 |---|---|---:|---:|---:|---:|
 | Wind delayed by 16 to 30 hours | All | 1 h | 342 | 3.38 | 3.36 (last level) |
 | No wind | ≤ −50 nT | 1 h | 51 | 8.77 | 8.72 (last level) |
-| No minute index | ≤ −50 nT | 6 h | 51 | 22.49 | 22.39 (O'Brien–McPherron with predicted wind) |
+| No minute index | ≤ −50 nT | 6 h | 51 | 22.47 | 22.39 (O'Brien–McPherron with predicted wind) |
 
 These results describe model development. The operational monitor still uses the earlier mixture.
 

@@ -2,7 +2,8 @@ import tempfile,os,sys,subprocess,numpy as np,pandas as pd
 from pathlib import Path
 for key in ("STORM_ALLOW_POST2019", "HOLD_SCORES"):
     os.environ.pop(key, None)
-T=Path(sys.argv[1]); script=T/'collect_present.py'
+T = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
+script = T / 'collect_present.py'
 assert 'RUNS, OUT = sys.argv[1:3]' in script.read_text()
 C = ['issue_time_utc', 'model_step_hours', 'observation_dst_nt', 'superlearner_e', 'superlearner_e_lo_nt', 'superlearner_e_hi_nt', 'superlearner_a_floor', 'static_stack', 'persistence', 'burton', 'burton_full', 'obrien', 'climatology', 't1r_analog', 'direct_gbm', 'oracle_realized']
 with tempfile.TemporaryDirectory() as root:
