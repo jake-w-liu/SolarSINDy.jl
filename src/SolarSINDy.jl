@@ -14,6 +14,10 @@ using DataFrames
 using Dates
 using FileWatching: Pidfile
 
+# The verifier, evidence recorder and review scripts load the log lock in
+# different modules. All clients in this process must see the same owners.
+const _FORECAST_LOG_CLAIMS = Base.Lockable(Set{String}())
+
 include("tables.jl")
 include("utils.jl")
 include("library.jl")

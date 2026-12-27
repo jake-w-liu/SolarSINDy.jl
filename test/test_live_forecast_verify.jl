@@ -1827,6 +1827,36 @@ using .SuperlearnerServingFixture
         end
     end
 
+    @testset "An overdue heartbeat cannot hand an active log to a second writer" begin
+        mktempdir() do tmp
+            path = joinpath(tmp, "live_forecast_log.csv")
+            alias = joinpath(tmp, ".", basename(path))
+            # No timer on the first owner. Let the read-only pidfile age past
+            # the second client's horizon while the critical section is active.
+            result = _with_forecast_log_lock(path; stale_after_sec=0.0) do
+                @test Base.timedwait(
+                    () -> Pidfile.stale_pidfile(path * ".lock", 0.02, 0.01),
+                    2.0; pollint=0.01,
+                ) === :ok
+                # An independent client includes the lock helper in another module.
+                @test_throws ErrorException LiveObservationEvidence._with_forecast_log_lock(
+                    alias; timeout_sec=0.0, stale_after_sec=0.02,
+                ) do
+                    :must_not_enter
+                end
+                @test isfile(path * ".lock")
+                @test _with_forecast_log_lock(() -> :independent, path * ".other"; timeout_sec=0.0) == :independent
+                :first
+            end
+            @test result == :first
+            @test !ispath(path * ".lock")
+            @test_throws ArgumentError _with_forecast_log_lock(path; timeout_sec=0.0) do
+                throw(ArgumentError("writer failed"))
+            end
+            @test _with_forecast_log_lock(() -> :again, path; timeout_sec=0.0) == :again
+        end
+    end
+
     @testset "C0-6e: a live foreign owner past the staleness horizon is reclaimed" begin
         # PID-reuse shape: the lock names this process — a live, local PID that is not a forecast
         # daemon — exactly as a lock left by a SIGKILLed daemon whose PID was later recycled would.
