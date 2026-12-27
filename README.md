@@ -31,7 +31,6 @@ A new storm forecast service is being built. These parts of it already work on t
 
 - **Storm forecast** (`StormForecaster`). It forecasts Dst for each of the next seven hours, with ranges and the chances of
   storm classes. See [the method](docs/src/storm-forecaster.md).
-  Its trained parameters follow after the final training. Until then it runs on its storm equation alone.
 - **Present storm level** (`DstNow`). It estimates the storm index Dst of this moment from the minute values of a few magnetic
   observatories, one to two hours before a settled value is published. See
   [the method and its tests](docs/src/present-storm-level.md).

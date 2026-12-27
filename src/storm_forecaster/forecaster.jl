@@ -6,8 +6,9 @@ const HIGHEST_DST_NT = 100.0
 "Values of Dst [nT] for which every forecast gives the probability that the index falls to them or lower."
 const STORM_LEVELS_NT = (-50.0, -100.0, -200.0, -300.0)
 const LEVEL_ERROR_LEARNED_NT = 4.0                      # the training holds start values with a standard error of up to about this much
-const DEFAULT_EQUATION = StormEquation(11.5, 6.97, 4.66, 0.242, 9.41, 1.52, 50.0, 0.268, 0.0543, 80.0, 2.4)
-const DEFAULT_OPINION = SecondOpinion(1.07, -100.0, 0.8, -297.0)
+# Equation-only forecasts use the ordinary development fit in deploy/storm_forecaster.
+const DEFAULT_EQUATION = StormEquation(11.28624554994727, 6.893429234921793, 4.61845720862135, 0.23173940953082786, 9.250042655293534, 1.5589468464202305, 50.0, 0.2727832126916238, 0.05444664518421056, 80.0, 2.4)
+const DEFAULT_OPINION = SecondOpinion(1.2202, -100.0, 0.8, -297.0)
 
 """
     StormModel
@@ -131,7 +132,7 @@ uncertain as this. It lasts for all hours: a wrong start value is usually wrong 
 unlearned_level_error(known::KnownUntil) = isfinite(known.level_error) ? sqrt(max(known.level_error^2 - LEVEL_ERROR_LEARNED_NT^2, 0.0)) : 0.0
 
 # standard error that an old or missing start value adds to the equations alone (training years, research/fallback_errors.py)
-const OLD_LEVEL_NT, OLD_LEVEL_HOURS, UNSEEN_WIND_NT, NO_LEVEL_NT = 4.1, 2.7, 1.6, 8.0
+const OLD_LEVEL_NT, OLD_LEVEL_HOURS, UNSEEN_WIND_NT, NO_LEVEL_NT = 4.2, 3.0, 1.6, 8.0
 "The same for a start value that is `hours` hours old, when the wind of `unseen` of these hours is not known either. Only the ranges without trees need it, the trained ones see the ages of the data."
 old_level_error(hours::Real, unseen::Real) = hypot(OLD_LEVEL_NT * sqrt(1 - exp(-hours / OLD_LEVEL_HOURS)), UNSEEN_WIND_NT * unseen)
 function old_level_error(s::IssueState)
@@ -194,7 +195,7 @@ end
 
 # errors of the equation alone with relaxing wind in units of storm_size (training years, research/fallback_errors.py)
 const EQUATION_ONLY_PROBABILITIES = [0.05, 0.25, 0.5, 0.75, 0.95]
-const EQUATION_ONLY_ERRORS = [-2.48, -0.96, -0.22, 0.48, 1.7]
+const EQUATION_ONLY_ERRORS = [-2.47, -0.96, -0.21, 0.48, 1.71]
 
 "Distribution of the index for one target around the forecast `value` with errors in units of `size_nt`; `width` stretches it around its median. The trees see the depth of the forecast below the `zero` level and its change from the present `level`."
 function error_distribution(m::StormModel, x::AbstractVector{Float32}, target::Int, value::Float64, zero::Float64, level::Float64, size_nt::Float64, width::Float64=1.0)

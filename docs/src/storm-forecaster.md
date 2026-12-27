@@ -127,9 +127,8 @@ julia> size(f.odds)                                  # -50, -100, -200, -300 nT 
 (4, 8)
 ```
 
-The package does not hold the trained parameters yet. They follow after the final training. This page describes the complete method, and the
-example above uses the storm equation alone, which needs no files. Its ranges grow with the age of the storm level, and with the hours for which
-the wind is missing as well.
+The trained model is loaded with `S.load_storm_model("deploy/storm_forecaster")`. The equation alone needs no files. The trained ranges know how old the data are. The equation alone has a simpler rule: its ranges
+grow with the age of the storm level, and with the hours for which the wind is missing as well.
 
 ```@docs
 SolarSINDy.StormForecaster
@@ -149,13 +148,31 @@ SolarSINDy.StormForecaster.range_widths
 SolarSINDy.StormForecaster.learn!
 ```
 
+## Development results
+
+The included model was trained on the 1995–2013 archive. Its last training issue was in December 2013.
+For the 52,088 common development hours in 2014–2019 the root mean square errors were 2.42 nT at one hour and
+8.18 nT at seven hours. The earlier mixture gave 3.49 and 9.66 nT on the same hours.
+
+Strong storms remain difficult. With inputs as received and outcomes at or below −100 nT, the model gave
+46.65 and 52.19 nT at six and seven hours. The O'Brien–McPherron equation with predicted wind gave 46.48 and
+51.88 nT. Across 14 archive storms reaching −100 nT, the mean continuous warning was 1.64 hours, against
+2.50 hours for the Burton equation with predicted wind. Both gave 11 false warnings.
+
+These results describe model development. The operational monitor still uses the earlier mixture.
+
 ## Training
 
 `research/storm_forecaster/` holds the programs that train and test the model. Its README gives the data they need and their order.
 
 ## Conditions of use
 
-The model is fitted to the indices Dst and SYM-H. The World Data Center for Geomagnetism in Kyoto, which makes both, allows the scientific use of its
-indices and excludes commercial applications. A company should therefore ask the centre before it uses the model. The solar wind data come from
+The model and the archived test case use [Dst](https://doi.org/10.17593/14515-74000) and
+[SYM-H](https://doi.org/10.14989/267216) from the World Data Center for Geomagnetism, Kyoto.
+The [data terms](https://wdc.kugi.kyoto-u.ac.jp/wdc/Sec3.html) allow scientific use and exclude commercial applications
+of the indices. Contact the centre before using real-time quick-look data in publications or presentations.
+The centre gives [citation instructions](https://wdc.kugi.kyoto-u.ac.jp/wdc/cresample.html).
+
+The solar wind data come from
 NASA and NOAA and are in the public domain. The page on the present storm level states [the conditions for the data of the
 observatories](present-storm-level.md#Conditions-of-use-of-the-data).

@@ -94,6 +94,8 @@ lie on the other side of a threshold of a tree. The program proves for each larg
 
 Eighty-four mistakes were planted in the module, one at a time. The tests notice each of them.
 
+`test/test_stored_storm.jl` checks the model manifest and repeats nine forecasts from 13 to 16 April 2015 against the training program.
+
 ## Audit of 22 December 2026
 
 Tests added, each of which fails on the code before its fix: observed Dst lags

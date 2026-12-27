@@ -615,7 +615,7 @@ end
         unit(k, f=f, w=w) = sqrt((2.2 + 0.45k)^2 + (1.3w[k])^2 + (0.45w[7])^2 + (0.5 * (f.equation[k] - f.level))^2 + (0.07 * (f.equation[k] - z))^2)
         @test all(>(0), w) && w[7] > 5
         @test all(k -> isapprox(f.median[k], f.hourly[k] + 0.5unit(k)) && isapprox(f.low[k], f.hourly[k] - 2.5unit(k)) && isapprox(f.high[k], f.hourly[k] + 2unit(k)), 1:7)
-        @test all(k -> isapprox(e.high[k] - e.hourly[k], 1.7unit(k, e, zeros(8))) && isapprox(e.low[k] - e.hourly[k], -2.48unit(k, e, zeros(8))), 1:7)        # without drawn winds their spread counts as zero
+        @test all(k -> isapprox(e.high[k] - e.hourly[k], 1.71unit(k, e, zeros(8))) && isapprox(e.low[k] - e.hourly[k], -2.47unit(k, e, zeros(8))), 1:7)        # without drawn winds their spread counts as zero
         @test all(f.odds[i, 8] >= maximum(f.odds[i, 1:7]) for i in 1:4) && issorted(f.odds[:, 3]; rev=true)
         @test f.odds[:, 8] == [SF.chance_of_lowest(f, level) for level in SF.STORM_LEVELS_NT] && issorted([SF.chance_of_lowest(f, level) for level in -400:10:50])
         # the limits of the lowest hour agree with its chances and never lie above those of a single hour, whatever the widths of the ranges
@@ -657,9 +657,9 @@ end
 
 @testset "ranges from an old start value" begin
     # Without the trees the ranges grow with the age of the storm level, and with the hours in which neither the level nor the wind was known.
-    @test SF.old_level_error(0, 0) == 0 && SF.old_level_error(1e6, 0) ≈ 4.1 && SF.old_level_error(2.7log(4), 0) ≈ 4.1sqrt(0.75) && SF.old_level_error(2.7log(4), 2) ≈ sqrt(4.1^2 * 0.75 + 3.2^2)
+    @test SF.old_level_error(0, 0) == 0 && SF.old_level_error(1e6, 0) ≈ 4.2 && SF.old_level_error(3.0log(4), 0) ≈ 4.2sqrt(0.75) && SF.old_level_error(3.0log(4), 2) ≈ sqrt(4.2^2 * 0.75 + 3.2^2)
     h = history(sample_history()); issue = 60 * 24 * 37 + 360; k = SF.known_at(issue); half(d) = (SF.quantile_of(d, 0.95) - SF.quantile_of(d, 0.05)) / 2 / 1.6448536269514722; plain = SF.equation_only_model(Q0)
-    lost = 999; known(index, dst, wind) = SF.KnownUntil(k.field - 12wind, k.plasma - 12wind, index == lost ? SF.NO_DATA : k.index - 12index, dst == lost ? SF.NO_HOUR : k.hour - dst); grown(hours) = 4.1sqrt(1 - exp(-hours / 2.7))
+    lost = 999; known(index, dst, wind) = SF.KnownUntil(k.field - 12wind, k.plasma - 12wind, index == lost ? SF.NO_DATA : k.index - 12index, dst == lost ? SF.NO_HOUR : k.hour - dst); grown(hours) = 4.2sqrt(1 - exp(-hours / 3.0))
     trained = mktempdir(folder -> (small_model(folder); SF.load_storm_model(folder)))
     # Either the index or the hourly value is enough to know the level. An index without any hourly value is not, because nothing ties it to the scale of Dst.
     for (index, dst, wind, more) in ((1, 1, 0, grown(1)), (5, 5, 3, hypot(grown(5), 4.8)), (2, 2, 6, hypot(grown(2), 3.2)), (30, 30, 0, 8.0), (lost, lost, 0, 8.0), (lost, 3, 0, grown(3)), (3, 20, 0, grown(3)), (0, lost, 0, 8.0)), m in (plain, trained)
@@ -711,5 +711,11 @@ end
     f = shifted(-2500, issue); @test f.level == f.hourly[1] == SF.LOWEST_DST_NT && all(>=(SF.LOWEST_DST_NT), f.low)
     f = shifted(400, 60 * 24 * 30); @test f.level == SF.HIGHEST_DST_NT && all(<=(SF.HIGHEST_DST_NT), f.high)
     @test shifted(-9000, issue).level == shifted(3000, issue).level && -300 < shifted(3000, issue).level < -50
+end
+
+include("test_stored_storm.jl")
+@testset "training versus Julia on a stored storm" begin
+    check_storm_fixture(SF, joinpath(@__DIR__, "reference", "storm_forecaster"),
+                        joinpath(@__DIR__, "..", "deploy", "storm_forecaster"))
 end
 end
