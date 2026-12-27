@@ -387,7 +387,7 @@ function keep(folder, name, text, problems)
     (folder === nothing || !(text isa AbstractString)) && return
     try
         path = joinpath(mkpath(folder), name)
-        write(path * ".part", text); mv(path * ".part", path; force=true)
+        write(path * ".part", text); Base.Filesystem.rename(path * ".part", path)
     catch err
         err isa InterruptException && rethrow()
         push!(problems, "$name could not be kept: $(reason(err))")

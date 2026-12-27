@@ -204,16 +204,37 @@ function save_corrector(path, c::Corrector)
         for ((s, d), v) in sort!(collect(c.shift); by=first); println(io, "shift ", s, ' ', Int(d), ' ', v); end
         for ((s, t), (d, u)) in sort!(collect(c.waiting); by=first); println(io, "open ", s, ' ', t, ' ', Int(d), ' ', u); end
     end
-    mv(path * ".part", path; force=true)
+    Base.Filesystem.rename(path * ".part", path)
 end
 "Read what `save_corrector` has written: the learned shifts and the forecasts without an outcome yet."
 function load_corrector(path)
-    lines = readlines(path); lines[1] == "ground-rate-corrector 1" || error("$path is not a corrector file of this version")
-    c = Corrector(parse(Float64, lines[2]), Dict{Tuple{String,Bool},Float64}(), Dict{Tuple{String,DateTime},Tuple{Bool,Float64}}())
-    for l in lines[3:end]
-        p = split(l)
-        if p[1] == "shift"; v = parse(Float64, p[4]); isfinite(v) || error("$path holds a shift that is no number"); c.shift[(String(p[2]), p[3] == "1")] = bounded(v)
-        else c.waiting[(String(p[2]), DateTime(p[3]))] = (p[4] == "1", parse(Float64, p[5])); end
+    lines = readlines(path)
+    length(lines) >= 2 && lines[1] == "ground-rate-corrector 1" || error("$path has an invalid ground correction header")
+    rate = tryparse(Float64, lines[2])
+    rate !== nothing && isfinite(rate) && rate > 0 || error("$path has an invalid correction rate")
+    c = Corrector(rate, Dict{Tuple{String,Bool},Float64}(), Dict{Tuple{String,DateTime},Tuple{Bool,Float64}}())
+    for i in 3:length(lines)
+        fields = split(lines[i])
+        invalid() = error("invalid ground correction record in $path at line $i")
+        isempty(fields) && invalid()
+        shift = fields[1] == "shift"
+        (shift || fields[1] == "open") && length(fields) == (shift ? 4 : 5) || invalid()
+        station = String(fields[2])
+        station in STATIONS && fields[end-1] in ("0", "1") || invalid()
+        disturbed = fields[end-1] == "1"
+        value = tryparse(Float64, fields[end])
+        value !== nothing && isfinite(value) || invalid()
+        if shift
+            key = (station, disturbed)
+            haskey(c.shift, key) && invalid()
+            c.shift[key] = bounded(value)  # older versions saved shifts without bounds
+        else
+            stamp = tryparse(DateTime, fields[3])
+            stamp !== nothing && value >= 0 || invalid()
+            key = (station, stamp)
+            haskey(c.waiting, key) && invalid()
+            c.waiting[key] = (disturbed, value)
+        end
     end
     return c
 end

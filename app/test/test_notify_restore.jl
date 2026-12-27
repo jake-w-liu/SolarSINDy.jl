@@ -1,3 +1,25 @@
+@testset "saving an alert preserves an existing directory" begin
+    mktempdir() do directory
+        path = joinpath(directory, "state")
+        marker = joinpath(mkdir(path), "example")
+        write(marker, "existing")
+        reset_notify!()
+        try
+            _SEEN_DATA[] = true
+            @test_logs (:warn, r"could not persist alert state") _persist_alert_state(path, 3, false)
+            @test isfile(marker) && read(marker, String) == "existing"
+            @test !_SEEN_DATA_PERSISTED[]
+            file = joinpath(directory, "alert.json")
+            _persist_alert_state(file, 3, false)
+            _persist_alert_state(file, 2, true)
+            state = JSON.parse(read(file, String))
+            @test state.level == 2 && state.stale && _SEEN_DATA_PERSISTED[]
+        finally
+            reset_notify!()
+        end
+    end
+end
+
 @testset "alert restoration waits for complete persisted state" begin
     mktempdir() do directory
         path = joinpath(directory, "alert-state.json")

@@ -182,6 +182,14 @@ end
     folder, problems = mktempdir(), String[]
     LiveInputs.keep(folder, "a.txt", "text", problems); LiveInputs.keep(nothing, "b.txt", "text", problems); LiveInputs.keep(folder, "c.txt", ErrorException("x"), problems)
     @test readdir(folder) == ["a.txt"] && isempty(problems)
+    LiveInputs.keep(folder, "a.txt", "updated", problems)
+    @test read(joinpath(folder, "a.txt"), String) == "updated" && isempty(problems)
+    blocked = mkdir(joinpath(folder, "blocked"))
+    marker = joinpath(blocked, "example")
+    write(marker, "existing")
+    failures = String[]
+    LiveInputs.keep(folder, "blocked", "new", failures)
+    @test length(failures) == 1 && isfile(marker) && read(marker, String) == "existing"
     LiveInputs.keep(joinpath(folder, "a.txt"), "d.txt", "text", problems); @test length(problems) == 1      # a place where nothing can be written is named and costs nothing else
 end
 

@@ -243,6 +243,42 @@ table(file) = [split(l, ',') for l in readlines(joinpath(HERE, file))[2:end]]
         p = tempname(); write(p, "ground-rate-corrector 1\n0.005\nshift FRD 0 -3.2\nshift FRD 1 7.5\nshift BOU 0 0.25\n"); d = load_corrector(p)
         @test d.shift == Dict(("FRD", false) => -0.1, ("FRD", true) => 1.0, ("BOU", false) => 0.25); write(p, "ground-rate-corrector 1\n0.005\nshift FRD 0 NaN\n"); @test_throws ErrorException load_corrector(p); rm(p)
     end
+    @testset "the ground correction rejects malformed restart records" begin
+        mktempdir() do folder
+            p = joinpath(folder, "correction.txt")
+            function state(rows; rate="0.005")
+                write(p, "ground-rate-corrector 1\n", rate, "\n", rows)
+                return load_corrector(p)
+            end
+            stamp = "2026-01-01T00:05:00"
+            opened = "open BOU $stamp 1 12.5\n"
+            restored = state("shift BOU 0 0.1\r\n" * opened)
+            @test restored.shift[("BOU", false)] == 0.1
+            blocked = mkdir(joinpath(folder, "blocked"))
+            marker = joinpath(blocked, "example")
+            write(marker, "existing")
+            @test_throws Base.IOError save_corrector(blocked, restored)
+            @test isfile(marker) && read(marker, String) == "existing"
+            save_corrector(p, restored)
+            @test load_corrector(p).waiting == restored.waiting
+            @test restored.waiting[("BOU", DateTime(stamp))] == (true, 12.5)
+            for v in ("0", "-1", "Inf", "NaN", "absent")
+                @test_throws ErrorException state(""; rate=v)
+            end
+            for text in ("shift BOU 2 0.1", "shift XYZ 0 0.1", "shift BOU 0 0.1 extra",
+                         "shift BOU 0 0.1\nshift BOU 0 0.2", "shift BOU 1", "shift BOU 0 x",
+                         "other BOU $stamp 1 12.5", "open XYZ $stamp 0 2", "open BOU $stamp 2 2",
+                         "open BOU $stamp 0 -1", "open BOU $stamp 0 Inf", "open BOU $stamp 1 NaN",
+                         "open BOU $stamp 0 2 extra", "open BOU tomorrow 0 2", "open BOU $stamp 1",
+                         opened * "open BOU $stamp 0 2", "")
+                @test_throws ErrorException state(text * "\n")
+            end
+            write(p, "ground-rate-corrector 1\n")
+            @test_throws ErrorException load_corrector(p)
+            write(p, "")
+            @test_throws ErrorException load_corrector(p)
+        end
+    end
     @testset "rules that a planted mistake had passed" begin
         # Every field swings by `a` nT from minute to minute, so its rate is `a` nT/min in every minute.
         swing(a, n) = [isodd(k) ? 1000.0 + a : 1000.0 for k in 1:n]; flat(n) = fill(5000.0, n); others = ("NEW", "FRD", "TUC", "BSL")

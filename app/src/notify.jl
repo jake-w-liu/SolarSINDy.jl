@@ -201,7 +201,7 @@ function _persist_alert_state(state_path::AbstractString, level::Int, stale::Boo
                              raised_inputs = _raised_levels(),
                              updated_utc = string(now(UTC)) * "Z"))
         end
-        mv(tmp, state_path; force = true)
+        Base.Filesystem.rename(tmp, state_path)
         seen && (_SEEN_DATA_PERSISTED[] = true)
     catch e
         e isa InterruptException && rethrow()
