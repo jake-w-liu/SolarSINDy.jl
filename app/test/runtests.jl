@@ -3892,6 +3892,10 @@ esac
         prior_dbdt = lock(_DBDT_LOCK) do
             (copy(_DBDT_CACHE), copy(_DBDT_REFRESH_TASKS))
         end
+        network_key = Tuple(unique(NET_STATIONS))
+        prior_network = lock(_NET_LOCK) do
+            (copy(_NET_CACHE), copy(_NET_REFRESH_TASKS))
+        end
         try
             # Formatting depends on the local forecast, not live NOAA/USGS responses.
             # Keep the real endpoint deterministic and leave no fetch running at process exit.
@@ -3902,6 +3906,12 @@ esac
                 for station in ("FRD", "CMO")
                     _DBDT_CACHE[(station, 120)] = (time(), (station=station, available=false))
                 end
+            end
+            # Two unavailable preferred stations trigger a lookup of the entire
+            # network. Supply that result locally as well.
+            offline_network = (time(), NamedTuple[])
+            lock(_NET_LOCK) do
+                _NET_CACHE[network_key] = offline_network
             end
             response = make_handler(path)(HTTP.Request("GET", "/api/alerts"))
             @test response.status == 200
@@ -3915,6 +3925,10 @@ esac
             @test lock(_DBDT_LOCK) do
                 _DBDT_REFRESH_TASKS == prior_dbdt[2]
             end
+            @test lock(_NET_LOCK) do
+                _NET_REFRESH_TASKS == prior_network[2] &&
+                    get(_NET_CACHE, network_key, nothing) === offline_network
+            end
         finally
             lock(_SWPC_LOCK) do
                 _SWPC_CACHE[] = prior_swpc[1]
@@ -3922,6 +3936,10 @@ esac
             lock(_DBDT_LOCK) do
                 empty!(_DBDT_CACHE)
                 merge!(_DBDT_CACHE, prior_dbdt[1])
+            end
+            lock(_NET_LOCK) do
+                empty!(_NET_CACHE)
+                merge!(_NET_CACHE, prior_network[1])
             end
             _LOG_CACHE[] = nothing
             rm(dir; recursive=true, force=true)
