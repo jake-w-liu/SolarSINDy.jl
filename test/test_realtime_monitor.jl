@@ -34,9 +34,75 @@ using Sockets
         @test current === refreshed
         current = SolarSINDy._refresh_dst_feed(current, () -> error("transient"))
         @test current === refreshed
+        @test SolarSINDy._refresh_dst_feed(current, () -> (DateTime[], Float64[])) === refreshed
+        @test SolarSINDy._refresh_dst_feed(current, () -> ([DateTime(2025)], [-8.])) === refreshed
+        @test SolarSINDy._refresh_dst_feed(current, () -> (current[1], [NaN])) === refreshed
+        revised = (current[1], [-41.])
+        @test SolarSINDy._refresh_dst_feed(current, () -> revised) === revised
         @test_throws InterruptException SolarSINDy._refresh_dst_feed(
             current, () -> throw(InterruptException()),
         )
+    end
+
+    @testset "HTTP success with unusable measurements still retries" begin
+        good = """[{"time_tag":"2019-01-01T00:01:00","active":true,"overall_quality":0,
+                     "bz_gsm":-4,"proton_speed":430,"proton_density":5},
+                    {"time_tag":"2019-01-01T00:00:00","active":true,"overall_quality":1,
+                     "bz_gsm":-50,"proton_speed":950,"proton_density":30}]"""
+        for fetch in (fetch_swpc_mag, fetch_swpc_plasma)
+            calls = String[]
+            function answer(url; kwargs...)
+                push!(calls, url)
+                (; status=200, body=url == "mirror" ? good : "[{},{}]")
+            end
+            result = fetch(; url="primary", fallback_url="mirror", http_get=answer,
+                           max_retries=2, retry_delay_sec=0)
+            @test calls == ["primary", "primary", "mirror"]
+            @test result.time_tag == [DateTime(2019, 1, 1, 0, 1)]
+            @test_throws ArgumentError fetch(; http_get=answer, retry_delay_sec=NaN)
+            @test length(calls) == 3
+        end
+        n = Ref(0)
+        function dst_answer(url; kwargs...)
+            n[] += 1
+            bad = """[{"time_tag":"2019-01-01T00:00:00","dst":9999},null]"""
+            ok = """[null,0,{"time_tag":"2019-01-01T00:00:00","dst":-25}]"""
+            return (; status=200, body=n[] == 1 ? bad : ok)
+        end
+        @test fetch_swpc_dst(; http_get=dst_answer, max_retries=2, retry_delay_sec=0) ==
+              ([DateTime(2019)], [-25.])
+        @test n[] == 2
+        @test_throws ErrorException fetch_swpc_dst(; http_get=(u; kw...) -> (; status=200, body="[{},{}]"),
+                                                   max_retries=1)
+    end
+
+    @testset "Duplicate or reversed samples cannot change hourly coverage or transit" begin
+        t = DateTime(2019)
+        function inputs(times)
+            n = length(times)
+            return (DataFrame(time_tag=times, speed=fill(400., n), density=fill(4., n)),
+                    DataFrame(time_tag=times, bz_gsm=fill(-20., n), by_gsm=fill(-2., n)))
+        end
+        # A repeated packet cannot meet the ten-sample coverage threshold.
+        p, m = inputs(vcat(fill(t, 10), t + Hour(1)))
+        @test_throws ArgumentError fetch_realtime_solar_wind(; plasma=p, mag=m)
+        p, m = inputs([t+Minute(i) for i in 0:10:180])
+        p.speed[2:2:end] .= 1000.
+        m.bz_gsm .= 1:nrow(m)
+        run(x, y) = fetch_realtime_solar_wind(; plasma=x, mag=y, min_hourly_samples=1,
+                                             propagate_l1_to_earth=true)
+        a = run(p, m)
+        @test a[1].Bz == [3., 5.5, 11.5, 15.75]  # 62.5 or 25 minutes to Earth
+        for (x, y) in ((p, reverse(m)), (reverse(p), m), (vcat(p, p[1:3, :]), vcat(m, m[8:10, :])))
+            before = (copy(x), copy(y))
+            b = run(x, y)
+            @test isequal(b[1].Bz, a[1].Bz) && isequal(b[1].V, a[1].V) && b[2:end] == a[2:end]
+            @test isequal(before, (x, y))
+        end
+        # Two disagreeing readings with one timestamp have no unique value.
+        conflicting = vcat(m, m[2:2, :])
+        conflicting.bz_gsm[end] = -99.
+        @test isequal(run(p, conflicting)[1].Bz, run(p, m[Not(2), :])[1].Bz)
     end
 
     @testset "A/B: fetch_realtime_solar_wind performs hourly averaging and interpolation" begin

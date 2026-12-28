@@ -25,7 +25,14 @@ end
 
 function _refresh_dst_feed(previous, fetch::Function=fetch_swpc_dst)
     return try
-        fetch()
+        next = fetch()
+        times, values = next
+        isempty(times) && return previous
+        length(times) == length(values) && all(isfinite, values) || return previous
+        if previous !== nothing && !isempty(previous[1]) && maximum(times) < maximum(previous[1])
+            return previous
+        end
+        next
     catch error_value
         error_value isa InterruptException && rethrow()
         previous

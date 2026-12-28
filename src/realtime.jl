@@ -81,8 +81,11 @@ function _fetch_swpc_json(url::String;
                           max_retries::Int=DEFAULT_SWPC_MAX_RETRIES,
                           retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
                           http_get::Function=HTTP.get,
+                          decode::Function=identity,
                           fallback_url::Union{Nothing,String}=nothing)
     max_retries >= 1 || throw(ArgumentError("max_retries must be >= 1"))
+    isfinite(retry_delay_sec) && retry_delay_sec >= 0 ||
+        throw(ArgumentError("retry_delay_sec must be finite and nonnegative"))
 
     # Opt-in secondary vendor: only when fallback_url is supplied do we try a second
     # source after the primary exhausts its retries. Default nothing => unchanged behavior.
@@ -98,8 +101,10 @@ function _fetch_swpc_json(url::String;
                 # `allownan` reads this non-standard form, and the physical bounds of the fields
                 # below still reject every non-finite driver before it reaches a model.
                 raw = JSON.parse(String(getproperty(resp, :body)); allownan=true)
-                length(raw) >= 2 || error("response has no data rows")
-                return raw
+                raw isa AbstractVector && length(raw) >= 2 || error("response has no data rows")
+                # An HTTP 200 can be an outage, e.g. every row is a fill
+                # value. Validate before consuming the retry/fallback budget.
+                return decode(raw)
             catch e
                 e isa InterruptException && rethrow()
                 last_error = e
@@ -156,6 +161,30 @@ _rtsw_time(obj) =
     (obj isa AbstractDict && haskey(obj, :time_tag)) ?
     _parse_swpc_time(String(string(obj[:time_tag]))) : nothing
 
+# Older feeds omit the flag. An explicit bad or unreadable flag takes
+# precedence over a plausible-looking measurement on the active craft.
+_rtsw_usable(obj) = _rtsw_active(obj) &&
+    (!haskey(obj, :overall_quality) || _rtsw_num(obj, :overall_quality) == 0)
+
+# Coverage counts distinct measurements before propagation. Identical
+# retransmissions count once. Omit a conflicting timestamp altogether.
+function _ordered_measurements(data::DataFrame)
+    rows = issorted(data.time_tag) ? data : sort(data, :time_tag)
+    times = rows.time_tag
+    all(i -> times[i] != times[i-1], 2:length(times)) && return rows
+    keep = trues(length(times))
+    first = 1
+    for i in 2:length(times)
+        if times[i] == times[first]
+            keep[i] = false
+            isequal(rows[first, :], rows[i, :]) || (keep[first] = false)
+        else
+            first = i
+        end
+    end
+    return rows[keep, :]
+end
+
 """
     fetch_swpc_plasma(; url=SWPC_PLASMA_URL, max_retries=3)
 
@@ -169,15 +198,19 @@ function fetch_swpc_plasma(; url::String=SWPC_PLASMA_URL,
                              retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
                              http_get::Function=HTTP.get,
                              fallback_url::Union{Nothing,String}=nothing)
-    raw = _fetch_swpc_json(url;
+    return _fetch_swpc_json(url;
+        decode=_swpc_plasma_rows,
         max_retries=max_retries,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
         fallback_url=fallback_url,
     )
+end
+
+function _swpc_plasma_rows(raw)
     time_tag = DateTime[]; density = Float64[]; speed = Float64[]; temperature = Float64[]
     for obj in raw
-        _rtsw_active(obj) || continue
+        _rtsw_usable(obj) || continue
         t = _rtsw_time(obj); t === nothing && continue
         V = _rtsw_num(obj, :proton_speed; lo=50.0, hi=5.0e3)
         n = _rtsw_num(obj, :proton_density; lo=0.0, hi=1.0e3)
@@ -185,9 +218,8 @@ function fetch_swpc_plasma(; url::String=SWPC_PLASMA_URL,
         push!(time_tag, t); push!(speed, V); push!(density, n)
         push!(temperature, _rtsw_num(obj, :proton_temperature; lo=0.0, hi=1.0e9))
     end
-    isempty(time_tag) && error("RTSW wind feed returned no active physically-valid rows")
-    df = DataFrame(; time_tag, density, speed, temperature)
-    sort!(df, :time_tag)                                 # RTSW is newest-first; downstream expects ascending
+    df = _ordered_measurements(DataFrame(; time_tag, density, speed, temperature))
+    isempty(df) && error("RTSW wind feed returned no active physically-valid rows")
     return df
 end
 
@@ -205,15 +237,19 @@ function fetch_swpc_mag(; url::String=SWPC_MAG_URL,
                           retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
                           http_get::Function=HTTP.get,
                           fallback_url::Union{Nothing,String}=nothing)
-    raw = _fetch_swpc_json(url;
+    return _fetch_swpc_json(url;
+        decode=_swpc_mag_rows,
         max_retries=max_retries,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
         fallback_url=fallback_url,
     )
+end
+
+function _swpc_mag_rows(raw)
     time_tag = DateTime[]; bx_gsm = Float64[]; by_gsm = Float64[]; bz_gsm = Float64[]; bt = Float64[]
     for obj in raw
-        _rtsw_active(obj) || continue
+        _rtsw_usable(obj) || continue
         t = _rtsw_time(obj); t === nothing && continue
         bz = _rtsw_num(obj, :bz_gsm; lo=-1.0e3, hi=1.0e3)
         isfinite(bz) || continue                          # Bz is the primary southward driver
@@ -222,9 +258,8 @@ function fetch_swpc_mag(; url::String=SWPC_MAG_URL,
         push!(by_gsm, _rtsw_num(obj, :by_gsm; lo=-1.0e3, hi=1.0e3))
         push!(bt, _rtsw_num(obj, :bt; lo=0.0, hi=1.0e3))
     end
-    isempty(time_tag) && error("RTSW mag feed returned no active physically-valid rows")
-    df = DataFrame(; time_tag, bx_gsm, by_gsm, bz_gsm, bt)
-    sort!(df, :time_tag)                                  # RTSW is newest-first; downstream expects ascending
+    df = _ordered_measurements(DataFrame(; time_tag, bx_gsm, by_gsm, bz_gsm, bt))
+    isempty(df) && error("RTSW mag feed returned no active physically-valid rows")
     return df
 end
 
@@ -248,11 +283,15 @@ function fetch_swpc_dst(; url::String=KYOTO_DST_JSON_URL,
                           max_retries::Int=DEFAULT_SWPC_MAX_RETRIES,
                           retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
                           http_get::Function=HTTP.get)
-    raw = _fetch_swpc_json(url;
+    return _fetch_swpc_json(url;
+        decode=_swpc_dst_rows,
         max_retries=max_retries,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
     )
+end
+
+function _swpc_dst_rows(raw)
     # The Kyoto Dst product is served as an array of OBJECTS with ISO-8601 timestamps,
     #   [{"time_tag":"2026-06-14T05:00:00","dst":-15}, ...],
     # NOT the header + array-of-arrays format the plasma/mag feeds use. Parse the object
@@ -266,7 +305,7 @@ function fetch_swpc_dst(; url::String=KYOTO_DST_JSON_URL,
             length(r) < 2 && continue
             String(string(r[1])) == "time_tag" && continue   # skip a header row if present
             tt = r[1]; dv = r[2]
-        else                                                  # object form
+        elseif r isa AbstractDict
             tt = get(r, :time_tag, get(r, "time_tag", nothing))
             dv = get(r, :dst, get(r, "dst", nothing))
         end
@@ -280,6 +319,7 @@ function fetch_swpc_dst(; url::String=KYOTO_DST_JSON_URL,
         push!(times, t)
         push!(dst, v)
     end
+    isempty(times) && error("Kyoto Dst feed returned no valid measurements")
     return times, dst
 end
 
@@ -465,7 +505,8 @@ Returns SolarWindData struct ready for forecasting.
 
 Data covers the last `hours` hours (default 7 days). An hour bin is treated as a
 measured hourly average only when it holds at least `min_hourly_samples` finite
-1-min samples for that driver; sparser bins are left as gaps (NaN) so a
+1-min samples with distinct measurement times for that driver. Conflicting duplicates
+are omitted before propagation. Sparser bins are left as gaps (NaN) so a
 feed-brownout hour is interpolated or refused rather than served as a one-minute
 "average". Pass `min_hourly_samples=1` to reproduce the pre-gate averaging (used
 by fixtures that inject coarse synthetic series).
@@ -513,6 +554,10 @@ function fetch_realtime_solar_wind(; hours::Int=168,
         throw(ArgumentError("plasma data is missing required columns"))
     all(col -> col in propertynames(mag_data), required_mag) ||
         throw(ArgumentError("magnetic-field data is missing required columns"))
+    # Callers can inject newest-first tables. The nearest-plasma walk
+    # needs both raw time axes in ascending order.
+    plasma === nothing || (plasma_data = _ordered_measurements(plasma_data))
+    mag === nothing || (mag_data = _ordered_measurements(mag_data))
     nrow(plasma_data) >= 1 || throw(ArgumentError("plasma data is empty"))
     nrow(mag_data) >= 1 || throw(ArgumentError("magnetic-field data is empty"))
     # Observed Dst lookup for anchoring (hour-keyed). When absent, the
