@@ -80,6 +80,11 @@ struct KnownUntil
     index::Int
     hour::Int
     level_error::Float64
+    function KnownUntil(field::Integer, plasma::Integer, index::Integer, hour::Integer, level_error::Real)
+        sd = Float64(level_error)
+        isfinite(sd) && sd >= 0 || throw(ArgumentError("level_error must be a finite, nonnegative standard error in nT"))
+        return new(field, plasma, index, hour, sd)
+    end
 end
 KnownUntil(field::Integer, plasma::Integer, index::Integer, hour::Integer) = KnownUntil(field, plasma, index, hour, 0.0)
 
@@ -91,6 +96,8 @@ for every finished hour.
 """
 function known_at(issue::Integer; wind_delay::Integer=5, plasma_delay::Integer=wind_delay,
                   index_delay::Integer=5, dst_delay_hours::Integer=0, level_error::Real=0.0)
+    all(>=(0), (wind_delay, plasma_delay, index_delay, dst_delay_hours)) ||
+        throw(ArgumentError("observation delays must be nonnegative"))
     return KnownUntil(fld(issue - wind_delay, 5), fld(issue - plasma_delay, 5), fld(issue - index_delay, 5),
                       fld(issue, 60) - 1 - dst_delay_hours, level_error)
 end

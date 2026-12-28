@@ -210,7 +210,14 @@ const EQUATION_ONLY_ERRORS = [-2.47, -0.96, -0.21, 0.48, 1.71]
 "Distribution of the index for one target around the forecast `value` with errors in units of `size_nt`; `width` stretches it around its median. The trees see the depth of the forecast below the `zero` level and its change from the present `level`."
 function error_distribution(m::StormModel, x::AbstractVector{Float32}, target::Int, value::Float64, zero::Float64, level::Float64, size_nt::Float64, width::Float64=1.0)
     if isempty(m.quantiles)
-        return ErrorDistribution(normal_quantile.(EQUATION_ONLY_PROBABILITIES), value .+ width * size_nt .* EQUATION_ONLY_ERRORS, 0.2)
+        # The median error of the equation alone is nonzero. Changing the
+        # width must leave that bias correction, and hence the median, fixed.
+        errors = EQUATION_ONLY_ERRORS
+        if width != 1.0
+            middle = errors[3]
+            errors = middle .+ width .* (errors .- middle)
+        end
+        return ErrorDistribution(normal_quantile.(EQUATION_ONLY_PROBABILITIES), value .+ size_nt .* errors, 0.2)
     end
     n = length(m.probabilities); q = Vector{Float64}(undef, n); inputs = vcat(x, Float32(value - zero), Float32(value - level))
     for i in 1:n; q[i] = m.quantiles[target, i](inputs); end

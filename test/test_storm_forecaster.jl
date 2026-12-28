@@ -568,6 +568,39 @@ end
     @test g.values ≈ 7 .+ 5 .* z && SF.with_added_error(d, 0) === d
 end
 
+@testset "Changing fallback width preserves the location of each forecast" begin
+    # For a -40 nT forecast with 10 nT scale, the fitted median error is -2.1 nT.
+    # Doubling distances from that median moves the endpoints by -22.6 and +19.2 nT.
+    m = SF.equation_only_model()
+    for width in (0.5, 1., 2.)
+        d = SF.error_distribution(m, Float32[], 1, -40., 0., 0., 10., width)
+        # The endpoint calculations involve only a few Float64 operations in nT.
+        @test SF.quantile_of(d, 0.50) ≈ -42.1 atol=1e-12
+        @test SF.quantile_of(d, 0.05) ≈ -42.1 - 22.6width atol=1e-12
+        @test SF.quantile_of(d, 0.95) ≈ -42.1 + 19.2width atol=1e-12
+    end
+    h = history(sample_history())
+    issue = 60 * 24 * 37
+    original = SF.forecast(m, h, issue)
+    changed = SF.forecast(m, h, issue; widths=fill(2., 8))
+    @test original.hourly == changed.hourly && original.lowest == changed.lowest
+    @test original.median == changed.median
+    @test all(changed.low .< original.low) && all(changed.high .> original.high)
+end
+
+@testset "Invalid timing and uncertainty cannot masquerade as good data" begin
+    for bad in (-1., NaN, Inf, -Inf)
+        @test_throws ArgumentError SF.known_at(60; level_error=bad)
+        @test_throws ArgumentError SF.KnownUntil(11, 11, 11, 0, bad)
+    end
+    for key in (:wind_delay, :plasma_delay, :index_delay, :dst_delay_hours)
+        @test_throws ArgumentError SF.known_at(60; key => -1)
+    end
+    control = SF.RangeControl()
+    @test_throws ArgumentError SF.learn!(control, 1, 10., -10., 0.)
+    @test control.log_width == zeros(8)
+end
+
 @testset "uncertain start values" begin
     # a start value that is more uncertain than any of the training widens the ranges of all hours
     s = sample_history(); h = history(s); m = SF.equation_only_model(Q0); issue = 60 * 24 * 37 + 360; f = SF.forecast(m, h, issue)

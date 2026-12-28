@@ -30,6 +30,7 @@ target and hour, when the outcome is known. A missing outcome changes nothing.
 """
 function learn!(c::RangeControl, target::Integer, low::Real, high::Real, outcome::Real)
     isfinite(outcome) && isfinite(low) && isfinite(high) || return c
+    low <= high || throw(ArgumentError("the lower bound exceeds the upper bound"))
     missed = !(low <= outcome <= high)
     c.log_width[target] = clamp(c.log_width[target] + RANGE_STEP * (missed - RANGE_MISS_SHARE), RANGE_LIMITS...)
     return c
