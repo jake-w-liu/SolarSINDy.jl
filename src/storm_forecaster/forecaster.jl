@@ -139,7 +139,12 @@ end
 Part of the standard error of the start value [nT] that the trained ranges do not contain, because the training has no start values as
 uncertain as this. It lasts for all hours: a wrong start value is usually wrong in its zero level.
 """
-unlearned_level_error(known::KnownUntil) = isfinite(known.level_error) ? sqrt(max(known.level_error^2 - LEVEL_ERROR_LEARNED_NT^2, 0.0)) : 0.0
+function unlearned_level_error(known::KnownUntil)
+    sd = known.level_error
+    # At this scale removing the learned variance cannot change a Float64.
+    sd >= sqrt(floatmax(Float64)) && return sd
+    return sqrt(max(sd^2 - LEVEL_ERROR_LEARNED_NT^2, 0.0))
+end
 
 # standard error that an old or missing start value adds to the equations alone (training years, research/fallback_errors.py)
 const OLD_LEVEL_NT, OLD_LEVEL_HOURS, UNSEEN_WIND_NT, NO_LEVEL_NT = 4.2, 3.0, 1.6, 8.0
@@ -168,6 +173,7 @@ end
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
 A start value that states a large standard error (`known.level_error`) widens the ranges of all hours.
+Widths and standard errors that yield indistinguishable or nonfinite quantile knots raise an `ArgumentError`.
 """
 function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace())

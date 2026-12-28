@@ -508,6 +508,28 @@ end
     r = records["ACE"]; @test r.bz[4] == -3 && isnan(r.by[5]) && r.field_good[4] && r.v[4] == 410 && !r.plasma_good[4] && r.plasma_sent[5] && !r.plasma_good[5] && records["SOLAR1"].v[4] == 400
     # the measured speeds were 0.974 and 0.976 of those of the archive, and ACE needs no factor
     @test isapprox(0.974 * SF.SPEED_SCALE["SOLAR1"], 1; atol=0.003) && isapprox(0.976 * SF.SPEED_SCALE["IMAP"], 1; atol=0.003) && !haskey(SF.SPEED_SCALE, "ACE")
+    # A parser returning ordinary JSON string keys must give the same arrays.
+    stringkeys(r) = Dict(String(k) => v for (k, v) in r)
+    string_records = Dict{String,SF.SensorRecords}()
+    @test SF.read_noaa_records!(string_records, stringkeys.(mag), stringkeys.(wind), origin, 60) == (4, 2)
+    @test keys(string_records) == keys(records)
+    for name in keys(string_records), key in fieldnames(SF.SensorRecords)
+        @test isequal(getfield(string_records[name], key), getfield(records[name], key))
+    end
+    @test SF.record_time("2026-12-22T00:03") == origin + Minute(3)
+    @test SF.record_time("2026-12-22T00:03:42.810Z") == origin + Minute(3)
+    @test SF.record_time("2026-12-22T02:03:00+02:00") == origin + Minute(3)
+    @test SF.record_time("2026-12-21T19:03:00-05:00") == origin + Minute(3)
+    for bad in ("2026-12-22T00:03junk", "2026-12-22T00:03:61", "2026-02-29T12:00",
+                "2026-12-22T00:03:00+35:00", "2026-12-22T00:03:00Z ", nothing)
+        @test isnothing(SF.record_time(bad))
+    end
+    edge = (source="ACE", time_tag="2026-12-22T00:00Z", overall_quality=0, bz_gsm=-4.)
+    @test SF.read_noaa_records!(records, [edge], [], origin, 60) == (1, 0)
+    @test records["ACE"].bz[1] == -4.
+    @test SF.read_noaa_records!(records, [merge(edge, (source="  ",))], [], origin, 60) == (0, 1)
+    @test_throws ArgumentError SF.read_noaa_records!(records, [], [], origin + Second(1), 60)
+    @test_throws DimensionMismatch SF.read_noaa_records!(records, [edge], [], origin, 61)
 end
 
 @testset "order of the spacecraft" begin
@@ -566,6 +588,16 @@ end
     # an independent error added to a normal distribution: the variances add, the median stays
     z = SF.normal_quantile.([0.01, 0.05, 0.5, 0.95, 0.99]); g = SF.with_added_error(SF.ErrorDistribution(z, 7 .+ 3 .* z, 0.0), 4)
     @test g.values ≈ 7 .+ 5 .* z && SF.with_added_error(d, 0) === d
+    for sd in (NaN, Inf, -1.)
+        @test_throws ArgumentError SF.with_added_error(d, sd)
+    end
+    for v in ([0.], [1., 2., 2.], [-Inf, 0., 3.], [0., NaN, 3.], [0., 5., 4.])
+        @test_throws ArgumentError SF.ErrorDistribution(scores, v, 0.)
+    end
+    @test_throws ArgumentError SF.ErrorDistribution([0., 0.], [1., 2.], 0.)
+    @test_throws ArgumentError SF.ErrorDistribution([0.], [1.], 0.)
+    @test_throws ArgumentError SF.ErrorDistribution(scores, d.values, -0.1)
+    @test_throws ArgumentError SF.ErrorDistribution(scores, d.values, Inf)
 end
 
 @testset "Changing fallback width preserves the location of each forecast" begin
@@ -586,6 +618,17 @@ end
     @test original.hourly == changed.hourly && original.lowest == changed.lowest
     @test original.median == changed.median
     @test all(changed.low .< original.low) && all(changed.high .> original.high)
+    # Rounding away a quantile gap would make the inverse CDF undefined.
+    known = SF.known_at(issue; level_error=10.)
+    for width in (1e-25, floatmax())
+        @test_throws ArgumentError SF.forecast(m, h, issue; known, widths=fill(width, 8))
+    end
+    @test_throws ArgumentError SF.forecast(m, h, issue; known=SF.known_at(issue; level_error=floatmax()))
+    huge = SF.forecast(m, h, issue; known=SF.known_at(issue; level_error=1e200))
+    @test huge.median == original.median
+    @test all(huge.low .<= huge.median .<= huge.high)
+    @test all(0 .<= huge.odds .<= 1)
+    @test all(d -> all(isfinite, d.values), huge.distributions)
 end
 
 @testset "Invalid timing and uncertainty cannot masquerade as good data" begin

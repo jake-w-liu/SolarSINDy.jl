@@ -34,7 +34,7 @@ function normal_probability(z::Float64)
 end
 
 """
-    ErrorDistribution(scores, values)
+    ErrorDistribution(scores, values, tail)
 
 Distribution given by increasing `values` at the normal scores `scores`. Between the points the value is a
 linear function of the normal score. Beyond the outermost points the slope of the outermost interval is
@@ -45,13 +45,31 @@ struct ErrorDistribution
     scores::Vector{Float64}
     values::Vector{Float64}
     tail::Float64
+    function ErrorDistribution(scores, values, tail)
+        s = convert(Vector{Float64}, scores)
+        v = convert(Vector{Float64}, values)
+        t = Float64(tail)
+        length(s) == length(v) >= 2 && isfinite(t) && t >= 0 ||
+            throw(ArgumentError("a distribution needs paired quantiles and a finite nonnegative tail"))
+        # Check in nT, after the shift and stretch. Positive widths can
+        # still round adjacent knots to the same Float64.
+        for i in 2:length(s)
+            step = s[i] - s[i-1]
+            slope = (v[i] - v[i-1]) / step
+            0 < step < Inf && 0 < slope < Inf ||
+                throw(ArgumentError("distribution knots must increase with finite positive slopes"))
+        end
+        return new(s, v, t)
+    end
 end
 
 "The distribution stretched around its median as if an independent error with the standard deviation `sd` were added."
 function with_added_error(d::ErrorDistribution, sd::Real)
-    sd > 0 || return d
+    isfinite(sd) && sd >= 0 || throw(ArgumentError("invalid additional standard error"))
+    iszero(sd) && return d
     own = (quantile_of(d, 0.95) - quantile_of(d, 0.05)) / (2 * normal_quantile(0.95)); middle = quantile_of(d, 0.5)
-    return ErrorDistribution(d.scores, middle .+ sqrt(1 + (sd / own)^2) .* (d.values .- middle), d.tail)
+    0 < own < Inf || throw(ArgumentError("cannot stretch an unrepresentable uncertainty range"))
+    return ErrorDistribution(d.scores, middle .+ hypot(1., sd / own) .* (d.values .- middle), d.tail)
 end
 
 "Value that is not exceeded with probability `p`."
