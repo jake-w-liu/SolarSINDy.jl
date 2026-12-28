@@ -1,13 +1,13 @@
 """Scores the forecasts made between the full hours, and those made with lost data, against references that have the same data.
 
-  score_lost.py FIRST_YEAR LAST_YEAR RUN [RUN ...]        VIEW=0 archive, VIEW=1 wind as received
+  score_lost.py [--check-outages] FIRST_YEAR LAST_YEAR RUN [RUN ...]        VIEW=0 archive, VIEW=1 wind as received
 
 Rows are grouped by the minutes since the full hour, or by the kind of loss and the age of the newest data. References: the newest measured level, and the equations of
 O'Brien and McPherron and of Burton et al. started from it, with the wind that is known.
 """
-import sys
+import argparse
 import numpy as np
-from score import collect, Weeks, mark, STEPS, VIEW
+from score import collect, Weeks, mark, STEPS, VIEW, validate_predictions
 
 QUARTERS = {f'{a} to {b} min after the hour': (a, b)
             for a, b in ((5, 10), (15, 25), (30, 40), (45, 55))}
@@ -32,13 +32,21 @@ def groups(d):
             for text, which in (('all data', stopped), ('storm level', ~stopped)):
                 for a, b in ((0, 1), (1, 3), (3, 6), (6, 12), (12, 24)): yield f'{text} silent {a}-{b} h', on & which & (silent > a) & (silent <= b)
 
-def main(first, last, runs):
-    report(collect(runs, (first, last), other=True))
+class OutageCheckError(ValueError):
+    """At least one outage or quarter-hour requirement failed or lacked paired data."""
 
-def report(d):
+
+def main(first, last, runs, *, check=False):
+    report(collect(runs, (first, last), other=True), check=check)
+
+
+def report(d, *, check=False):
+    validate_predictions(d)
     w = Weeks(d['t'])
     bad, low_coverage, small_losses = [], [], []
     small_count = 0
+    large_losses = 0
+    missing = {(name, h) for name in NAMES.values() for h in STEPS}
     quarter_errors, quarter_coverage, no_pairs = [], [], []
     print('other rows;', ('archive', 'wind as received')[VIEW], len(d['t']), 'rows')
     for name, g in groups(d):
@@ -56,6 +64,8 @@ def report(d):
                         no_pairs.append((name, h))
                     continue
                 loss = np.all(d['kind'][ok] != 0)
+                if loss and cell == 'all':
+                    missing.discard((name, h))
                 new = d['new'][:, h-1]
                 refs = {'last level': d['last'], "O'Brien": ref[:, 0], "O'Brien pred.": ref[:, 1],
                         'Burton': ref[:, 2], 'Burton pred.': ref[:, 3]}
@@ -85,6 +95,7 @@ def report(d):
                     continue
                 if candidate > baseline:
                     bad.append((name, cell, h))
+                    large_losses += int(loss)
                 iv = w.rms_diff(np.where(ok, new - y, 0), np.where(ok, refs[best] - y, 0), ok)
                 line.append(f'{h}h n={n} {candidate:.2f}{mark(iv)}/{rmse(d["core"][:, h-1]):.2f}/'
                             f'{baseline:.2f} ({best}) {100*covered/n:.2f}% ({covered}/{n})')
@@ -96,5 +107,25 @@ def report(d):
     print('C10 quarter RMSE tied or worse:', quarter_errors)
     print('C10 quarter coverage outside 85-95%:', quarter_coverage)
     print('C10 quarters without paired targets:', no_pairs)
+    if check:
+        failures = len(small_losses) + large_losses
+        if missing:
+            print('Outages without paired targets:', sorted(missing))
+        if failures or low_coverage or missing or quarter_errors or quarter_coverage or no_pairs:
+            raise OutageCheckError(
+                f'Outage RMSE losses {failures}, coverage failures {len(low_coverage)}, '
+                f'missing comparisons {len(missing)}. Quarter RMSE failures {len(quarter_errors)}, '
+                f'coverage failures {len(quarter_coverage)}, missing comparisons {len(no_pairs)}.')
 
-if __name__ == '__main__': main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:])
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('first', type=int)
+    parser.add_argument('last', type=int)
+    parser.add_argument('runs', nargs='+')
+    parser.add_argument('--check-outages', action='store_true', help='exit nonzero on failed or missing comparisons')
+    args = parser.parse_args()
+    try:
+        main(args.first, args.last, args.runs, check=args.check_outages)
+    except OutageCheckError as error:
+        raise SystemExit(str(error)) from error

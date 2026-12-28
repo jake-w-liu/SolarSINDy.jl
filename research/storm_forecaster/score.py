@@ -297,7 +297,17 @@ def stored(E, m, w, r):
 def main(first, last, runs):
     report(collect(runs, (first, last)), runs)
 
+def validate_predictions(d):
+    """All forecasts must exist before selecting pairs on observed targets and references."""
+    n = len(d['t'])
+    point, q = d['new'], d['q']
+    if (not n or point.shape != (n, 8) or q.shape != (n, 8, 7)
+            or not np.isfinite(point).all() or not np.isfinite(q).all()
+            or not (q[:, :, 1:] > q[:, :, :-1]).all()):
+        raise ValueError("expected complete finite predictions and increasing quantiles")
+
 def report(d, runs, *, window_probability=None):
+    validate_predictions(d)
     with open(OLD + '.last_hour') as stream:
         require_assessment(int(stream.read()))
     old = pd.read_pickle(OLD); t = d['t']; bad = []; grid = {}; now = archive_dst(t) + (shown_minus_archive(t) if VIEW == 1 else 0)

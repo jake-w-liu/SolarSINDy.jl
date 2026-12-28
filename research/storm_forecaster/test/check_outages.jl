@@ -28,7 +28,7 @@ function outages(r, earlier)
                                                             b.hour, b.level_error), earlier.issue))
 end
 
-function paired_storms(folder)
+function paired_storms(folder; record=nothing)
     allow_post2019() && error("keep the later assessment sealed")
     require_assessment(FIRST_TEST_HOUR-1)
     root = ENV["STORM_HOME"]
@@ -93,6 +93,9 @@ function paired_storms(folder)
             high[1] = min(100., high[1] + StormTrial.upper_margin(start, f.median[1]))
             predictions = hcat(f.hourly, trial[1:7], fill(last[1], 7), R[:, :, 1])
             all(isfinite, predictions) || error("nonfinite forecast at row $i")
+            if !isnothing(record)
+                record(r.issue, j, start, predictions, truth)
+            end
             sums[:, :, j] .+= (predictions .- truth).^2
             covered[:, j] .+= f.low[1:7] .<= truth .<= high
         end

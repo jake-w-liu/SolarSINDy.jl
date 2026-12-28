@@ -321,6 +321,45 @@ class Calibration(unittest.TestCase):
         self.assertIn('1h n=36 ',out.getvalue())
         self.assertIn('7h n=30 ',out.getvalue())
 
+    def test_reject_invalid_candidate_before_comparison(self):
+        d = dict(t=np.arange(30), new=np.zeros((30,8)),
+                 q=np.tile(np.arange(-3.,4.), (30,8,1)))
+        for field, index, value in [('new', (1,0), np.nan), ('q', (0,0,1), np.inf),
+                                    ('q', (1,6,5), 1.)]:
+            broken = dict(d)
+            broken[field] = d[field].copy()
+            broken[field][index] = value
+            for report in (score_lost.report, lambda data: score.report(data, ['norm'])):
+                with self.assertRaisesRegex(ValueError, 'finite predictions'):
+                    report(broken)
+
+    def test_check_outages(self):
+        # 9 of 10 covered, strict quarter improvements, ties for all seven
+        # outage types. The first five-minute issue follows the full hour.
+        n = 47
+        kind = np.r_[np.zeros(40, int), np.arange(1,8)]
+        minute = 60*np.arange(n) + np.r_[np.repeat([5,15,30,45],10), np.zeros(7,int)]
+        q = np.tile(np.arange(-3.,4.), (n,8,1))
+        q[:40:10] += 3
+        d = dict(t=np.arange(n), minute=minute, kind=kind, view=np.ones(n),
+                 y=np.zeros((n,7)), last=np.ones(n), level=np.zeros(n),
+                 core=np.zeros((n,7)), new=np.zeros((n,8)), q=q, ref=np.ones((n,4,7)))
+        d['last'][40:] = 0.
+        d.update({k:np.ones(n) for k in ('arrived','field_age','plasma_age','index_age','dst_age')})
+        with redirect_stdout(io.StringIO()):
+            score_lost.report(d, check=True)
+            d['new'][-1,1] = 1
+            with self.assertRaisesRegex(score_lost.OutageCheckError, 'RMSE losses 1,'):
+                score_lost.report(d, check=True)
+            d['new'][-1,1] = 0
+            d['y'][-1,1] = np.nan
+            with self.assertRaisesRegex(score_lost.OutageCheckError, 'missing comparisons 1'):
+                score_lost.report(d, check=True)
+            d['y'][-1,1] = 0
+            d['new'][:10,0] = 1
+            with self.assertRaisesRegex(score_lost.OutageCheckError, 'Quarter RMSE failures 1,'):
+                score_lost.report(d, check=True)
+
     def test_hourly_watch_expiry_and_point_alert(self):
         # At hour 27 the probability crosses the watch threshold. At 28 the
         # point alert alone is active. By 29 both earlier issues have expired.

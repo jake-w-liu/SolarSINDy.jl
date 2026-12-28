@@ -4,6 +4,7 @@ Run with the same STORM_HOME, STORM_OLD and VIEW as score.py. The reference
 equations use the data available at issue. Only the clock correction uses
 observations, from full hours on previous days. Allow about a minute per view.
 """
+import argparse
 import numpy as np
 
 import score
@@ -173,7 +174,7 @@ def comparison(d, trial, *, other):
               *[np.mean((p[valid]-event[valid])**2) for p in (old, new)])
 
 
-def main():
+def main(*, check=False):
     if train.post2019_allowed():
         raise ValueError("this experiment requires a sealed later assessment")
     runs = ['norm']
@@ -184,10 +185,15 @@ def main():
         trial = dict(d, new=point, q=q)
         comparison(d, trial, other=other)
         if other:
-            score_lost.report(trial)
+            score_lost.report(trial, check=check)
         else:
             score.report(trial, runs, window_probability=lambda lim, p: window_chance(trial, lim, p))
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check-outages', action='store_true', help='require outage and quarter-hour comparisons to pass')
+    try:
+        main(check=parser.parse_args().check_outages)
+    except score_lost.OutageCheckError as error:
+        raise SystemExit(str(error)) from error

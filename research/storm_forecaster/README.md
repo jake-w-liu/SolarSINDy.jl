@@ -180,3 +180,33 @@ these comparisons. Zero execution errors do not establish that an operational fo
 weight. Its exclusion fits and the five outage scenarios in `check_outages.jl` use isolated issues without a history
 of clock errors. In the latter test, each outage uses the same storm hours and all five references receive the same
 degraded inputs. A reference-level change inside any scenario removes that issue from every scenario.
+
+### Check outage performance
+
+Pass `--check-outages` to `score_lost.py` or `storm_trial.py` to make a failed comparison exit nonzero after
+printing the report. The check requires paired observations for each of the seven outage types and each
+quarter of the hour at every scored lead. It counts an outage loss even with one paired observation. For
+outage groups with at least 200 targets it also requires at least 85% coverage. Within each quarter the
+point forecast must beat the best reference and coverage must be between 85% and 95%, inclusive.
+An invalid forecast or unordered quantiles stop both scorers even in ordinary reporting mode.
+The current development trial fails the outage check. This option checks only outages and quarter hours.
+
+### Learn weights from earlier storms
+
+To reproduce the separate received-input experiment, set `PRIVATE` to a **new** directory outside the
+repository. The first command creates it. Keep the CSV private because it contains observations.
+
+```bash
+julia --project=. --check-bounds=yes "$F/test/storm_rows.jl" "$MODEL_NORM" "$PRIVATE"
+VIEW=1 python3 "$F/storm_blocks.py" "$PRIVATE/pairs.csv"
+```
+
+All six versions of an issue stay in one storm. A gap longer than seven days starts another storm.
+For each sensor condition and lead, minimize the sum of storm mean squared errors plus
+`1000 * sum(w^2)` in squared nT. The nonnegative weights on the original forecast, persistence and
+the two equations with predicted wind sum to at most one. The trial gets the remainder. The fit uses
+only starts at or below −50 nT as estimated under that condition. It first becomes available seven days
+plus 485 minutes after a storm's last issue. A delayed page delays access to the fit as well.
+
+The paired experiment and the ordinary outage report use different samples. A lower error on the paired
+sample cannot override a loss in the ordinary report. These weights remain experimental.
