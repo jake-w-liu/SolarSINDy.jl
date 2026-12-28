@@ -59,6 +59,10 @@ end
 function _await_keyed_refresh(task::Task, wait_timeout::Real)
     isfinite(wait_timeout) && wait_timeout >= 0 ||
         throw(ArgumentError("wait_timeout must be finite and nonnegative"))
+    # Even a zero timeout in timedwait yields to the refresh for one timer tick.
+    if iszero(wait_timeout)
+        return istaskdone(task) ? fetch(task) : nothing
+    end
     completed = Base.timedwait(
         () -> istaskdone(task), Float64(wait_timeout); pollint=0.01,
     )

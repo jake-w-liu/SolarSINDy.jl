@@ -153,6 +153,13 @@ function _refresh_usgs_network(key::Tuple, codes::Vector{String}, brief_fn,
             thresholds = collect(PULK), stations = st)
 end
 
+function _cached_network_response(st)
+    available = !isempty(st)
+    return (generated_utc=jdt(now(UTC)), available=available, stale=!available,
+            cached=available, n_stations=length(st), thresholds=collect(PULK),
+            stations=st)
+end
+
 function usgs_network(; stations::Vector{String} = NET_STATIONS,
                       brief_fn=_station_brief, reference::Union{Nothing,DateTime}=nothing,
                       wait_timeout::Real=USGS_REFRESH_WAIT_S)
@@ -171,10 +178,7 @@ function usgs_network(; stations::Vector{String} = NET_STATIONS,
          _current_stations(cached_entry[2]; reference=reference)
     cached_fresh = cached_entry !== nothing && (time() - cached_entry[1]) <= NET_TTL
     if cached_fresh
-        available = !isempty(st)
-        return (generated_utc=jdt(now(UTC)), available=available, stale=!available,
-                cached=available, n_stations=length(st), thresholds=collect(PULK),
-                stations=st)
+        return _cached_network_response(st)
     end
 
     task = _start_keyed_refresh!(
@@ -188,10 +192,7 @@ function usgs_network(; stations::Vector{String} = NET_STATIONS,
             latest_entry === nothing ? Any[] :
                 _current_stations(latest_entry[2]; reference=reference)
         end
-        available = !isempty(st)
-        return (generated_utc=jdt(now(UTC)), available=available, stale=!available,
-                cached=available, n_stations=length(st), thresholds=collect(PULK),
-                stations=st)
+        return _cached_network_response(st)
     end
     if outcome.error !== nothing
         err, _ = outcome.error

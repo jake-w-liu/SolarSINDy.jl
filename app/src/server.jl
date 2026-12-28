@@ -511,6 +511,8 @@ Never throws: a warm-up failure only costs the optimization, never the server.
 function warmup(log_path::AbstractString)
     t0 = time()
     try
+        # Compile the first pending network reply without starting a station refresh.
+        json_response(_cached_network_response(Any[]))
         df = get_log(log_path)
         json_response(build_forecast(df, log_path))
         json_response(build_status(df))

@@ -102,3 +102,42 @@ end
         end
     end
 end
+
+@testset "a zero wait observes only completed feed refreshes" begin
+    # These tasks share the calling thread and cannot run until the caller yields.
+    # A timer with a zero timeout still yields, even on an otherwise idle computer.
+    function queued_refresh()
+        task = @async (value=:finished, error=nothing)
+        result = _await_keyed_refresh(task, 0.0)
+        return result, istaskdone(task), task
+    end
+    result, done, task = queued_refresh()
+    @test result === nothing
+    @test !done
+    @test fetch(task) == (value=:finished, error=nothing)
+    @test _await_keyed_refresh(task, 0.0) == (value=:finished, error=nothing)
+    @test _await_keyed_refresh(@async(:ready), 2.0) === :ready
+
+    saved = lock(_SWPC_LOCK) do
+        (_SWPC_CACHE[], _SWPC_REFRESH_TASK[])
+    end
+    try
+        function queued_swpc()
+            task = @async (source="test", available=true)
+            lock(_SWPC_LOCK) do
+                _SWPC_CACHE[] = nothing
+                _SWPC_REFRESH_TASK[] = task
+            end
+            snapshot = swpc_snapshot(wait_timeout=0.0)
+            return snapshot, istaskdone(task), task
+        end
+        snapshot, ready, worker = queued_swpc()
+        @test !snapshot.available
+        @test !ready
+        @test fetch(worker).available
+    finally
+        lock(_SWPC_LOCK) do
+            _SWPC_CACHE[], _SWPC_REFRESH_TASK[] = saved
+        end
+    end
+end

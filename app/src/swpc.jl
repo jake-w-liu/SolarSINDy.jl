@@ -384,8 +384,10 @@ function swpc_snapshot(; wait_timeout::Real=SWPC_REQUEST_WAIT_S)
     # Never let a stalled DNS/HTTP operation pin an API request. Keep exactly one in-flight task
     # (so repeated polls cannot leak tasks or allocations); its explicit HTTP timeouts normally
     # finish it shortly, after which the next request observes the refreshed cache.
-    completed = Base.timedwait(() -> istaskdone(task), Float64(wait_timeout); pollint=0.01)
-    completed === :ok && return fetch(task)
+    # Even a zero timeout in timedwait yields to the refresh for one timer tick.
+    ready = iszero(wait_timeout) ? istaskdone(task) :
+        Base.timedwait(() -> istaskdone(task), Float64(wait_timeout); pollint=0.01) === :ok
+    ready && return fetch(task)
     stale = lock(_SWPC_LOCK) do
         c = _SWPC_CACHE[]
         c === nothing ? nothing : c[2]
