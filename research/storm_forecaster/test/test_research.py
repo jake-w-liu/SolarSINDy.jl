@@ -275,6 +275,25 @@ class Calibration(unittest.TestCase):
         self.assertIn('1h n=36 ',out.getvalue())
         self.assertIn('7h n=30 ',out.getvalue())
 
+    def test_hourly_watch_expiry_and_point_alert(self):
+        # At hour 27 the probability crosses the watch threshold. At 28 the
+        # point alert alone is active. By 29 both earlier issues have expired.
+        t = np.arange(40)
+        d = dict(t=t, y=np.where(t[:,None]+np.arange(1,8)==29,-120.,0.),
+                 new=np.zeros((40,8)), level=np.zeros(40), prob=score.PROB,
+                 q=np.tile(np.arange(-3.,4.),(40,8,1)), tail=np.zeros(40))
+        d['q'][27,7] -= 120
+        d['new'][28,7] = -120
+        # A full-hour gap also breaks the count of consecutive warnings.
+        d['q'][9,7] -= 120
+        out = io.StringIO()
+        with patch.object(score,'collect',return_value=d), patch.object(sys,'argv',['watch_rates.py','2000','2000','synthetic']), redirect_stdout(out):
+            runpy.run_path(str(SOURCE/'watch_rates.py'),run_name='__main__')
+        intense = out.getvalue().split('intense, -100 nT:')[1].split('extreme, -200 nT:')[0]
+        self.assertIn('100.0% of 1 episodes, 100.0% of 1 hours', intense)
+        self.assertEqual(intense.count('50.0% of 2 episodes, 50.0% of 2 hours'),4)
+        self.assertIn('watch 20%: 100% of 1 announced at least 1 h before, median 2 h', intense)
+
     def test_watch_missing_quiet_hour(self):
         # At 29 the preceding day contains four unavailable hours. At 54 it is complete.
         t=np.r_[0:11,21:69]

@@ -1,9 +1,9 @@
 """How often alert levels and watches occur, and how often the storm follows.   watch_rates.py FIRST_YEAR LAST_YEAR RUN   (env VIEW)
 
-The level is the class of the lowest value of the forecast (present level or lowest of the seven hours), a watch the class of a low
-quantile of the lowest value. Both hold until no forecast of the last hour has reached them, as in the service. Forecasts of the full
-hours are used. An episode is an unbroken run of hours; it counts as followed by a storm when the final Dst reaches the
-class during the episode or in the seven hours after its last forecast.
+The service uses forecasts less than 60 minutes old. At hourly resolution only the current issue qualifies.
+A watch raises the alert when the probability of reaching a stronger class meets the threshold. The service
+starts watches at the moderate class. Rates for a minor watch are hypothetical. An episode is an unbroken
+run of hours, with a hit when any forecast window in that run contains a crossing in the selected view.
 """
 import sys
 import numpy as np
@@ -15,7 +15,7 @@ years = len(t)/8766.; borders = (-30., -50., -100., -200.); names = ('minor', 'm
 complete = np.isfinite(y).all(1)
 def rate(values):
     return f'{100*np.mean(values):.1f}% of {len(values)}' if len(values) else 'no known'
-keep2 = lambda x: np.where(np.r_[False, np.diff(t) == 1], np.minimum(x, np.r_[np.inf, x[:-1]]), x)
+assert np.all(np.diff(t) >= 1), "expected distinct hourly issues"
 def low(p):
     return np.min([score.quantiles(q[:, j], prob, tail, np.array([p]))[:, 0] for j in range(8)], axis=0)
 def runs(on):
@@ -23,8 +23,8 @@ def runs(on):
     b = on & ~np.r_[False, on[:-1] & (np.diff(t) == 1)]; e = on & ~np.r_[on[1:] & (np.diff(t) == 1), False]; return np.where(b)[0], np.where(e)[0]
 print(f'{len(t)} forecasts, {years:.1f} years, view {score.VIEW}')
 def report(name, value, border, only=None):
-    on = keep2(value) <= border
-    if only is not None: on &= ~(keep2(only) <= border)
+    on = value <= border
+    if only is not None: on &= only > border
     b, e = runs(on)
     hit = []
     for i, j in zip(b, e):
@@ -38,7 +38,10 @@ for border, name in zip(borders, names):
     known = complete | storm
     print(f'{name}, {border:.0f} nT: reached within 7 h of {rate(storm[known])} forecasts, {np.sum(~known)} inconclusive')
     point = np.minimum(new[:, 7], now); lv = report('level (lowest value of the forecast)', point, border)
-    for p in (.05, .1, .2, .3): report(f'watch only, chance of at least {100*p:.0f}%', np.minimum(low(p), now), border, only=point)
+    # A point alert still counts toward lead time when the probability alone is small.
+    watches = {p: np.minimum(low(p), point) for p in (.05, .1, .2, .3)}
+    for p, value in watches.items():
+        report(f'watch only, chance of at least {100*p:.0f}%', value, border, only=point)
     # storms: first hour at or below the border after 24 h above it; hours before it at which level or watch were on without a break
     obs = np.full(t[-1] - t[0] + 9, np.nan)
     for k in range(7):
@@ -48,8 +51,8 @@ for border, name in zip(borders, names):
     quiet = np.isfinite(obs) & (obs > border)
     start = [i for i in np.where(obs <= border)[0] if i >= 24 and quiet[i-24:i].all()]
     lead = {}
-    for label, value in (('level', point), ('watch 5%', np.minimum(low(.05), now)), ('watch 10%', np.minimum(low(.1), now)), ('watch 20%', np.minimum(low(.2), now))):
-        on = np.zeros(len(obs), bool); on[t - t[0]] = keep2(value) <= border; has = np.zeros(len(obs), bool); has[t - t[0]] = True; L = []
+    for label, value in (('level', point), ('watch 5%', watches[.05]), ('watch 10%', watches[.1]), ('watch 20%', watches[.2])):
+        on = np.zeros(len(obs), bool); on[t - t[0]] = value <= border; has = np.zeros(len(obs), bool); has[t - t[0]] = True; L = []
         for i in start:
             if not has[i-7:i].all(): continue
             n = 0
