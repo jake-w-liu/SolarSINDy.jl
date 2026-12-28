@@ -45,6 +45,16 @@ jobs:
           coverage: 'false'
       - name: Tests of the dashboard page
         run: node --test --test-reporter=tap app/test/frontend_freshness.cjs
+      - uses: actions/setup-python@v7
+        if: runner.os == 'Linux'
+        with:
+          python-version: '3.14'
+      - name: Synthetic storm forecasting and scoring tests
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m pip install -r research/storm_forecaster/requirements.txt
+          python3 -m unittest discover -s research/storm_forecaster/test -p 'test*.py'
+          julia --project=. --check-bounds=yes research/storm_forecaster/test/test_research.jl
       - name: Check that tracked source files are unchanged
         run: git diff --exit-code
 

@@ -25,7 +25,7 @@ the exact correspondence of the estimates.
 ## What is needed
 
 - Julia with the environment of this package. Use a POSIX system supporting Python process forks for training.
-- Python 3.14 with `numpy`, `scipy`, `pandas` and `lightgbm` 4.7. Older versions have not been tried.
+- Python 3.14 with the packages in `requirements.txt`. From this directory run `python3 -m pip install -r requirements.txt` in a virtual environment.
 - 16 GB of memory, about 10 GB of disk space for the data and 1.2 GB for every run. One complete run takes between one and two hours
   on a laptop with eight processors.
 
@@ -124,11 +124,11 @@ The page on the storm forecaster in the manual states the conditions of use of t
 | `fallback_errors.py RUN` | How large are the errors of the equation without trees? |
 | `later_wind.py` | How does the wind go on after strong driving? Its table gives the two time constants with which old wind returns to ordinary values. |
 
-Two sets of tests check the programs themselves. They need no data and take less than a minute:
+These checks use synthetic data and take about a minute from the package root.
 
 ```bash
-julia --project=. research/storm_forecaster/test/test_research.jl research/storm_forecaster
-cd research/storm_forecaster/test && python3 test_research.py .. && python3 test_baseline.py ..
+julia --project=. --check-bounds=yes research/storm_forecaster/test/test_research.jl
+python3 -m unittest discover -s research/storm_forecaster/test -p 'test*.py'
 ```
 
 `test/synthetic/pipeline.sh research/storm_forecaster NEW_FOLDER` runs the complete training on a small invented data set and compares
@@ -145,3 +145,38 @@ before it can be used.
 The odds and ranked probability scores use fixed model distributions. If a probability tie prevents a strict threshold
 from matching the reference false-alarm count, the warning comparison cannot pass. `VIEW=1` before
 `score.py`, `score_training.py`, `score_lost.py` and `watch_rates.py` selects the wind as it was received in real time.
+
+## Development trial
+
+`storm_trial.py` and `storm_trial.jl` are offline experiments. They leave the stored fits, service and dashboard unchanged.
+We compared alternatives on 2014–2019, so these years cannot establish performance on future storms.
+Leave `STORM_ALLOW_POST2019` unset. Use the same stores and `STORM_OLD` as above, with the development fits
+`norm`, `ext200`, `ext100` and `extw10`. From the package root run
+
+```bash
+F=research/storm_forecaster
+VIEW=0 python3 "$F/storm_trial.py"
+VIEW=1 python3 "$F/storm_trial.py"
+python3 "$F/trial_sensitivity.py"
+python3 "$F/test/check_trial.py"
+julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM"
+```
+
+Set `MODEL_NORM` to the directory of the packaged ordinary fit. The last two checks expect the original development
+rows. Allow several minutes for the full replay. No post-2019 observations are required.
+
+- For quiet station estimates, use the past 90 days of errors at the same UTC hour. Each lead uses only outcomes
+  available by the last received page. Shrink the correction as the predicted minimum approaches storm conditions.
+- With wind more than seven hours old and a recent station estimate, average the first forecast with the latest
+  level. With fresh wind and an uncertain start, the O’Brien–McPherron share can rise to one half by hour seven.
+  During predicted recovery with a missing minute index, cap this share at one quarter.
+- During a gap in storm measurements, widen the upper side of the first interval for quiet forecasts.
+  For the seven-hour warning, mix the fitted distribution with one centered on the Burton minimum within
+  the band from −200 to −50 nT. Keep the probabilities at the edges and the lower bound from each hour.
+
+`score_lost.py` lists overlapping groups with 1–29 targets separately. They still count. The trial loses some of
+these comparisons. Zero execution errors do not establish that an operational forecast meets the accuracy criteria.
+`trial_sensitivity.py` repeats the comparison after dropping one storm or week at a time and varies the warning
+weight. Its exclusion fits and the five outage scenarios in `check_outages.jl` use isolated issues without a history
+of clock errors. In the latter test, each outage uses the same storm hours and all five references receive the same
+degraded inputs. A reference-level change inside any scenario removes that issue from every scenario.

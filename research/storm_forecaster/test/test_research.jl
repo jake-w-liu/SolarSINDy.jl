@@ -1,5 +1,5 @@
 using Test, Dates
-research = isempty(ARGS) ? joinpath(@__DIR__, "..", "research") : abspath(only(ARGS))
+research = isempty(ARGS) ? dirname(@__DIR__) : abspath(only(ARGS))
 include(joinpath(research, "build_table.jl"))
 @testset "No future samples in the research tables" begin
     @testset "Calendar maturity" begin

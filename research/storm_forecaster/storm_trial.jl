@@ -1,0 +1,101 @@
+# Independent scalar implementation of the development trial. Include after
+# StormForecaster.jl. All input ages are in minutes, as in StormForecast.ages.
+# No service or state file is changed by this experiment.
+module StormTrial
+import ..StormForecaster as SF
+
+struct Start
+    level::Float64
+    driver::Float64
+    error::Float64
+    ages::NTuple{4,Int}
+end
+
+quiet(s::Start) = s.level > -30 && s.driver < 2 && s.error > 0 && s.ages[1] <= 10 && s.ages[3] <= 10
+
+"""
+Corrections, in nT, from at most 90 previous days. `past` maps full issue
+hours to the seven errors (observation minus original forecast) from quiet
+station estimates. Use NaN for unresolved outcomes. Do not include revised
+forecasts, between-hour forecasts or artificial outages in this history.
+`arrived` is the last page arrival in minutes. A station estimate may be
+current even when the page needed to settle past errors is several days old.
+"""
+function correction(past, minute::Integer, s::Start, arrived::Integer, received::Bool)
+    arrived <= minute || throw(ArgumentError("page arrived after the issue"))
+    result = zeros(7)
+    quiet(s) || return result
+    h, m = fldmod(minute, 60)
+    for (hour, weight) in ((h, (60-m)/60), (h+1, m/60))
+        weight == 0 && continue
+        total, count = zeros(7), fill(30, 7)
+        for day in 1:90
+            residual = get(past, hour-24day, nothing)
+            isnothing(residual) && continue
+            length(residual) == 7 || throw(DimensionMismatch("expected seven past errors"))
+            for j in 1:7
+                60*(hour-24day+j-1) + (received ? 125 : 60) <= arrived || continue
+                isfinite(residual[j]) || continue
+                total[j] += clamp(residual[j], -15., 15.)
+                count[j] += 1
+            end
+        end
+        result .+= weight .* total ./ count
+    end
+    return result
+end
+
+"Seven hourly forecasts and their expected minimum, all in nT."
+function points(s::Start, base, last, obrien, bias)
+    length(base) == 8 && length(obrien) == length(bias) == 7 ||
+        throw(DimensionMismatch("expected eight point estimates and seven hourly inputs"))
+    all(isfinite, base) && isfinite(last) && all(isfinite, obrien) && all(isfinite, bias) ||
+        throw(ArgumentError("nonfinite trial inputs"))
+    f, plasma, ix, dst = s.ages
+    out = Float64.(base)
+    quiet_share = (1 + clamp((base[8]+30)/30, 0., 1.))/2
+    out[1:7] .+= quiet_share .* bias
+    if f > 420 && ix <= 10 && s.error > 0
+        out[1] = (base[1] + last)/2
+    end
+    wind = s.driver >= 2 && s.error > 0
+    lost = ix == 7200 && dst <= 1440 && s.level <= -50
+    if max(f, plasma) <= 10 && s.level > -100 && (wind || lost)
+        for h in 2:7
+            w = (h-1)/(lost && obrien[h] >= s.level ? 24 : 12)
+            out[h] = (1-w)*base[h] + w*obrien[h] + quiet_share*bias[h]
+        end
+    end
+    clamp!(out, -2000., 100.)
+    out[8] = minimum(out)
+    return out
+end
+
+"Additional margin in nT at the upper 95th percentile of the first hour."
+function upper_margin(s::Start, median::Real)
+    f, plasma, ix, dst = s.ages
+    return 60 < min(ix, dst) <= 1440 && ix < 7200 && min(f, plasma) <= 5 &&
+           s.error > 0 && median > -30 ? 1.0 : 0.0
+end
+
+"Probability for the minimum with Burton's seven predicted-wind forecasts in nT."
+function chance(distributions, burton, x::Real)
+    length(distributions) == 8 && length(burton) == 7 ||
+        throw(DimensionMismatch("expected eight distributions and seven Burton forecasts"))
+    all(isfinite, burton) && isfinite(x) || throw(ArgumentError("nonfinite trial input"))
+    cdf(z) = SF.chance_of_lowest(distributions, z)
+    raw = cdf(x)
+    -200 < x < -50 || return raw
+    d = distributions[end]
+    shift = SF.quantile_of(d, 0.5) - minimum(burton)
+    shifted(z) = SF.probability_below(d, z + shift)
+    a, b = shifted(-200.), shifted(-50.)
+    b > a || return raw
+    mass = (shifted(x)-a)/(b-a)
+    lower, upper = cdf(-200.), cdf(-50.)
+    physics = lower + mass*(upper-lower)
+    floor = maximum(SF.probability_below(distributions[j], x) for j in 1:7)
+    return max(floor, clamp((raw + 2physics)/3, lower, upper))
+end
+
+end

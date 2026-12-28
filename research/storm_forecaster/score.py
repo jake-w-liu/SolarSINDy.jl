@@ -223,7 +223,7 @@ def announced(score, forecast, event, free, lim):
     # unless the realized count equals that of the reference.
     return own, theirs, n, int((own & quiet).sum())
 
-def warnings(d, grid, now, levels=LEVELS[:2]):
+def warnings(d, grid, now, levels=LEVELS[:2], *, window_probability=None):
     """Condition C3. `grid`: forecasts of every reference by forecast hour, `now`: Dst of the last finished hour.
     By forecast hour: hours at or below the level that were announced. Warning time of a storm: the longest forecast hour with a correct warning of its first hour.
     Within seven hours: times of issue followed by such an hour that were announced. Warning time: unbroken series of warnings up to the first hour, at most seven hours.
@@ -231,6 +231,12 @@ def warnings(d, grid, now, levels=LEVELS[:2]):
     t, w, g, lost = d['t'], Weeks(d['t'], 5000, 3), np.random.default_rng(1), []; week = lambda v: np.bincount(w.inv, v, w.n); span = lambda v: np.percentile(w.W@v, [2.5, 97.5])
     for lim in levels:
         chance = [below(d['q'][:, j], d['prob'], d['tail'], lim) if d['q'] is not None else -d['new'][:, j] for j in range(8)]; lowest = np.max(chance, 0); on = storms(t, now, lim); draw = g.integers(0, len(on), (5000, len(on))); means = lambda v: np.percentile(v[draw].mean(1), [2.5, 97.5])
+        if window_probability is not None:
+            p = np.asarray(window_probability(lim, chance), dtype=float)
+            if (p.shape != lowest.shape or not np.isfinite(p).all()
+                    or np.any(p < np.max(chance[:7], axis=0)) or np.any(p > 1)):
+                raise ValueError('invalid probability of a crossing in the next seven hours')
+            lowest = p
         print(f'\nWARNINGS of {lim:.0f} nT, {len(on)} storms')
         if not on:
             print('  no qualifying storms, warning-time comparison unavailable')
@@ -289,7 +295,9 @@ def stored(E, m, w, r):
     k = min((k for k in E if k not in ('new', 'equation') and k not in SAME_DATA), key=lambda k: r(E[k], m)); iv = w.rms_diff(E['new'], E[k], m); return f' | from archive data: {k} {r(E[k], m):.2f} [{iv[0]:.2f}, {iv[1]:.2f}]'
 
 def main(first, last, runs):
-    d = collect(runs, (first, last))
+    report(collect(runs, (first, last)), runs)
+
+def report(d, runs, *, window_probability=None):
     with open(OLD + '.last_hour') as stream:
         require_assessment(int(stream.read()))
     old = pd.read_pickle(OLD); t = d['t']; bad = []; grid = {}; now = archive_dst(t) + (shown_minus_archive(t) if VIEW == 1 else 0)
@@ -339,7 +347,7 @@ def main(first, last, runs):
                     c_, l2, u2 = (o[rn][k].to_numpy(float)[ok] for k in ('superlearner_e', 'superlearner_e_lo_nt', 'superlearner_e_hi_nt')); sd = np.maximum((u2 - l2)/(2*1.645), .1); p2 = norm.cdf((lim - c_)/sd); fin = np.isfinite(p2); b2 = np.where(fin, (p2 - ev)**2, 0); iv = w.mean_diff(b, b2, fin); txt.append(f'run {rn} {1e3*np.mean(b2[fin]):.3f}{mark(iv)}')
                 b2 = ((Qo <= lim).mean(1) - ev)**2; txt.append(f"O'Brien with past errors {1e3*b2.mean():.3f}{mark(w.mean_diff(b, b2, a))}"); bins = np.digitize(p, [.02, .1, .3, .5, .7, .9]); rel = ' '.join(f'{p[bins == k].mean():.2f}->{ev[bins == k].mean():.2f}({(bins == k).sum()})' for k in range(7) if (bins == k).sum() >= 20)
                 print(f'  odds of {lim:.0f} nT: Brier x1000 new {1e3*b.mean():.3f}, ' + ', '.join(txt) + f'; stated -> happened: {rel}')
-    warnings(d, grid, now)
+    warnings(d, grid, now, window_probability=window_probability)
     print('\n\ndeciding conditions in which C2 is not met:', bad)
 
 if __name__ == '__main__': main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:])

@@ -13,7 +13,9 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-SOURCE = Path(sys.argv.pop(1)) if len(sys.argv)>1 and not sys.argv[1].startswith('-') else Path(__file__).resolve().parents[1]
+SOURCE = Path(__file__).resolve().parents[1]
+if __name__ == '__main__' and len(sys.argv) > 1 and not sys.argv[1].startswith('-'):
+    SOURCE = Path(sys.argv.pop(1))
 sys.path.insert(0, str(SOURCE.resolve()))
 HOME = tempfile.TemporaryDirectory()
 ROOT = Path(HOME.name)
@@ -261,6 +263,50 @@ class Calibration(unittest.TestCase):
         self.assertIn('85.00% (170/200)',out.getvalue())
         self.assertIn("loss cells below 85% with at least 200 targets: [('wind lost', 'all', 1, 196, 231)]\n",
                       out.getvalue())
+
+    def test_quarter_range_and_strict_error(self):
+        # One miss either side of an exact boundary must count, including
+        # 1901/2001, which still prints as 95.00%. No C8 size cutoff here.
+        size = 2001
+        n = size * 4 + 1
+        minute = 60*np.arange(n) + np.r_[np.repeat([10,15,40,45], size), 10]
+        kind = np.zeros(n)
+        kind[-1] = 3
+        y = np.zeros((n,7))
+        q = np.tile(np.arange(-3.,4.), (n,8,1))
+        q[1700:size,0] += 3
+        q[1700:size,1] += 3
+        q[1900:size,2] += 3
+        q[1901:size,3] += 3
+        q[size:-1] -= 2  # Upper endpoint is inclusive.
+        for offset in (size, 2*size, 3*size):
+            q[offset:offset+101] -= 1
+        q[-1] += 3
+        q[:101,5:] += 3
+        ref = np.ones((n,4,7))
+        ref[-1,0,0] = 0.  # A tie is allowed for a loss cell.
+        ref[size-1,3,1] = np.nan
+        y[size-1,2] = np.nan
+        ref[size:2*size,1,5] = 0    # Equal to the candidate in just this quarter.
+        y[2*size:3*size,3] = np.nan
+        y[3*size+20:-1,6] = np.nan  # Only 20 paired targets, all missed.
+        d = dict(minute=minute, t=np.arange(n), kind=kind, view=np.ones(n),
+                 y=y, last=np.ones(n), level=np.zeros(n), core=np.zeros_like(y),
+                 new=np.zeros((n,8)), ref=ref, q=q)
+        d.update({k:np.ones(n) for k in ('arrived','field_age','plasma_age','index_age','dst_age')})
+        d['new'][-1,1] = 2
+        out = io.StringIO()
+        with patch.object(score_lost, 'collect', return_value=d), redirect_stdout(out):
+            score_lost.main(1995,1995,['synthetic'])
+        lines = out.getvalue().splitlines()
+        self.assertIn("C10 quarter coverage outside 85-95%: [('5 to 10 min after the hour', 1, 1700, 2001), "
+                      "('5 to 10 min after the hour', 4, 1901, 2001), "
+                      "('45 to 55 min after the hour', 7, 0, 20)]", lines)
+        self.assertIn("C10 quarter RMSE tied or worse: [('15 to 25 min after the hour', 6)]", lines)
+        self.assertIn("C10 quarters without paired targets: [('30 to 40 min after the hour', 4)]", lines)
+        self.assertIn("loss cells below 85% with at least 200 targets: []", lines)
+        self.assertIn("Overlapping loss cells with 1-29 targets, higher RMSE in 1 of 6.", lines)
+        self.assertIn("loss cells above best RMSE with 1-29 targets: [('wind lost', 'all', 2, 1)]", lines)
 
     def test_missing_other_targets(self):
         n=36

@@ -1,0 +1,183 @@
+"""Small, independent checks for the development trial. No archive required."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from scipy.special import ndtri
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import storm_trial as trial
+import trial_sensitivity as sensitivity
+
+
+def inputs(n):
+    p = np.array([.01, .05, .25, .50, .75, .95, .99])
+    d = dict(prob=p, tail=np.zeros(n), ref=np.zeros((n, 4, 7)),
+             new=np.zeros((n, 8)), q=np.tile(ndtri(p), (n, 8, 1)))
+    for name in ('last', 'level', 'driver_now', 'kind', 'dst_age'):
+        d[name] = np.zeros(n)
+    for name in ('field_age', 'plasma_age', 'index_age', 'level_error', 'view'):
+        d[name] = np.ones(n)
+    return d
+
+
+class Trial(unittest.TestCase):
+    def test_clock_maturity_and_interpolation(self):
+        # At 00:15 take 3/4 of the midnight estimate and 1/4 of 01:00.
+        # An earlier day outside the window and outcomes of this day cannot contribute.
+        d, query = inputs(6), inputs(1)
+        d['t'] = np.array([0, 24, 2160, 2161, 2184, 2185])
+        d['minute'] = (d['t'] + 1)*60
+        d['y'] = np.repeat(np.array([6., 3., 5., -70., -999., -999.])[:, None], 7, axis=1)
+        d['y'][1, 6] = np.nan
+        query['t'] = np.array([2184])
+        query['minute'] = (query['t'] + 1)*60 + 15
+        query['arrived'] = query['minute']
+        first = .75*(3+5)/32 - .25*15/31
+        end = .75*5/31 - .25*15/31
+        expected = np.array([[first]*6 + [end]])
+        self.assertTrue(np.array_equal(trial.clock_correction(d, query), expected))
+        d['y'][4:] = 500.
+        self.assertTrue(np.array_equal(trial.clock_correction(d, query), expected))
+        with self.assertRaises(ValueError):
+            trial.clock_correction(d, dict(query, view=np.zeros(1)))
+        d['minute'][1] += 5
+        with self.assertRaises(ValueError):
+            trial.clock_correction(d, query)
+
+    def test_cold_start_and_clock_boundaries(self):
+        d = inputs(3)
+        d.update(t=np.array([0, 24, 48]), minute=np.array([60, 1500, 2940]), y=np.ones((3, 7)))
+        d['arrived'] = d['minute']
+        d['level'][1] = -30.
+        b = trial.clock_correction(d, d)
+        self.assertTrue((b[:2] == 0).all())
+        self.assertTrue((b[2] == 1/31).all())
+        d['driver_now'][0] = 2.
+        self.assertFalse(trial.clock_correction(d, d).any())
+
+    def test_delayed_page_cannot_supply_unresolved_errors(self):
+        d = inputs(2)
+        d.update(t=np.array([0, 24]), minute=np.array([60, 1500]),
+                 y=np.repeat([[3.], [9.]], 7, axis=1))
+        q = inputs(3)
+        # The first outcome from yesterday's 01 UTC forecast is final at 03:05.
+        q.update(t=np.full(3, 48), minute=np.full(3, 2940), arrived=np.array([1624, 1625, 185]))
+        bias = trial.clock_correction(d, q)
+        np.testing.assert_array_equal(bias[0], np.full(7, 3/31))
+        np.testing.assert_array_equal(bias[1], [12/32] + [3/31]*6)
+        np.testing.assert_array_equal(bias[2], [3/31] + [0.]*6)
+        d['y'][1, 1:] = -15.
+        np.testing.assert_array_equal(bias, trial.clock_correction(d, q))
+        q['arrived'][0] = q['minute'][0]+1
+        with self.assertRaises(ValueError):
+            trial.clock_correction(d, q)
+
+    def test_observable_switches_and_lowest(self):
+        d = inputs(10)
+        d['new'][:, 7] = -10
+        d['ref'][:, 1] = -72
+        d['last'][:] = -30
+        d['field_age'][:4] = [84, 85, 85, 85]
+        d['index_age'][2] = 3
+        d['level_error'][3] = 0
+        d['driver_now'][4:7] = 2
+        d['plasma_age'][5] = 3
+        d['level'][6:] = [-100, -50, -49, -50]
+        d['index_age'][7:] = 1440
+        d['level_error'][7:] = np.nan
+        d['dst_age'][9] = 289
+        out, _ = trial.adjusted(d, np.zeros((10, 7)))
+        expected = d['new'].copy()
+        expected[1, [0, 7]] = -15
+        expected[[4, 7]] = [0, -6, -12, -18, -24, -30, -36, -36]
+        np.testing.assert_array_equal(out, expected)
+        self.assertTrue((d['new'][:, 7] == -10).all())
+        # During a predicted recovery, the lost minute index makes the
+        # starting level uncertain. Only that branch receives half the share.
+        d['ref'][:, 1] = -36
+        expected[4] = [0, -3, -6, -9, -12, -15, -18, -18]
+        expected[7] = [0, -1.5, -3, -4.5, -6, -7.5, -9, -10]
+        out, _ = trial.adjusted(d, np.zeros((10, 7)))
+        np.testing.assert_array_equal(out, expected)
+        d['ref'][4, 1, 6] = np.nan
+        with self.assertRaises(ValueError):
+            trial.adjusted(d, np.zeros((10, 7)))
+
+    def test_clock_taper_only_uses_the_initial_forecast(self):
+        d = inputs(5)
+        d['new'][:, 7] = [0., -15., -30., -60., -150.]
+        out, _ = trial.adjusted(d, np.full((5, 7), 4.))
+        np.testing.assert_array_equal(out[:, 0], [4., 3., 2., 2., 2.])
+        np.testing.assert_array_equal(out[:, 7], d['new'][:, 7])
+
+    def test_one_sided_gap_and_unchanged_storm_odds(self):
+        d = inputs(6)
+        d['index_age'][:] = d['dst_age'][:] = [12, 13, 288, 289, 24, 24]
+        d['field_age'][4] = d['plasma_age'][4] = 2
+        d['q'][:, 0] -= 29
+        d['q'][5, 0] -= 1
+        _, q = trial.adjusted(d, np.zeros((6, 7)))
+        np.testing.assert_array_equal(q[:, 0, 5]-d['q'][:, 0, 5], [0, 1, 1, 0, 0, 0])
+        np.testing.assert_array_equal(q[:, 0, :4], d['q'][:, 0, :4])
+        np.testing.assert_array_equal(q[:, 1:], d['q'][:, 1:])
+        for lim in (-30, -50, -100, -200):
+            p = lambda x: trial.score.below(x[:, 0], d['prob'], d['tail'], lim)
+            np.testing.assert_array_equal(p(q), p(d['q']))
+
+    def test_severity_mixture(self):
+        d = inputs(3)
+        d['q'] = 10*d['q'] - 100
+        d['q'][0, :7] += 100
+        d['ref'][0, 3, 4] = -125  # Fifth hour is the Burton minimum.
+        d['ref'][1, 3] = -75
+        d['ref'][2, 3] = -1000  # No resolvable mass inside the band.
+        def evaluate(x):
+            p = [trial.score.below(d['q'][:, k], d['prob'], d['tail'], x) for k in range(8)]
+            return trial.window_chance(d, x, p), np.max(p, axis=0)
+        p, original = evaluate(-125.)
+        # Symmetric translated distribution in [-200,-50] splits the mass in half.
+        lo, hi = evaluate(-200.)[1], evaluate(-50.)[1]
+        self.assertAlmostEqual(p[0], (original[0]+lo[0]+hi[0])/3, places=13)
+        self.assertEqual(p[1], original[1])
+        self.assertEqual(p[2], original[2])
+        for x in (-300, -200, -50, -30):
+            changed, original = evaluate(x)
+            np.testing.assert_array_equal(changed, original)
+        values = np.stack([evaluate(x)[0] for x in range(-201, -48, 5)])
+        self.assertTrue((np.diff(values, axis=0) >= 0).all())
+
+    def test_sealed_experiment(self):
+        with patch.object(trial.train, 'post2019_allowed', return_value=True):
+            with self.assertRaises(ValueError):
+                trial.main()
+
+    def test_invalid_window_probability_is_rejected(self):
+        d = inputs(3)
+        d.update(t=np.arange(3))
+        # At the median each hour has probability 1/2. The chance of any
+        # crossing may not be smaller, and the score needs one value per row.
+        for bad in (np.ones(2), np.full(3, .49), np.full(3, 1.01), np.full(3, np.nan)):
+            with self.assertRaisesRegex(ValueError, 'invalid probability'):
+                trial.score.warnings(d, {}, np.ones(3), levels=(0.,),
+                                     window_probability=lambda level, p: bad)
+
+    def test_reselect_references_after_deletion(self):
+        # A and B each win one group. Removing A leaves a trial error of
+        # two against one. Removing B gives one against zero.
+        e = np.array([[0., 1., 0., 4.], [0., -1., 0., -4.], [0., 2., 3., 1.]])
+        omit, interval = sensitivity.grouped(e, [0, 0, 1])
+        np.testing.assert_array_equal(omit, [1., 1.])
+        # Drawing both groups gives sqrt(2) - sqrt(3). Drawing the same
+        # group twice gives 1. The paired bootstrap must recover both ends.
+        np.testing.assert_allclose(interval, [np.sqrt(2)-np.sqrt(3), 1.], rtol=1e-14)
+        with self.assertRaises(ValueError):
+            sensitivity.grouped(e, [0, 0, 0])
+        with self.assertRaises(ValueError):
+            sensitivity.grouped(e, [0, 1])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
