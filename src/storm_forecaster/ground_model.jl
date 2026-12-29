@@ -81,7 +81,9 @@ function ground_features(h::StormHistory, issue, index, hour)
     recent = map(lag->avg(lag)-now,GROUND_BINS)
     bend = ntuple(j->recent[j]-(GROUND_BINS[j]/12)*recent[end],3)
     step = index > 1 ? h.index[index]-h.index[index-1] : NaN
-    fields = (past...,ntuple(j->frac*past[j],4)...,cycle...,bend...,map(x->x*frac,bend)...,step,recent...)
+    # A fixed-size tuple lets Julia compile the whole correction in advance.
+    fields = (ntuple(j->past[j],length(GROUND_LAGS))...,ntuple(j->frac*past[j],4)...,
+              cycle...,bend...,map(x->x*frac,bend)...,step,recent...)
     return map(ground_contrast,fields)
 end
 

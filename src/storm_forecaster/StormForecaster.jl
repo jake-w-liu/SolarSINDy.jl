@@ -32,6 +32,23 @@ include("plasma_relaxation.jl")
 include("forecaster.jl")
 include("range_control.jl")
 
+# Compile the service entry points with the package. The research scripts
+# include this module directly and do not need to compile unused options.
+if Base.generating_output()
+    precompile(load_storm_model, (String,))
+    precompile(load_station_model, (String,))
+    precompile(load_ground_model, (String,))
+    let args = (typeof(forecast), StormModel, StormHistory, Int)
+        precompile(forecast, (StormModel, StormHistory, Int))
+        for options in (NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}},
+                        NamedTuple{(:station_model,),Tuple{StationModel}},
+                        NamedTuple{(:ground_model,),Tuple{GroundModel}},
+                        NamedTuple{(:station_model,:ground_model),Tuple{StationModel,GroundModel}})
+            precompile(Core.kwcall, (options, args...))
+        end
+    end
+end
+
 export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast
 export StationModel, load_station_model, GroundModel, load_ground_model
 export load_storm_model, equation_only_model, forecast, STORM_LEVELS_NT, RangeControl, range_widths, learn!

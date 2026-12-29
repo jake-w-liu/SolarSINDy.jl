@@ -301,7 +301,7 @@ allow a separate first-hour point forecast. Only its point and, if lower, the mi
 change. Probabilities and intervals retain their independently trained values.
 Use a model available by the time of issue. A missing station input leaves the points unchanged.
 """
-function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
+Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                   ground_model::Union{Nothing,GroundModel}=nothing)

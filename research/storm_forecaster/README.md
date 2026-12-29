@@ -180,6 +180,23 @@ comparisons and exits unsuccessfully if either fails. The output includes a week
 for sparse losses. Intervals use only observations that had arrived. A probability tie that prevents
 an exact match of false-alarm counts fails the warning comparison.
 
+### Check the first forecast after loading
+
+Run this check in a fresh Julia process with the package environment
+instantiated. Supply a trained model folder or omit it to test the
+bundled model.
+
+```bash
+julia --startup-file=no --project="$F/../.." "$F/test/latency.jl" MODEL_FOLDER
+```
+
+The check loads the package and the model, prepares a 40-day synthetic
+history and times the first forecast before any warm-up call. It reuses
+the wind history and workspace. It reports model loading separately,
+checks 100 more calls against the first result and fails if any forecast
+takes a second or more. The offline `verify` command checks agreement
+on stored issues and reports mean timing after warm-up.
+
 ### Check alert timing and equation-only ranges
 
 Use the same run, source tables and sealed dates as for the other checks. Both commands
