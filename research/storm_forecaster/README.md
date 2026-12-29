@@ -275,8 +275,9 @@ The forecast values retain their original precision.
 For plasma delay in excess of three hours, move each point toward the fitted storm
 equation only when the equation predicts a less negative value. The fraction increases
 linearly from zero at three hours to `s²/(s²+16)` after one day, where `s` is the
-starting standard error in nT capped at four. Keep the estimated minimum, intervals
-and probabilities unchanged.
+starting standard error in nT capped at four. The full weight applies throughout
+the last usable five-minute bin, at ages 7,200–7,204 minutes, and when plasma is
+missing. Keep the estimated minimum, intervals and probabilities unchanged.
 
 This rule was selected on development data. In the received outage comparison only
 two distinct issues changed. With additional plasma delays of 0, 1, 3, 8, 16, 24, 48,

@@ -788,6 +788,10 @@ end
     @test recover((10, 810, 10, 0)) == [-190.; fill(-180., 6); -200.]
     @test recover((0, 1440, 0, 0); sd=2.) == [-190.; fill(-182., 6); -200.]
     @test recover((0, 7200, 0, 0); sd=1e200) == [-190.; fill(-170., 6); -200.]
+    for dt in 0:4
+        @test recover((0, 7200+dt, 0, 0)) == [-190.; fill(-170., 6); -200.]
+    end
+    @test recover((0, 7205, 0, 0)) == point
     for ages in ((0, 180, 0, 0), (11, 240, 0, 0), (0, 240, 11, 0))
         @test recover(ages) == point
     end
@@ -815,6 +819,17 @@ end
         @test g.hourly ≈ f.hourly + (f.equation - f.hourly)/4
         @test g.equation == f.equation && g.lowest == f.lowest <= minimum(g.hourly)
         @test g.odds == f.odds && g.low == f.low && g.median == f.median && g.high == f.high
+        # Hold the last usable plasma bin fixed. The correction stays active
+        # across the partial bin and when the stream becomes missing.
+        lastbin = SF.known_at(issue; plasma_delay=7200, index_delay=0, level_error=4.)
+        for dt in 0:5
+            raw = SF.forecast(m, h, issue+dt; known=lastbin)
+            opt = SF.forecast(m, h, issue+dt; known=lastbin, plasma_recovery=true)
+            @test raw.ages[2] == (dt==5 ? 7200 : 7200+dt)
+            @test all(raw.equation .> raw.hourly)
+            @test opt.hourly ≈ (raw.hourly + raw.equation)/2
+            @test opt.odds == raw.odds && opt.lowest == raw.lowest
+        end
         # Neither future levels nor the unreceived plasma can affect the result.
         h.dst[known.hour+2:end] .= 50.
         h.index[known.index+1:end] .= 50.

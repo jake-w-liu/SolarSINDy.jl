@@ -210,8 +210,10 @@ function plasma_recovery!(value, equation, level, sd, ages, change)
     # The training table stores level.f32 and the dst_change_1 input at
     # single precision. Branch on exactly those values, even at a tie.
     depth, fall = Float32(level), Float32(change)
+    # elapsed_minutes includes the partial five-minute bin. The last
+    # usable bin reaches 7204 minutes before the missing marker (7200).
     isfinite(depth) && depth <= -150 && isfinite(fall) && fall <= -40 &&
-        0 <= field <= 10 && 0 <= index <= 10 && 180 < plasma <= 5AGE_LIMIT_BINS &&
+        0 <= field <= 10 && 0 <= index <= 10 && 180 < plasma < STEP_MINUTES * (AGE_LIMIT_BINS + 1) &&
         isfinite(sd) && sd > 0 || return value
     all(isfinite, equation) && all(isfinite, value) || throw(ArgumentError("nonfinite recovery forecast"))
     # The travel-time estimate can use three hours of speed. Increase the
