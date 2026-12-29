@@ -4,6 +4,75 @@ using Sockets
 
 @testset "Realtime And Monitor" begin
 
+    @testset "Stale feeds cannot seed state, send alarms or write predictions" begin
+        mktempdir() do tmp
+            coef, ens = joinpath(tmp, "c.csv"), joinpath(tmp, "e.csv")
+            write_table(coef, DataFrame(term=["Bs", "Dst_star"], coefficient=[-2., -.05]))
+            write_table(ens, DataFrame(term=["Bs", "Dst_star"], inclusion_prob=[.95, .99],
+                                       ci_025=[-2.2, -.06], ci_975=[-1.8, -.04]))
+            now_utc = DateTime(2015, 3, 17, 12)
+            function sample(last_hour, measured; levels=fill(-130., 4), missing=false)
+                times = collect(last_hour-Hour(3):Hour(1):last_hour)
+                wind = SolarWindData(collect(0.:3.), fill(400., 4), fill(missing ? NaN : 0., 4),
+                                     zeros(4), fill(5., 4), fill(2., 4), levels, levels)
+                # The propagated arrival time can lie in the future.
+                return wind, times, measured+Minute(55), measured
+            end
+            function replay(sequence, cycles=length(sequence))
+                sent = SolarSINDy.Alarm[]
+                cfg = default_alarm_config(callback=a -> push!(sent, a))
+                hours_requested, pauses = Int[], Int[]
+                function fetch_wind(; hours, dst, propagate_l1_to_earth)
+                    @test propagate_l1_to_earth
+                    push!(hours_requested, hours)
+                    next = sequence[length(hours_requested)]
+                    next isa Exception && throw(next)
+                    return next
+                end
+                path = tempname(tmp)
+                run_monitor(; coefficients_csv=coef, ensemble_csv=ens, alarm_config=cfg,
+                            clock=() -> now_utc, fetch_wind, fetch_dst=() -> (DateTime[], Float64[]),
+                            pause=s -> push!(pauses, s), forecast_horizon_hr=3, max_cycles=cycles,
+                            display=false, log_file=path)
+                return sent, isfile(path) ? readlines(path) : String[], hours_requested, pauses
+            end
+            stale = sample(now_utc-Hour(10), now_utc-Hour(10))
+            boundary = sample(now_utc-Hour(3), now_utc-Hour(3))
+            future = sample(now_utc+Hour(1), now_utc+Second(1))
+            gap = sample(now_utc-Hour(4), now_utc)
+            silent = sample(now_utc-Hour(1), now_utc; missing=true)
+            fresh = sample(now_utc-Hour(1), now_utc-Minute(1))
+            bad = [stale, boundary, future, gap, silent]
+            sent, lines, hours, waits = replay(bad)
+            @test isempty(sent) && isempty(lines)
+            @test hours == fill(48, 5)
+            @test waits == fill(300, 4)
+            # Nothing from the bad startup should suppress the first good alert.
+            sent, lines, hours, waits = replay([bad; fresh; stale; fresh])
+            @test length(sent) == 4
+            @test length(lines) == 1 && startswith(only(lines), "2015-03-17 11:00,")
+            @test hours == [fill(48, 6); 6; 6]
+            @test waits == fill(300, 7)
+            # A later arrival bin must not get through on an old measurement.
+            # An earlier bin with a recent measurement must not rewind the model.
+            quiet = sample(now_utc-Hour(1), now_utc-Minute(2); levels=zeros(4))
+            advanced = sample(now_utc, now_utc-Hour(4))
+            earlier = sample(now_utc-Hour(2), now_utc-Minute(1))
+            sent, lines, _, _ = replay([quiet, advanced, earlier])
+            @test isempty(sent) && length(lines) == 1
+            sent, lines, _, _ = replay([quiet, advanced, earlier, sample(now_utc, now_utc)])
+            @test length(sent) == 4 && length(lines) == 2
+            @test startswith(last(lines), "2015-03-17 12:00,")
+            # Exhausted startup retries must leave the next poll able to warm.
+            failure = ErrorException("upstream outage")
+            sent, lines, hours, waits = replay(Any[failure, failure, failure, fresh], 2)
+            @test length(sent) == 4 && length(lines) == 1
+            @test hours == fill(48, 4) && waits == [10, 10, 300]
+            @test !SolarSINDy._monitor_data_stale(Millisecond(499), 0.5/3600)
+            @test SolarSINDy._monitor_data_stale(Millisecond(500), 0.5/3600)
+        end
+    end
+
     @testset "Outer retry limits bound actual HTTP requests" begin
         requests = Threads.Atomic{Int}(0)
         success_at = Ref(typemax(Int))
@@ -1181,13 +1250,18 @@ using Sockets
         state = ForecastState(times[4], -120.0, lib, ξ, repeat(ξ', 5), 1.0, ForecastResult[])
         warmed = ForecastResult(times[4], -120.0, -120.0, -120.0, -120.0, NaN)
         seen = Dict{DateTime,SolarSINDy.StormSeverity}()
-        poll(evaluate, forecast, alarm, alarm_time) = SolarSINDy._monitor_cycle!(
+        poll(evaluate, forecast, alarm, alarm_time; current=warmed) = SolarSINDy._monitor_cycle!(
             state, swd, times, 4, 400.0, 0.0, 0.0, 5.0, 2.0; evaluate,
             forecast_horizon_hr = 3, alarm_config = cfg, history_cap = 2000,
-            last_result = warmed, last_forecast = forecast, last_alarm = alarm,
+            last_result = current, last_forecast = forecast, last_alarm = alarm,
             last_alarm_time = alarm_time, last_horizon_alarm = nothing,
             last_obs_time = times[4], horizon_seen = seen)
 
+        for (lo, mid, hi) in ((-140., -120., Inf), (-140., NaN, -100.), (-100., -120., -140.))
+            current = ForecastResult(times[4], -120., mid, lo, hi, NaN)
+            @test_throws ArgumentError poll(true, ForecastResult[], nothing, DateTime(1970); current)
+            @test calls[] == 0 && isempty(seen)
+        end
         first_poll = poll(true, ForecastResult[], nothing, DateTime(1970))
         @test state.t_current == times[4] && isempty(state.history)      # evaluated, not stepped
         @test [r.dst_predicted for r in first_poll.forecast] ≈ [-108.0, -97.2, -87.48]

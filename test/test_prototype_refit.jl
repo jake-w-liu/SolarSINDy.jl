@@ -147,5 +147,28 @@ using Statistics
         @test probe.COEF_CSV == operational_core_artifacts().coefficients_csv
         @test probe.INCL_CSV == operational_core_artifacts().ensemble_csv
         @test probe.DRAWS_CSV == operational_core_artifacts().draws_csv
+        # Verify that the CLI uses the same freshness gate before opening a
+        # log or delivering an alarm. No network calls or real notifications.
+        mktempdir() do tmp
+            path = joinpath(tmp, "storm.log")
+            t = Dates.DateTime(2015, 3, 17, 12)
+            times = [t - Dates.Hour(k) for k in 4:-1:1]
+            level = fill(-135., 4)
+            wind = SolarWindData(collect(0.:3.), fill(400., 4), zeros(4), zeros(4),
+                                 fill(5., 4), fill(2., 4), level, level)
+            sent = SolarSINDy.Alarm[]
+            cfg = default_alarm_config(callback=a -> push!(sent, a))
+            function one_poll(stamp)
+                Base.invokelatest(probe.run_inertial_sindy_monitor; alarm_config=cfg,
+                    clock=() -> t, log_file=path, max_cycles=1, display=false,
+                    fetch_dst=() -> (Dates.DateTime[], Float64[]),
+                    fetch_wind=(; kwargs...) -> (wind, times, stamp + Dates.Minute(55), stamp))
+            end
+            one_poll(t - Dates.Hour(10))
+            @test !isfile(path) && isempty(sent)
+            one_poll(t - Dates.Minute(1))
+            @test isfile(path) && countlines(path) == 1
+            @test !isempty(sent)
+        end
     end
 end

@@ -43,7 +43,7 @@ end
     run_monitor(; poll_interval_min=5, forecast_horizon_hr=6,
                   alarm_config, coefficients_csv, ensemble_csv,
                   log_file="monitor.log", display=true,
-                  history_cap=2000, max_log_bytes=5_000_000)
+                  history_cap=2000, max_log_bytes=5_000_000, max_cycles=typemax(Int))
 
 Main monitoring loop. Fetches real-time solar wind data, runs the SINDy
 forecaster, checks alarms, and optionally displays status.
@@ -59,19 +59,35 @@ reads it back, so it is a rolling window sized for daemon memory safety, about
 rotation of `log_file` so the append-only log cannot grow without bound; set it
 to `0` to disable rotation.
 
+The first usable poll warms the model with 48 hours of wind. A stale or future
+measurement, an outdated driver interval or a feed that goes backwards cannot
+advance the model, deliver alerts or write a forecast. The default maximum age
+is three hours. Freshness uses raw measurement time before L1 propagation.
+The loop retries startup outages. Set `max_cycles` for bounded runs.
+
 Press Ctrl-C to stop.
 """
-function run_monitor(; poll_interval_min::Int=5,
+function run_monitor(; coefficients_csv::String, ensemble_csv::String, kwargs...)
+    initialize(t0, dst0) = init_forecast(; coefficients_csv, ensemble_csv, t0, dst0)
+    return _run_monitor(initialize; kwargs...)
+end
+
+# The operational example supplies its versioned initializer. Both entry points
+# use this same polling, validation, warm-up, recovery and delivery path.
+function _run_monitor(initialize::Function; poll_interval_min::Int=5,
                        forecast_horizon_hr::Int=6,
                        alarm_config::AlarmConfig=default_alarm_config(),
-                       coefficients_csv::String,
-                       ensemble_csv::String,
                        log_file::String="monitor.log",
                        display::Bool=true,
                        clock::Function=() -> now(UTC),
                        staleness_threshold_hr::Real=3.0,
                        history_cap::Int=2000,
-                       max_log_bytes::Int=5_000_000)
+                       max_log_bytes::Int=5_000_000,
+                       max_cycles::Int=typemax(Int),
+                       fetch_wind::Function=fetch_realtime_solar_wind,
+                       fetch_dst::Function=fetch_swpc_dst,
+                       pause::Function=sleep)
+    max_cycles >= 1 || throw(ArgumentError("max_cycles must be at least 1"))
     poll_interval_min >= 1 || throw(ArgumentError("poll_interval_min must be at least 1"))
     forecast_horizon_hr >= 0 ||
         throw(ArgumentError("forecast_horizon_hr must be nonnegative"))
@@ -79,26 +95,10 @@ function run_monitor(; poll_interval_min::Int=5,
         throw(ArgumentError("staleness_threshold_hr must be finite and positive"))
     history_cap >= 0 || throw(ArgumentError("history_cap must be nonnegative"))
     max_log_bytes >= 0 || throw(ArgumentError("max_log_bytes must be nonnegative"))
-    # Observed Dst for anchoring (best-effort; monitor still runs if the feed fails)
-    dst_feed = try
-        fetch_swpc_dst()
-    catch e
-        e isa InterruptException && rethrow()
-        println("  [WARN] Dst feed unavailable; forecaster will run unanchored: $(sprint(showerror, e))")
-        nothing
-    end
-
-    # Initial data fetch with retry
-    swd, t_tags = _fetch_with_retry(; hours=48, max_retries=3, dst=dst_feed)
-
-    # Warm only the newest contiguous block of measured primary drivers, then
-    # initialise (anchored on the latest observed Dst* when present). This same
-    # routine is reused to recover the daemon if a per-cycle modeling fault leaves
-    # the state stale or outside the fetch window.
-    state, last_result, last_obs_time = _warmup_and_init_monitor(
-        swd, t_tags; coefficients_csv=coefficients_csv,
-        ensemble_csv=ensemble_csv, history_cap=history_cap)
-
+    # A frozen first download must not seed a permanent state or a future
+    # model clock. Warm only after the same checks as any subsequent poll.
+    dst_feed = state = last_result = last_obs_time = nothing
+    last_block = nothing
     last_alarm_time = DateTime(1970)
     last_forecast = ForecastResult[]
     last_alarm::Union{Nothing,Alarm} = nothing
@@ -116,65 +116,58 @@ function run_monitor(; poll_interval_min::Int=5,
     println("Monitor started. Polling every $(poll_interval_min) min. Ctrl-C to stop.\n")
 
     try
-        while true
-            # Fetch latest data with error handling (refresh observed Dst too)
+        for cycle in 1:max_cycles
+            cycle > 1 && pause(poll_interval_min * 60)
             swd_new, t_new, _, t_measured = try
-                dst_feed = _refresh_dst_feed(dst_feed)
-                # 6 h trailing window: wide enough to contain at least one
-                # published Kyoto Dst hour (the feed lags ~1-3 h) so re-anchoring
-                # has an observation to lock onto.
-                data = fetch_realtime_solar_wind(; hours=6, dst=dst_feed,
-                                                 propagate_l1_to_earth=true)
+                dst_feed = _refresh_dst_feed(dst_feed, fetch_dst)
+                data = if isnothing(state)
+                    _fetch_with_retry(; hours=48, dst=dst_feed, fetch_wind, pause)
+                else
+                    fetch_wind(; hours=6, dst=dst_feed, propagate_l1_to_earth=true)
+                end
                 consecutive_failures = 0
                 data
             catch e
                 e isa InterruptException && rethrow()
                 consecutive_failures += 1
-                if display
-                    println("  [WARN] Data fetch failed (attempt $consecutive_failures): $(sprint(showerror, e))")
+                if consecutive_failures == 1 || consecutive_failures % 10 == 0
+                    @warn "Wind feed unavailable, skipping monitor poll" consecutive_failures exception=(e, catch_backtrace())
                 end
-                if consecutive_failures >= 10
-                    println("  [ERROR] 10 consecutive failures. Check internet connection.")
-                end
-                sleep(poll_interval_min * 60)
                 continue
             end
 
-            # Guard: need at least 1 valid data point
-            if isempty(t_new) || all(x -> !isfinite(x), swd_new.V)
-                sleep(poll_interval_min * 60)
-                continue
-            end
-
-            # Find last bin where BOTH V and Bz are finite. Matching the warm-up
-            # policy (which skips NaN-Bz hours) is essential: selecting on V
-            # alone can land on a bin whose Bz is NaN, where _safe_val(Bz, 0.0)
-            # injects Bz=0 (no southward driving) and silently produces a quiet
-            # forecast during an active storm. If no bin has finite Bz in the
-            # window, skip this cycle rather than emit a Bz=0 quiet forecast.
+            # A recent partial hour can follow a long gap in completed driver
+            # bins. Check both clocks. Earth arrival can legitimately be ahead
+            # of wall time, while a raw L1 measurement cannot.
             latest_idx = _latest_finite_VBz_idx(swd_new.V, swd_new.Bz)
-            if latest_idx === nothing
-                if display
-                    println("  [WARN] No bin with finite V and Bz (mag gap); skipping cycle.")
+            now_utc = clock()
+            data_age = now_utc - t_measured
+            block = if isnothing(latest_idx) || isempty(t_new)
+                :missing_drivers
+            elseif data_age < Millisecond(0)
+                :future_measurement
+            elseif _monitor_data_stale(data_age, staleness_threshold_hr)
+                :stale_measurement
+            elseif (now_utc - (t_new[latest_idx] + Hour(1))) / Hour(1) >= staleness_threshold_hr
+                :stale_drivers
+            elseif !isnothing(state) && t_new[latest_idx] < state.t_current
+                :regressed_drivers
+            end
+            if !isnothing(block)
+                if block != last_block
+                    @warn "Monitor suspended, no forecasts or alarms" reason=block t_measured now_utc
                 end
-                sleep(poll_interval_min * 60)
+                last_block = block
                 continue
             end
-
-            # Data-staleness guard: a frozen feed (old rows returned 200 OK) must
-            # not be displayed as current. Threshold allows Kyoto/SWPC publication
-            # lag (~2-3 h) before flagging.
-            # Measure freshness from the newest actual sample, not the last hour-floored bin
-            # start, which lags real time by up to ~2 h (within-hour offset + the dropped
-            # trailing partial hour) and would falsely trip STALE on a live feed. Use the raw
-            # MEASUREMENT time (t_measured), not the L1->Earth propagated arrival time, which
-            # leads the sample by the ~1 h transit (live feed would read ~-1 h old and a
-            # frozen feed would be flagged STALE only threshold + transit after it froze).
-            data_age = clock() - t_measured
-            # Use |age|: a future-dated latest timestamp (clock skew or a mislabeled feed) is
-            # anomalous too and must not read as "fresh". Threshold in minutes avoids the
-            # round-half-to-even surprise of Hour(Int(round(2.5))) == 2 h.
-            stale = _monitor_data_stale(data_age, staleness_threshold_hr)
+            if !isnothing(last_block)
+                @info "Monitor received usable wind again" t_measured
+                last_block = nothing
+            end
+            if isnothing(state)
+                state, last_result, last_obs_time = _warmup_and_init_monitor(
+                    initialize, swd_new, t_new; history_cap)
+            end
 
             # Safe solar wind values (replace NaN with defaults)
             V = _safe_val(swd_new.V[latest_idx], 400.0)
@@ -217,8 +210,7 @@ function run_monitor(; poll_interval_min::Int=5,
                 # also fails, stay alive and retry on the next poll.
                 try
                     state, last_result, last_obs_time, last_forecast = _rewarm_monitor(
-                        swd_new, t_new, V, Bz, By, n_val, Pdyn;
-                        coefficients_csv=coefficients_csv, ensemble_csv=ensemble_csv,
+                        initialize, swd_new, t_new, V, Bz, By, n_val, Pdyn;
                         history_cap=history_cap, forecast_horizon_hr=forecast_horizon_hr)
                     last_alarm = nothing
                     last_horizon_alarm = nothing
@@ -227,7 +219,6 @@ function run_monitor(; poll_interval_min::Int=5,
                     e2 isa InterruptException && rethrow()
                     @warn "Monitor re-warm after cycle failure failed; retrying next cycle" exception=(e2, catch_backtrace()) maxlog=1
                 end
-                sleep(poll_interval_min * 60)
                 continue
             end
             # Reset the consecutive-cycle-failure counter only after a clean cycle
@@ -272,14 +263,12 @@ function run_monitor(; poll_interval_min::Int=5,
             if display
                 anchor_age = last_obs_time === nothing ? nothing : clock() - last_obs_time
                 print_status(result, forecast, last_alarm, V, Bz, n_val;
-                             data_age=data_age, stale=stale,
+                             data_age=data_age, stale=false,
                              alarm_config=alarm_config,
                              horizon_alarm=last_horizon_alarm,
                              anchor_age=anchor_age,
                              unanchored=(last_obs_time === nothing))
             end
-
-            sleep(poll_interval_min * 60)
         end
     catch e
         if e isa InterruptException
@@ -304,14 +293,15 @@ function _warmup_and_init_monitor(swd::SolarWindData,
                                   t_tags::AbstractVector{DateTime};
                                   coefficients_csv::String, ensemble_csv::String,
                                   history_cap::Int)
+    initialize(t0, dst0) = init_forecast(; coefficients_csv, ensemble_csv, t0, dst0)
+    return _warmup_and_init_monitor(initialize, swd, t_tags; history_cap)
+end
+
+function _warmup_and_init_monitor(initialize::Function, swd::SolarWindData,
+                                  t_tags::AbstractVector{DateTime}; history_cap::Int)
     warm_start, warm_end, anchor_idx = _monitor_warmup_window(swd, t_tags)
     if anchor_idx !== nothing
-        state = init_forecast(;
-            coefficients_csv=coefficients_csv,
-            ensemble_csv=ensemble_csv,
-            t0=t_tags[anchor_idx],
-            dst0=swd.Dst_star[anchor_idx],
-        )
+        state = initialize(t_tags[anchor_idx], swd.Dst_star[anchor_idx])
         observed = swd.Dst_star[anchor_idx]
         last_result::Union{Nothing,ForecastResult} = ForecastResult(
             t_tags[anchor_idx], observed, observed, observed, observed, observed)
@@ -319,12 +309,7 @@ function _warmup_and_init_monitor(swd::SolarWindData,
         first_step = anchor_idx + 1
     else
         println("  [WARN] No observed Dst* in the contiguous driver window; initial Dst*=0 (unanchored free-run).")
-        state = init_forecast(;
-            coefficients_csv=coefficients_csv,
-            ensemble_csv=ensemble_csv,
-            t0=t_tags[warm_start],
-            dst0=0.0,
-        )
+        state = initialize(t_tags[warm_start], 0.0)
         last_result = nothing
         last_obs_time = nothing
         first_step = warm_start + 1
@@ -364,9 +349,17 @@ function _rewarm_monitor(swd::SolarWindData, t_tags::AbstractVector{DateTime},
                          n_val::Float64, Pdyn::Float64;
                          coefficients_csv::String, ensemble_csv::String,
                          history_cap::Int, forecast_horizon_hr::Int)
+    initialize(t0, dst0) = init_forecast(; coefficients_csv, ensemble_csv, t0, dst0)
+    return _rewarm_monitor(initialize, swd, t_tags, V, Bz, By, n_val, Pdyn;
+                           history_cap, forecast_horizon_hr)
+end
+
+function _rewarm_monitor(initialize::Function, swd::SolarWindData,
+                         t_tags::AbstractVector{DateTime}, V::Float64, Bz::Float64,
+                         By::Float64, n_val::Float64, Pdyn::Float64;
+                         history_cap::Int, forecast_horizon_hr::Int)
     state, last_result, last_obs_time = _warmup_and_init_monitor(
-        swd, t_tags; coefficients_csv=coefficients_csv,
-        ensemble_csv=ensemble_csv, history_cap=history_cap)
+        initialize, swd, t_tags; history_cap)
     forecast = forecast_ahead(state, V, Bz, By, n_val, Pdyn, forecast_horizon_hr)
     return state, last_result, last_obs_time, forecast
 end
@@ -376,11 +369,10 @@ end
 
 Return `true` when the newest data sample is older than `staleness_threshold_hr`.
 `|data_age|` is used so a future-dated latest timestamp (clock skew or a mislabeled
-feed) is treated as anomalous rather than fresh; the threshold is taken in whole
-minutes to avoid the round-half-to-even surprise of `Hour(Int(round(2.5))) == 2 h`.
+feed) is treated as anomalous. Use fractional hours to keep sub-minute thresholds.
 """
 _monitor_data_stale(data_age::Period, staleness_threshold_hr::Real) =
-    abs(data_age) >= Minute(round(Int, staleness_threshold_hr * 60))
+    abs(data_age / Hour(1)) >= staleness_threshold_hr
 
 """
     _prune_horizon_seen!(horizon_seen, current_t)
@@ -471,10 +463,13 @@ function _monitor_cycle!(state::ForecastState, swd_new::SolarWindData,
     end
 
     forecast = forecast_ahead(state, V, Bz, By, n_val, Pdyn, forecast_horizon_hr)
-    # A non-finite forecast is a model fault for the caller's recovery path. Checked here, so
-    # that every error caught below comes from the delivery of an alarm.
-    all(r -> isfinite(r.dst_predicted) && isfinite(r.dst_ci_05), vcat(result, forecast)) ||
-        throw(ArgumentError("the forecast is not finite"))
+    # Validate the whole horizon before the first callback can change the
+    # cooldown. The primary forecast need not lie in the ensemble interval.
+    for r in Iterators.flatten(((result,), forecast))
+        (isfinite(r.dst_predicted) && isfinite(r.dst_ci_05) && isfinite(r.dst_ci_95) &&
+            r.dst_ci_05 <= r.dst_median <= r.dst_ci_95) ||
+            throw(ArgumentError("invalid forecast or ensemble quantiles at $(r.t)"))
+    end
 
     delivery_error = nothing
     # Only the current-observation alarm advances the cooldown clock; forecast-horizon
@@ -676,18 +671,18 @@ end
 Fetch solar wind data with retries on failure.
 """
 function _fetch_with_retry(; hours::Int, max_retries::Int=3, delay_sec::Int=10,
-                            dst::Union{Nothing,Tuple}=nothing)
+                            dst::Union{Nothing,Tuple}=nothing,
+                            fetch_wind::Function=fetch_realtime_solar_wind, pause::Function=sleep)
     for attempt in 1:max_retries
         try
-            return fetch_realtime_solar_wind(; hours=hours, dst=dst,
-                                             propagate_l1_to_earth=true)
+            return fetch_wind(; hours, dst, propagate_l1_to_earth=true)
         catch e
             e isa InterruptException && rethrow()
             if attempt == max_retries
                 error("Failed to fetch solar wind data after $max_retries attempts: $(sprint(showerror, e))")
             end
             println("  Fetch attempt $attempt failed, retrying in $(delay_sec)s...")
-            sleep(delay_sec)
+            pause(delay_sec)
         end
     end
 end
