@@ -4,12 +4,17 @@ const AGE_NAMES = ("field_age","plasma_age","index_age","dst_age")
 const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","hourly Dst late",
                     "Dst and index late","no storm index")
 
-function replay(dir, firstyear, lastyear, view, mode)
+# A storm holdout contains separated test periods surrounded by training
+# hours. It cannot supply an uninterrupted history of forecast residuals.
+clock_history(spec, enabled) = enabled && !held(spec)
+
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     mode in (:clock,:adaptive,:trial) && allow_post2019() && error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
     s = masks_for(dir)
+    history = clock_history(s.spec, use_clock)
     z = read_ranges(dir,s)
     pos = findall(j -> begin
         i = z["rows"][j]+1
@@ -44,7 +49,7 @@ function replay(dir, firstyear, lastyear, view, mode)
             start = StormTrial.Start(level[i],driver[i],error_sd[i],ages[i])
             p = @view point[:,i]
             if mode in (:clock,:adaptive,:trial)
-                bias = StormTrial.correction(past,issue[i],start,arrived[i],view==1)
+                bias = history ? StormTrial.correction(past,issue[i],start,arrived[i],view==1) : zeros(7)
                 original = copy(p)
                 obrien = refs[:,2,i]
                 trial = StormTrial.points(start,original,last_level[i],obrien,bias)
@@ -60,7 +65,7 @@ function replay(dir, firstyear, lastyear, view, mode)
                     data = map(v->v[i],sensors)
                     p[:], q[:,1,i] = StormTrial.adaptive(start,trial,q[:,:,i],obrien,data)
                 end
-                if kind[i]==0 && issue[i]%60==0 && StormTrial.quiet(start)
+                if history && kind[i]==0 && issue[i]%60==0 && StormTrial.quiet(start)
                     # correction() checks maturity of each target at the query's own arrival cutoff.
                     past[issue[i]÷60] = y[:,i] .- original[1:7]
                 end
@@ -154,21 +159,30 @@ function weekly_loss(d,h,rows)
     return :persists
 end
 
-function outage_check(d; io=stdout)
-    stability = Dict(:single=>0,:reverses=>0,:persists=>0)
+function outage_groups(d)
     groups = Dict{String,Vector{Int}}()
     for i in eachindex(d.issue)
         groups_for!(groups,d.kind[i],d.issue[i],d.arrived[i],d.ages[i],d.view,i)
     end
+    return groups
+end
+
+function comparison_rows(d, indices, h, cell)
+    filter(indices) do i
+        isfinite(d.y[h,i]) && (cell==:all || (cell==:start ? d.level[i]<=-50 : d.y[h,i]<=-100))
+    end
+end
+
+function outage_check(d; io=stdout)
+    stability = Dict(:single=>0,:reverses=>0,:persists=>0)
+    groups = outage_groups(d)
     small = large = small_lost = large_lost = coverage = missing = quarters = 0
     allnames = union(keys(groups),LOSS_NAMES,["quarter $k" for k in 1:4])
     for name in sort!(collect(allnames))
         quarter = startswith(name,"quarter")
         indices = get(groups,name,Int[])
         for h in LEADS, cell in (quarter ? (:all,) : (:all,:start,:observed))
-            rows = filter(indices) do i
-                isfinite(d.y[h,i]) && (cell==:all || (cell==:start ? d.level[i]<=-50 : d.y[h,i]<=-100))
-            end
+            rows = comparison_rows(d,indices,h,cell)
             n = length(rows)
             if n == 0
                 if cell==:all && (quarter || name in LOSS_NAMES)

@@ -251,10 +251,28 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
     x = view(ws.inputs.values, 1:ws.inputs.count)
+    # The range trees were fitted to columns saved after each stage in
+    # Float32. Reproduce those inputs separately from the live point values.
+    fitted = isempty(m.quantiles) ? nothing : Float32.(run)
     if !isempty(m.corrections)
-        for k in 1:TARGET_COUNT; value[k] += m.corrections[k](x); end
+        for k in 1:TARGET_COUNT
+            correction = m.corrections[k](x)
+            value[k] += correction
+            isnothing(fitted) || (fitted[k] += correction)
+        end
     end
-    for k in 1:FORECAST_HOURS; value[k] += opinion_weight(m.second, k, s.level - present) * (ws.second[k] - value[k]); end
+    for k in 1:FORECAST_HOURS
+        value[k] += opinion_weight(m.second, k, s.level - present) * (ws.second[k] - value[k])
+    end
+    if !isnothing(fitted)
+        depth = Float64(Float32(s.level)) - Float32(present)
+        for k in 1:FORECAST_HOURS
+            other = Float64(Float32(ws.second[k]))
+            fitted[k] += opinion_weight(m.second, k, depth) * (other - fitted[k])
+        end
+        clamp!(fitted, LOWEST_DST_NT, HIGHEST_DST_NT)
+        fitted[end] = minimum(fitted)
+    end
     clamp!(value, LOWEST_DST_NT, HIGHEST_DST_NT)
     value[end] = min(value[end], minimum(view(value, 1:FORECAST_HOURS)))
     low = similar(value); middle = similar(value); high = similar(value); odds = zeros(length(STORM_LEVELS_NT), TARGET_COUNT); distributions = Vector{ErrorDistribution}(undef, TARGET_COUNT)
@@ -262,7 +280,8 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     isempty(m.quantiles) && (uncertain = hypot(uncertain, old_level_error(s)))
     for k in 1:TARGET_COUNT
         size_nt = storm_size(k, s.level - present, run[k] - present, ws.runs.spread[k], ws.runs.spread[FORECAST_HOURS])
-        d = error_distribution(m, x, k, value[k], present, s.level, size_nt, Float64(widths[k]))
+        tree_value = isnothing(fitted) ? value[k] : fitted[k]
+        d = error_distribution(m, x, k, value[k], present, s.level, size_nt, Float64(widths[k]), tree_value)
         d = distributions[k] = with_added_error(d, uncertain)
         low[k] = clamp(quantile_of(d, 0.05), LOWEST_DST_NT, HIGHEST_DST_NT); middle[k] = clamp(quantile_of(d, 0.5), LOWEST_DST_NT, HIGHEST_DST_NT); high[k] = clamp(quantile_of(d, 0.95), LOWEST_DST_NT, HIGHEST_DST_NT)
         for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, k] = probability_below(d, limit); end
@@ -288,7 +307,7 @@ const EQUATION_ONLY_PROBABILITIES = [0.05, 0.25, 0.5, 0.75, 0.95]
 const EQUATION_ONLY_ERRORS = [-2.47, -0.96, -0.21, 0.48, 1.71]
 
 "Distribution of the index for one target around the forecast `value` with errors in units of `size_nt`; `width` stretches it around its median. The trees see the depth of the forecast below the `zero` level and its change from the present `level`."
-function error_distribution(m::StormModel, x::AbstractVector{Float32}, target::Int, value::Float64, zero::Float64, level::Float64, size_nt::Float64, width::Float64=1.0)
+function error_distribution(m::StormModel, x::AbstractVector{Float32}, target::Int, value::Float64, zero::Float64, level::Float64, size_nt::Float64, width::Float64=1.0, tree_value::Real=value)
     if isempty(m.quantiles)
         # The median error of the equation alone is nonzero. Changing the
         # width must leave that bias correction, and hence the median, fixed.
@@ -299,7 +318,8 @@ function error_distribution(m::StormModel, x::AbstractVector{Float32}, target::I
         end
         return ErrorDistribution(normal_quantile.(EQUATION_ONLY_PROBABILITIES), value .+ size_nt .* errors, 0.2)
     end
-    n = length(m.probabilities); q = Vector{Float64}(undef, n); inputs = vcat(x, Float32(value - zero), Float32(value - level))
+    n = length(m.probabilities); q = Vector{Float64}(undef, n)
+    inputs = vcat(x, Float32(tree_value) - Float32(zero), Float32(tree_value) - Float32(level))
     for i in 1:n; q[i] = m.quantiles[target, i](inputs); end
     sort!(q); middle = q[(n+1)÷2]
     for i in 1:n; q[i] = middle + width * m.widening[i] * (q[i] - middle); end

@@ -130,13 +130,14 @@ function adaptive(s::Start, point, q, obrien, measurements)
 end
 
 "Probability for the minimum with Burton's seven predicted-wind forecasts in nT."
-function chance(distributions, burton, x::Real)
+function chance(distributions, burton, x::Real; weight::Real=2/3)
+    0 <= weight <= 1 || throw(ArgumentError("invalid probability weight"))
     length(distributions) == 8 && length(burton) == 7 ||
         throw(DimensionMismatch("expected eight distributions and seven Burton forecasts"))
     all(isfinite, burton) && isfinite(x) || throw(ArgumentError("nonfinite trial input"))
     cdf(z) = SF.chance_of_lowest(distributions, z)
     raw = cdf(x)
-    -200 < x < -50 || return raw
+    -200 < x < -50 && weight > 0 || return raw
     d = distributions[end]
     shift = SF.quantile_of(d, 0.5) - minimum(burton)
     shifted(z) = SF.probability_below(d, z + shift)
@@ -146,7 +147,9 @@ function chance(distributions, burton, x::Real)
     lower, upper = cdf(-200.), cdf(-50.)
     physics = lower + mass*(upper-lower)
     floor = maximum(SF.probability_below(distributions[j], x) for j in 1:7)
-    return max(floor, clamp((raw + 2physics)/3, lower, upper))
+    # Preserve the original arithmetic for the original development weight.
+    mixture = weight == 2/3 ? (raw + 2physics)/3 : raw + weight*(physics-raw)
+    return max(floor, clamp(mixture, lower, upper))
 end
 
 end

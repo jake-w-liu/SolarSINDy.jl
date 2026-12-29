@@ -694,10 +694,20 @@ end
 
 @testset "the last two inputs of the ranges" begin
     # first the depth of the forecast below the zero level, then its change from the present level. The trees look at one of the two.
-    tree(input, left) = SF.read_ensemble(IOBuffer(ensemble_bytes("r", 0, ((input,), (-50,), (1,), (-1,), (-2,), (left, left + 10)))))
-    model(input) = SF.StormModel("", Q0, SF.TreeEnsemble[], SF.TreeEnsemble[], nothing, SF.TreeEnsemble[], SF.DEFAULT_OPINION, reshape([tree(input, left) for left in (-3.0, -2.0, -1.0)], 1, 3), [0.05, 0.5, 0.95], ones(3), 0.4)
+    tree(input, left, cut) = SF.read_ensemble(IOBuffer(ensemble_bytes("r", 0, ((input,), (cut,), (1,), (-1,), (-2,), (left, left + 10)))))
+    model(input, cut=-50) = SF.StormModel("", Q0, SF.TreeEnsemble[], SF.TreeEnsemble[], nothing, SF.TreeEnsemble[], SF.DEFAULT_OPINION, reshape([tree(input, left, cut) for left in (-3.0, -2.0, -1.0)], 1, 3), [0.05, 0.5, 0.95], ones(3), 0.4)
     values_(input) = SF.error_distribution(model(input), Float32[0], 1, -60.0, 10.0, -55.0, 2.0).values               # 70 nT below the zero level, 5 nT below the present level
     @test values_(2) ≈ -60 .+ 2 .* [-3, -2, -1] && values_(3) ≈ -60 .+ 2 .* [7, 8, 9]
+    # The input columns are stored separately before subtraction. A single
+    # rounding at the end selects the other leaf at these two boundaries.
+    v, level, zero = -13.899175808884976, -11.988603909810385, 8.99721465637996
+    for (index, ref) in ((3,level), (2,zero))
+        stored = Float32(v) - Float32(ref)
+        raw = Float32(v - ref)
+        @test raw != stored
+        d = SF.error_distribution(model(index, min(raw,stored)), Float32[0], 1, v, zero, level, 2.)
+        @test d.values == v .+ 2 .* (stored < raw ? [-3, -2, -1] : [7, 8, 9])
+    end
 end
 
 @testset "the lowest hour" begin

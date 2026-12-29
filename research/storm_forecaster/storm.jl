@@ -13,6 +13,7 @@ include("native/chain.jl")
 include("native/replay.jl")
 include("native/full_hours.jl")
 include("native/blocks.jl")
+include("native/sensitivity.jl")
 
 function cli(args)
     if length(args)==4 && args[1]=="train"
@@ -25,6 +26,10 @@ function cli(args)
         subprocess("build_table.jl",args[1],abspath(args[2]))
     elseif length(args)==3 && args[1]=="verify"
         subprocess("check_package.jl",checked_run(args[2]),abspath(args[3]))
+    elseif length(args)==4 && args[1]=="sensitivity"
+        sensitivity(checked_run(args[2]),Symbol(args[3]),abspath(args[4]))
+    elseif length(args)==3 && args[1]=="exclusion"
+        exclusion_errors(checked_run(args[2]),Symbol(args[3]))
     elseif length(args)==3 && args[1]=="blocks"
         d = blocked_replay(args[2])
         outage = outage_check(d).passed
@@ -45,6 +50,8 @@ function cli(args)
             storm.jl verify NAME MODEL_FOLDER
             storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE
             storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT
+            storm.jl sensitivity NAME MODE BASELINE_ROOT
+            storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT
             VIEW is 0 for archive or 1 for received. MODE is default, recovery, clock, adaptive or trial.""")
     end

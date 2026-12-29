@@ -194,6 +194,29 @@ The clock trial makes these adjustments.
   For the seven-hour warning, mix the fitted distribution with one centered on the Burton minimum within
   the band from −200 to −50 nT. Keep the probabilities at the edges and the lower bound from each hour.
 
+### Check sensitivity to particular storms
+
+Use the ordinary fit for the first command. The other three commands use separate fits
+that exclude Dst at or below −200 nT, Dst at or below −100 nT, and driving at or above
+10 mV/m, respectively. Rebuild every fit after changing the input archive. Each command
+accepts `clock`, `adaptive` or `trial`. These diagnostics leave the evaluation criteria unchanged.
+
+```sh
+julia --project="$F/native" "$F/storm.jl" sensitivity norm trial BASELINE_ROOT
+julia --project="$F/native" "$F/storm.jl" exclusion ext200 trial
+julia --project="$F/native" "$F/storm.jl" exclusion ext100 trial
+julia --project="$F/native" "$F/storm.jl" exclusion extw10 trial
+```
+
+The first report checks how the errors change after removing one storm or one week.
+It counts distinct issue and lead pairs in overlapping groups. It also tests the pressure,
+plasma, delayed Dst and warning rules. The 95% interval for trial RMSE minus the best
+reference RMSE uses 10,000 draws of whole groups. Each draw chooses its best reference
+again. Julia uses the same sampling routine as the full-hour check with seed 3. The
+original analysis drew multinomial counts with another stream, so interval endpoints
+can differ. Holdout reports show all seven leads in both views. Holdout periods are
+discontinuous, so replay disables the correction based on past errors for these splits.
+
 The Julia outage report counts every overlapping group with 1 to 29 targets. For each small loss
 it removes one represented week at a time and chooses the best remaining reference again. Losses
 confined to a single week are listed separately. Losing any comparison still blocks the outage check.
@@ -316,9 +339,14 @@ sample cannot override a loss in the ordinary report. These weights remain exper
 
 The original Python research scripts and their tests remain available to reproduce earlier experiments
 and to check Julia results independently. They have their own dependency file. They are outside the
-Julia path for data preparation, fitting, verification, scoring and serving. The historical sensitivity
-and plotting scripts still use their original environments. A run made with the old launcher has a
+Julia path for data preparation, fitting, verification, scoring and serving. The historical copies of
+the sensitivity and plotting scripts still use their original environments. A run made with the old launcher has a
 different checkpoint format. Start a fresh directory for the Julia trainer.
+
+The range trees receive the same single-precision inputs used during fitting. The service
+rounds the equation and corrected values at the table boundaries before computing the two
+differences for the trees. It retains the original precision of the point forecasts.
+Recheck older deployments at tree thresholds when upgrading the service.
 
 The packaged model and its checksum list are the unit of deployment. Floating-point reductions in
 independent fits can differ across platforms. Reuse the same verified model on all serving hosts.

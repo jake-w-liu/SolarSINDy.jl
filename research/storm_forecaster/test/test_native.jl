@@ -77,6 +77,9 @@ end
     d.point[2,end]=1.3
     @test check().small_lost==1
     @test !check().passed
+    report = R.sparse_groups(devnull,d,zeros(8,n),R.outage_groups(d))
+    @test vec(sum(report.counts;dims=2)) == [check().small,0,1]
+    @test report.stability == [1 0 0; 0 0 0; 0 0 0]
     d.ages[end]=(0,5,5,5)
     @test_throws ErrorException check()
     d.ages[end]=(240,5,5,0)
@@ -159,4 +162,44 @@ end
     @test R.point_checks(devnull,1,zeros(n),fill(1.2,n),refs,groups,t)==1
     @test R.point_checks(devnull,1,zeros(n),ones(n),refs,["few"=>t.<=50],t)==0
     @test_throws ErrorException R.older_forecasts(mktempdir(),2014:2014,t)
+end
+
+@testset "Paired storm and outage sensitivity" begin
+    # Replicating a two-row week must keep both rows. The winning reference
+    # changes when either week is removed.
+    e = [4. 2 5; 3 4 2; 1 1 7; 8 8 0]
+    labels = [20,20,24]
+    before = copy(e)
+    r = R.group_sensitivity(e,labels;samples=200)
+    @test r.omit ≈ [2.,sqrt(12.5)-1]
+    @test r == R.group_sensitivity(e[:,[3,2,1]],reverse(labels);samples=200)
+    @test e == before
+    @test R.error_summary(e).best ≈ sqrt(17)
+    @test R.group_sensitivity(ones(3,4),[1,1,2,3];samples=30).interval == [0.,0.]
+    @test_throws ErrorException R.group_sensitivity(e,[1,1,1])
+    @test_throws ErrorException R.group_sensitivity(e,labels[1:2])
+    @test_throws ErrorException R.group_sensitivity(e[1:2,:],labels)
+    @test_throws ErrorException R.group_sensitivity(e.*Inf,labels)
+    @test_throws ErrorException R.group_sensitivity(e,labels;samples=0)
+    @test R.clock_history(Dict(),true)
+    @test !R.clock_history(Dict(),false)
+    @test !R.clock_history(Dict("leave_out"=>-200),true)
+    @test !R.clock_history(Dict("leave_out_wind"=>10),true)
+    d = (;r=1:2,issue=[120,180],view=1,point=e)
+    @test R.aligned_points(d,d)===e
+    @test_throws ErrorException R.aligned_points(d,merge(d,(;issue=[180,120])))
+    @test_throws ErrorException R.aligned_points(d,merge(d,(;view=0)))
+    dist = [R.SF.ErrorDistribution(R.ZSCORE,collect(-130.:10.:-70.),.2) for _ in 1:8]
+    burton = fill(-140.,7)
+    raw = R.SF.chance_of_lowest(dist,-100.)
+    @test R.StormTrial.chance(dist,burton,-100.;weight=0.)==raw
+    @test raw<=R.StormTrial.chance(dist,burton,-100.)<=R.StormTrial.chance(dist,burton,-100.;weight=1.)<=1
+    @test R.StormTrial.chance(dist,burton,-200.;weight=1.)==R.SF.chance_of_lowest(dist,-200.)
+    for w in (-.1,1.1,NaN)
+        @test_throws ArgumentError R.StormTrial.chance(dist,burton,-100.;weight=w)
+    end
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed assessment" R.sensitivity("absent",:trial,"absent")
+        @test_throws "sealed assessment" R.exclusion_errors("absent",:clock)
+    end
 end
