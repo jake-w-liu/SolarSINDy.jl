@@ -23,6 +23,13 @@ training, packaging and historical evaluation. The Julia programs call the nativ
 during fitting. Forecasts read the exported trees directly in Julia. Neither path requires Python.
 The new method remains experimental. In particular, it still loses some outage comparisons.
 
+## CME storm odds in Julia
+
+The [CME research guide](research/cme_storm_odds/README.md) covers collecting observations,
+building windows, annual refitting, historical comparisons and service log replay. These programs
+keep candidate models separate from the one in use. The Julia forecast service reads its TOML
+parameters directly.
+
 ## Published one-hour reference
 
 `SolarSINDy.LundDst2002` implements the fixed four-state recurrent network in

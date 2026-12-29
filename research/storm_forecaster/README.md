@@ -46,6 +46,7 @@ before installing the library under the Julia depot on x86-64 Linux, Windows or 
 or an existing build, set `STORM_LIGHTGBM_LIBRARY` to the absolute path of the trusted shared library.
 The setup script checks the required symbols. Scoring alone requires `Pkg.instantiate()` in `native` and no LightGBM installation.
 
+The optional shell launcher `bash "$F/test/synthetic/pipeline.sh" "$F" NEW_FOLDER` runs the same Julia code.
 The synthetic run creates its own 49,380 hours of measurements, interrupts and resumes training,
 checks 4,000 forecasts, replays the range controller and exercises the refusal of damaged checkpoints.
 It requires a new directory. The research programs do not install a new model into the live service.
@@ -83,7 +84,10 @@ The page on the storm forecaster in the manual states the conditions of use of t
 1. Set `STORM_HOME` to an absolute working folder. Convert the downloaded archives using the
    following commands. Each source directory holds the corresponding daily or monthly files.
    Include level 2 and 3 plasma files in the same SOLAR1 input directory. The level 3 product
-   takes precedence where it contains timely records. A malformed input file stops the conversion.
+   takes precedence where it contains timely records. Unreadable NetCDF products stop the conversion.
+   ACE minute records must match the UTC date in the file name. Rebuild the minute and received
+   stores, tables and fits made with the older reader. Some daily files repeated midnight of the
+   following day, which could overwrite the first minute of the requested day.
 
    ```sh
    julia --project="$F/ingestion" --threads=4 "$F/ingest.jl" ace DAILY_FOLDER MINUTES/ACE

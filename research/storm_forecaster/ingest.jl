@@ -19,14 +19,17 @@ end
 
 function ace_day!(x,flags,folder,date,offset)
     prefix = Dates.format(date,"yyyymmdd")*"_ace_"
+    expected = (year(date),month(date),day(date))
     for (file,key,cols,names) in (("mag","field_status",(8,9,10,11),VARIABLES[1:4]),
                                   ("swepam","plasma_status",(9,8,10),VARIABLES[5:7]))
         path = joinpath(folder,prefix*file*"_1m.txt")
         isfile(path) || continue
-        for line in eachline(path)
+        for line in readlines(path)
             (isempty(line) || first(line) in (':','#')) && continue
             row = split(line)
             length(row)>=maximum(cols) || continue
+            # Do not let a record from another UTC day overwrite this minute.
+            all(i->tryparse(Int,row[i])==expected[i],1:3) || continue
             clock,status = tryparse(Int,row[4]),tryparse(Int,row[7])
             (isnothing(clock) || isnothing(status) || !(0<=status<9)) && continue
             hour,minute = divrem(clock,100)
@@ -87,13 +90,14 @@ function latitude(folder,out;start=ACE_START,stop=STOP)
     v = fill(NaN,24Dates.value(stop-start))
     for file in readdir(folder)
         occursin(r"^[12]\d{5}_ace_loc_1h\.txt$",file) || continue
-        for line in eachline(joinpath(folder,file))
+        for line in readlines(joinpath(folder,file))
             f = split(line)
             length(f)==9 && all(isdigit,f[1]) || continue
             date = tryparse(Date,join(f[1:3],'-'))
             stamp = tryparse(Int,f[4])
             xyz = tryparse.(Float64,f[7:9])
             (isnothing(date) || isnothing(stamp) || any(isnothing,xyz)) && continue
+            0<=stamp<=2300 && stamp%100==0 || continue
             i = 24Dates.value(date-start)+stamp÷100+1
             x,y,z = xyz
             1<=i<=length(v) && 200<=x<=270 && abs(y)<60 && abs(z)<40 || continue
@@ -206,7 +210,7 @@ end
 
 function hourly_levels(path)
     out = Dict{Date,Vector{Float64}}()
-    for line in Iterators.drop(eachline(path),1)
+    for line in Iterators.drop(readlines(path),1)
         s = split(line,',')
         length(s)>=25 || continue
         y = [isempty(k) ? NaN : parse(Float64,k) for k in s[2:25]]
@@ -221,21 +225,23 @@ function shown(kyoto,folder,out)
     epoch = Date(1995)
     late = fill(NaN,24Dates.value(Date(2027)-epoch))
     early = copy(late)
-    for line in eachline(kyoto)
-        startswith(line,"20") || continue
-        stamp,value = split(line,',')
-        target = parse(Float64,value)
-        abs(target)<2000 || continue
-        date,h = Date(stamp[1:10]),parse(Int,stamp[12:13])
-        0<=h<=23 && date<Date(2027) || error("invalid UTC hour")
-        m = firstdayofmonth(date)
-        haskey(offset,m) || continue
-        before = m-Month(1)
-        new = offset[m][h+1]
-        previous = haskey(offset,before) && haskey(jumps,m) ? offset[before][h+1]+jumps[m][h+1] : new
-        j = 24Dates.value(date-epoch)+h+1
-        early[j] = round(target+(day(date)<=8 ? previous : new))
-        late[j] = day(date)==1 ? early[j] : round(target+new)
+    open(kyoto) do io
+        for line in eachline(io)
+            startswith(line,"20") || continue
+            stamp,value = split(line,',')
+            target = parse(Float64,value)
+            abs(target)<2000 || continue
+            date,h = Date(stamp[1:10]),parse(Int,stamp[12:13])
+            0<=h<=23 && date<Date(2027) || error("invalid UTC hour")
+            m = firstdayofmonth(date)
+            haskey(offset,m) || continue
+            before = m-Month(1)
+            new = offset[m][h+1]
+            previous = haskey(offset,before) && haskey(jumps,m) ? offset[before][h+1]+jumps[m][h+1] : new
+            j = 24Dates.value(date-epoch)+h+1
+            early[j] = round(target+(day(date)<=8 ? previous : new))
+            late[j] = day(date)==1 ? early[j] : round(target+new)
+        end
     end
     any(isfinite,late) || error("no aligned Dst data")
     mkpath(out)

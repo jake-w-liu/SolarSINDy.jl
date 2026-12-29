@@ -3,7 +3,7 @@
 #
 #   realtime.jl L1_FOLDER OUT [SPACECRAFT ...]
 #
-# L1_FOLDER holds a folder of one-minute series for each spacecraft, made by ace_minutes.py and l1_minutes.py, and the latitude of ACE from ace_latitude.py.
+# L1_FOLDER holds one folder per spacecraft. Use ingest.jl to make the minute series and the hourly latitude of ACE.
 #
 # The field of ACE is turned back by the angle that follows its orbit, as in the live service; see `ace_turn` in the package.
 #

@@ -46,7 +46,9 @@ jobs:
       - name: Tests of the dashboard page
         run: node --test --test-reporter=tap app/test/frontend_freshness.cjs
       - name: Julia storm research checks
-        run: julia --project=. --check-bounds=yes research/storm_forecaster/test/test_research.jl
+        run: |
+          julia --project=. --check-bounds=yes research/storm_forecaster/test/test_research.jl
+          julia --project=. --check-bounds=yes research/cme_storm_odds/test_odds.jl
       - name: Check that tracked source files are unchanged
         run: git diff --exit-code
 
@@ -74,6 +76,7 @@ jobs:
           J="$(julia --startup-file=no -e 'print(Sys.BINDIR)')"
           PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_ingest.jl"
           PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes "$F/test/test_native.jl"
+          PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes research/cme_storm_odds/test_compare.jl
           PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes --threads=2 "$F/test/synthetic/pipeline.jl" "$RUNNER_TEMP/storm-fixture"
       - name: Check that tracked source files are unchanged
         run: git diff --exit-code

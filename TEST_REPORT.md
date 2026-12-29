@@ -52,7 +52,11 @@ expected values come from four sources:
 - statements that hold for any parameters, such as the order and the limits of the chances, and the
   rule that later information never changes a forecast.
 
-`research/cme_storm_odds/test_chain.py` tests the programs for the fit. It needs numpy, scipy and
+The Julia checks in `research/cme_storm_odds/test_odds.jl` cover time boundaries, damaged input,
+the censored likelihood and its gradient, paired comparisons, constant regression inputs and
+service replay. The tests in `test_compare.jl` verify the labels and cutoff of archived controls.
+
+The original `research/cme_storm_odds/test_chain.py` tests the earlier fit. It needs numpy, scipy and
 pandas, so `Pkg.test()` does not run it. A second program, written for this check, repeated the fit
 from the same tables. Its parameters agree with the served ones within 0.0011 of their standard errors.
 
@@ -84,7 +88,8 @@ Forty-seven mistakes were planted in the rules against faults, one at a time. Th
 |---|---|---|
 | `test/test_storm_forecaster.jl` | storm equation, inputs, zero level, ranges, chances, trees, sensor checks, choice between spacecraft, damaged model files | closed solutions, calculations by hand, a wind that follows an exact law, and the same forecast with the spacecraft in another order |
 | `research/storm_forecaster/test/test_research.jl`, `test_research.py`, `test_baseline.py` | the training programs: calendar groups, hours that a run must not use, damaged files | calculations by hand |
-| `research/storm_forecaster/test/synthetic/pipeline.sh` | the complete training on an invented data set | Julia and the training program must give the same forecasts |
+| `research/storm_forecaster/test/test_ingest.jl` and `test_native.jl` | wind dates, flags, time windows, fits, scoring and damaged data | known records and calculations by hand |
+| `research/storm_forecaster/test/synthetic/pipeline.jl` and its shell launcher | complete Julia training on invented data, resuming, packaging and replay | compare the trained and served forecasts and reject tampered checkpoints |
 
 The storm equation agrees with its closed solution for constant driving, and within 0.6% with a Runge-Kutta solution in fine steps. Artificial storms down to
 -1,600 nT, impossible numbers and gaps give finite forecasts. A stronger southward field never gives a storm that is weaker by more than 1 nT.

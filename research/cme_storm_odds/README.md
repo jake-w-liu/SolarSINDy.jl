@@ -1,6 +1,91 @@
 # Fit, scores and yearly refit of the storm odds
 
-*This text speaks of a storm service. The service is not in this repository yet. It follows with the new storm forecaster.*
+## Julia workflow
+
+Use Julia 1.13.5 or later in the 1.x series from the repository root. The package environment
+supports downloading observations, rebuilding forecast windows, fitting, annual checks, scoring
+and replay of service logs. The commands below never install a candidate in the live service.
+
+```sh
+P=research/cme_storm_odds
+export STORM_ODDS_HOME="$HOME/storm_odds_data"
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
+julia --project=. --check-bounds=yes "$P/test_odds.jl"
+julia --project=. "$P/odds.jl" fetch 2026-12-01
+julia --project=. "$P/odds.jl" all 2026-12-01 "$STORM_ODDS_HOME/run-2026-12"
+```
+
+The date is the first excluded UTC day and must start a month. The raw folder defaults to
+`$STORM_ODDS_HOME/raw`. Set `STORM_ODDS_RAW` to use a different archive. Fetch checks existing files,
+downloads missing ones and records receipts. Use `fetch DATE --refresh` for revised sources.
+An update must pass the reader and retain at least 90% of the previous usable measurements.
+Use a private archive. A source can change after the research run.
+
+The other commands take an exclusive date and a **new result directory**. They read the raw
+files directly and check their hashes again before publishing the results locally. Each result
+includes the input hashes, run settings and SHA-256 checksums of the outputs.
+
+| Command | Output |
+|---|---|
+| `tables` | Four pairs of CSV files of windows and CMEs. Row numbers begin at one. Times are hours since 1 January 2000 UTC. |
+| `fit` | A research fit of version 2.1 in `research_only.toml`. It has no annual approval. |
+| `score` | Annual predictions on all eligible windows from 2023 and paired skill comparisons with 27-day block intervals. |
+| `historical-score` | The same corrected data with the original numerical treatment of constant predictors in the comparison regression. |
+| `refit` | `candidate.toml` only after data, fit, physical, previous-year and file checks pass. A failure exits unsuccessfully. |
+| `all` | Tables, annual refit and scores together. |
+
+For `refit` and `all`, the optional last argument is the TOML file in current use. It defaults to
+`deploy/cme_storm_odds/model_live.toml`. The note in that file identifies the end of training.
+A candidate with less training history is refused. A year that the model in use has already seen
+cannot support a fair comparison with a model fitted without that year.
+
+The fit uses the 20 nT censoring rule and the three independent causes described below. Julia
+computes the likelihood gradient and minimizes it by BFGS with backtracking. The yearly field
+exponents remain fixed at one. The free-parameter Hessian must be positive definite and the
+largest estimated Newton displacement must be at most 0.1 standard errors. Different optimizers
+can reach slightly different coefficients. The development check compares probabilities as
+well as coefficients.
+
+Every fit here uses the corrected cone bounds, ACE averages and field exclusions. A predictor
+that never varies in a training group is omitted from the comparison regression. Dividing a
+rounding error by the old scale floor of 10⁻⁹ could otherwise shift a prediction at a different
+lead time. The historical branch is for reproduction. The deployed storm model has no such
+standardization step.
+
+### Replay the service record
+
+Use a copy of the service's `log` folder. Never mix a rehearsal with a service record.
+These dates are for a historical rehearsal. They provide no independent forecast evidence.
+
+```sh
+julia --project=. "$P/odds.jl" rehearse 2026-06-01 2026-12-01 NEW_REHEARSAL
+julia --project=. "$P/odds.jl" replay 2026-06-01 2026-12-01 NEW_REHEARSAL/log NEW_REPLAY
+```
+
+The replay rebuilds each issue from the catalogue, recorded states and timestamps. Missing
+state records use the historical measurements. It retains withdrawals, checks duplicates and
+rejects malformed logs. It writes the three frozen versions' probabilities at all seven depths.
+
+For an independent comparison with the original study, use its archived `random.npz`,
+`realtime.npz` and `daily.npz` tables ending on 1 December 2026. Julia's NPZ reader is in the
+separate storm research environment. This comparison needs no tree library or Python runtime.
+
+```sh
+E=research/storm_forecaster/native
+julia --project="$E" -e 'using Pkg; Pkg.instantiate()'
+julia --project="$E" --check-bounds=yes "$P/test_compare.jl"
+julia --project="$E" "$P/compare.jl" 2026-06-01 2026-12-01 LOG_FOLDER CONTROL_TABLES NEW_COMPARISON
+```
+
+This writes the recorded and recomputed odds, both controls, expected and observed counts,
+calibration ratios, skill, differences and block intervals. The original comparison uses the
+archived controls including their historical arithmetic. The [registered plan](NEXT_TEST.md)
+and its original program are preserved. Its first eligible launches are in January 2027.
+
+## Historical research reference
+
+The rest of this file documents the original studies, including their commands, environments and
+recorded results. Their older programs remain available as an independent check.
 
 The storm service of this package states the odds of a geomagnetic storm for the next three days. The operator of a
 power grid may postpone work on a transformer because of such a number. The number comes from a formula with eighteen

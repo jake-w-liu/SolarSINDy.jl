@@ -19,6 +19,17 @@ const I = StormIngest
         y = copy(v)
         y[101:200] .= NaN
         @test maximum(abs.(I.interpolate_orbit(y)-v))<1e-9
+        # A future sample with the same clock minute must never overwrite today.
+        open(joinpath(d,"20170907_ace_mag_1m.txt"),"a") do io
+            println(io,"2017 09 08 0015 0 0 0 115 123 125 190")
+        end
+        I.ace(d,d;start=Date(2017,9,7),stop=Date(2017,9,8))
+        @test x("bx")[16]==10
+        @test read(joinpath(d,"field_status.u8"))[16]==2
+        write(joinpath(d,"201709_ace_loc_1h.txt"),
+              "2017 09 07 0000 0 0 240 0 0\n2017 09 07 2400 0 0 240 0 30\n")
+        I.latitude(d,d;start=Date(2017,9,7),stop=Date(2017,9,9))
+        @test all(iszero,x("latitude"))
     end
 end
 
@@ -40,6 +51,11 @@ end
         end
         @test endswith(I.station_file(d,"HON",2021),"HON_b_2021.npz")
         @test isnothing(I.station_file(d,"DST4",2019))
+        malformed = joinpath(d,"malformed.csv")
+        write(malformed,"month\n"*row("2017-09","invalid"))
+        @test_throws ArgumentError I.hourly_levels(malformed)
+        rm(malformed)
+        @test !ispath(malformed)
     end
 end
 

@@ -42,6 +42,8 @@ Earth, issued when the CME was entered, one day before the expected arrival, and
 | one day before its arrival | 22% | 20% | −2% | 33% | 12% | 5% |
 | when its window opened | 30% | 30% | −2% | 41% | 32% | 5% |
 
+These figures belong to the original experiment. The Julia research tools can repeat the archived comparison and run annual refits. For new comparisons, the regression omits predictors that are constant in a training group. The forecast service continues to use the deployed parameter file. See the [Julia training and replay guide](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/cme_storm_odds/README.md).
+
 The regression is a logistic regression with 17 inputs from the CME, its simulated arrival and the present state near the Earth. The random forest uses the speed, the direction and the width of the CME alone and is the model that this package used before.
 For windows of 24 hours, with and without a CME, the values are 44%, 19% and 13% for −50 nT and 37%, 16% and 5% for −100 nT on the first, second and third day.
 
