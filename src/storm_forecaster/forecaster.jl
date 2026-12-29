@@ -257,7 +257,7 @@ function dst_lag_distribution(d::ErrorDistribution, lag::Integer, offset, mean_o
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
@@ -289,6 +289,13 @@ second equation a share at that lead. Hour two keeps its original point if
 plasma trails the field by at least three hours. This experimental option
 leaves ranges and probabilities unchanged.
 
+With a `ground_model`, the first-hour point can use recent index changes and
+hourly Dst offsets when plasma is over 30 hours old. This experimental fit
+requires a current hourly Dst, field and zero-error index at most ten minutes
+old, a level in (−100, −50] nT and an initial first-hour point above −100 nT.
+It preserves the other hourly points, ranges and probabilities. Use the fit
+only from its first eligible UTC issue.
+
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. Only its point and, if lower, the minimum
 change. Probabilities and intervals retain their independently trained values.
@@ -296,14 +303,16 @@ Use a model available by the time of issue. A missing station input leaves the p
 """
 function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
-                  station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false)
+                  station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
+                  ground_model::Union{Nothing,GroundModel}=nothing)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known); predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response, ground_model)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
-                           station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false)
+                           station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
+                           ground_model::Union{Nothing,GroundModel}=nothing)
     length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
@@ -395,6 +404,10 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     if !isnothing(station_model) && !isempty(m.corrections)
         station_point!(value,station_model,instant,s.level,ages,x; partial=response)
         identity *= "+station-" * station_model.checksum[1:16]
+    end
+    if !isnothing(ground_model) && !isempty(m.corrections)
+        ground_point!(value,ground_model,h,s.issue,s.level,s.known.level_error,ages)
+        identity *= "+ground-" * ground_model.checksum[1:16]
     end
     use_lag && (identity *= "+dst-lag")
     response && (identity *= "+station-response")

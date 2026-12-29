@@ -27,12 +27,13 @@ include("issue_state.jl")
 include("trees.jl")
 include("distribution.jl")
 include("station_model.jl")
+include("ground_model.jl")
 include("plasma_relaxation.jl")
 include("forecaster.jl")
 include("range_control.jl")
 
 export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast
-export StationModel, load_station_model
+export StationModel, load_station_model, GroundModel, load_ground_model
 export load_storm_model, equation_only_model, forecast, STORM_LEVELS_NT, RangeControl, range_widths, learn!
 
 end

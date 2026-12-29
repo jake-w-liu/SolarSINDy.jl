@@ -93,6 +93,7 @@ end
             @test_throws "training record" R.verify_replay_files(dir)
             save(record,steps)
             @test isnothing(R.verify_replay_files(dir))
+            @test_throws "ground input history.bin" R.verify_replay_files(dir;ground=true)
             lockdir = mkdir(joinpath(dir,".chain.lock"))
             @test_throws "lock" R.verify_replay_files(dir)
             rm(lockdir)
@@ -384,6 +385,47 @@ end
     @test R.replay_distribution(old,1,1).lower_slope == raw.lower_slope
 end
 
+@testset "First-hour ground residual model" begin
+    # A one-column regression with two contributing weeks. Standardising
+    # the constant column gives a closed form including the ridge penalty.
+    t = [collect(1:15); (7*24*60) .+ collect(1:15)]
+    x = zeros(30,26)
+    x[:,21] .= 2
+    y = fill(3.,30)
+    b = R.ground_ridge(x,y,t)
+    @test b[21] ≈ 1.5/(1+1/sqrt(2))
+    @test count(!iszero,b)==1
+    @test R.ground_ridge(x,-y,t) ≈ -b
+    @test R.ground_ridge(x,zeros(30),t) == zeros(26)
+    @test_throws ErrorException R.ground_ridge(x,y,1:30)
+    @test_throws ErrorException R.ground_ridge(x,y[1:29],t)
+    @test_throws ErrorException R.ground_ridge(x,fill(Inf,30),t)
+    @test_throws ErrorException R.ground_ridge(x[:,1:25],y,t)
+    mktempdir() do dir
+        file = joinpath(dir,"ground")
+        m = R.SF.GroundModel(DateTime(2014),30,b)
+        @test R.write_ground(m,file)==file
+        @test R.SF.load_ground_model(file)==m
+        @test_throws ErrorException R.write_ground(m,file)
+        @test R.replay_options(["--ground",file])==(nothing,false,false,false,m)
+        @test R.replay_options(["--dst-lag","--ground",file,"--station-response"])==(nothing,false,true,true,m)
+        @test_throws ErrorException R.replay_options(["--ground"])
+        @test_throws ErrorException R.replay_options(["--ground",file,"--ground",file])
+        withenv("STORM_ALLOW_POST2019"=>"1") do
+            @test_throws "sealed" R.fit_ground("absent")
+            @test_throws "sealed assessment" R.replay("absent",2014,2019,0,:default;ground_model=m)
+        end
+        @test_throws "archive" R.replay("absent",2014,2019,1,:default;ground_model=m)
+        @test_throws "archive" R.replay("absent",2014,2019,0,:trial;ground_model=m)
+        text = read(file,String)
+        for bad in (replace(text,"DstGround1"=>"DstGround2"),replace(text,"2014"=>"2012"),
+                    replace(text,"0.0,"=>"1.0,"),text*"extra\n","",repeat("1",4097))
+            write(file,bad)
+            @test_throws ArgumentError R.SF.load_ground_model(file)
+        end
+    end
+end
+
 @testset "Wind-independent station fit and artifact" begin
     # Two equal weeks, with constant 3 nT change and an intercept only.
     x = zeros(30,15)
@@ -414,14 +456,14 @@ end
             end
         end
         @test_throws ErrorException R.write_station(m,file)
-        @test R.replay_options(String[])==(nothing,false,false,false)
-        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false,false)
-        @test R.replay_options(["--station",file])==(m,false,false,false)
-        @test R.replay_options(["--dst-lag"])==(nothing,false,true,false)
-        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true,false)
+        @test R.replay_options(String[])==(nothing,false,false,false,nothing)
+        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false,false,nothing)
+        @test R.replay_options(["--station",file])==(m,false,false,false,nothing)
+        @test R.replay_options(["--dst-lag"])==(nothing,false,true,false,nothing)
+        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true,false,nothing)
         @test_throws ErrorException R.replay_options(["--dst-lag","--dst-lag"])
-        @test R.replay_options(["--station-response"])==(nothing,false,false,true)
-        @test R.replay_options(["--station-response","--dst-lag","--station",file])==(m,false,true,true)
+        @test R.replay_options(["--station-response"])==(nothing,false,false,true,nothing)
+        @test R.replay_options(["--station-response","--dst-lag","--station",file])==(m,false,true,true,nothing)
         @test_throws ErrorException R.replay_options(["--station-response","--station-response"])
         for mode in (:clock,:adaptive,:trial)
             @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;station_response=true)
@@ -430,7 +472,7 @@ end
             @test_throws "already adjust" R.replay("absent",2014,2019,0,mode;dst_lag=true)
         end
         for args in (["--station",file,"--plasma-relaxation"],["--plasma-relaxation","--station",file])
-            @test R.replay_options(args)==(m,true,false,false)
+            @test R.replay_options(args)==(m,true,false,false,nothing)
         end
         for args in (["--station"],["--extra"],["--station",file,"--station",file],
                      ["--plasma-relaxation","--plasma-relaxation"])

@@ -60,7 +60,7 @@ end
 # A replay can move to another machine and does not require the trainer,
 # source checkout or shared library. Check the local files it consumes,
 # never open paths supplied by a training record.
-function verify_replay_files(dir, through="references")
+function verify_replay_files(dir, through="references"; ground=false)
     specification(dir)  # Respect the date boundary before reading forecasts.
     lock = joinpath(dir,".chain.lock")
     (ispath(lock) || islink(lock)) && error("training lock present in $dir")
@@ -77,6 +77,15 @@ function verify_replay_files(dir, through="references")
         path = joinpath(name=="split.json" ? dir : table(),name)
         length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
             error("missing, ambiguous or changed training input $name")
+    end
+    if ground
+        # This option also consumes the original index bins and hourly Dst.
+        for name in ("history.bin","9.f64","10.f64")
+            matches = [v for (k,v) in inputs if last(split(k,('/','\\')))==name]
+            path = joinpath(STORE,name)
+            length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
+                error("missing, ambiguous or changed ground input $name")
+        end
     end
     steps = saved["steps"]
     for (i,(stage,files)) in pairs(STAGES)

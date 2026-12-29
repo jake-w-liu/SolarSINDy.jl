@@ -8,17 +8,21 @@ const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","h
 # hours. It cannot supply an uninterrupted history of forecast residuals.
 clock_history(spec, enabled) = enabled && !held(spec)
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
         error("use station response only with default or recovery")
-    (mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
+    ground = !isnothing(ground_model)
+    ground && !(view==0 && mode in (:default,:recovery)) &&
+        error("use the ground fit only with archive default or recovery")
+    (ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
-    verify_replay_files(dir)
+    verify_replay_files(dir;ground)
     s = masks_for(dir)
+    ground && held(s.spec) && error("ground replay requires a chronological split")
     history = clock_history(s.spec, use_clock)
     z = read_ranges(dir,s)
     pos = findall(j -> begin
@@ -106,6 +110,12 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         for (j,i) in pairs(r)
             SF.station_point!(@view(point[:,j]),station_model,EPOCH+Minute(issue[j]),
                               level[j],ages[j],@view(x[:,i]),cols; partial=station_response)
+        end
+    end
+    if ground
+        h = stored_history()
+        for j in eachindex(r)
+            SF.ground_point!(@view(point[:,j]),ground_model,h,issue[j],level[j],error_sd[j],ages[j])
         end
     end
     # Preserve the original extrapolation of the lowest knot for every

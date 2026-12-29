@@ -368,6 +368,38 @@ Those starts covered only 29 weeks. The weekly resampling interval for the latte
 difference includes zero. The archive view was unchanged. Both strict outage checks
 still fail, so this remains a development option.
 
+### First-hour ground correction during a long plasma outage
+
+This optional experiment uses the archive view and a chronological split.
+Keep the original archive store with the training table. Julia verifies its
+ground index, hourly Dst and time origin against the training record.
+
+```bash
+julia --project="$F/native" "$F/storm.jl" ground norm "$STORM_HOME/ground.txt"
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 recovery BASELINE_ROOT --station-response --dst-lag --plasma-relaxation --ground "$STORM_HOME/ground.txt"
+```
+
+The fit uses first-hour errors from held-out training folds at ordinary
+starts of −50 nT or lower. The 26 inputs describe recent index changes
+and the differences between the five-minute index and hourly Dst over
+the past week. The ridge penalty uses the number of distinct weeks.
+The first eligible issue follows the entire parent training period and
+the 168-hour gap. Use a new file for each fit.
+
+In Julia pass `ground_model=load_ground_model(path)` to `forecast` with
+the matching fitted model. The index must have zero reported error.
+Both the index and field must be at most ten minutes old, the last hourly
+Dst must be current and plasma must be over 30 hours old. The adjustment
+applies only to levels in (−100, −50] nT when the original first-hour
+forecast exceeds −100 nT. It can lower the seven-hour minimum and leaves
+the other hourly points, probability estimates and ranges unchanged.
+
+In the development comparison, first-hour RMSE on 34 starts at or below
+−50 nT during prolonged plasma loss fell from 6.764 to 6.488 nT. The best
+reference reached 6.603 nT. The choice of storm levels was informed by
+these years. The second and seventh hours still missed the reference and
+the strict outage assessment still failed.
+
 ### Test weak driving during a long plasma outage
 
 Use `--plasma-relaxation` with `assess`, `full` or `outages`. It works alone and with

@@ -1171,6 +1171,76 @@ end
     end
 end
 
+@testset "Ground history during a long plasma outage" begin
+    t = 18*1440 + 30
+    k = SF.known_at(t;plasma_delay=2160)
+    h = constant_history() do x
+        x.index .= -70.
+        x.dst .= -70.
+        x.index[k.index] = -64.
+        # Last hourly offset is zero. One hour back it was 3 nT.
+        x.dst[k.hour] += 3
+        # Yesterday at the two clock hours entering the next moving mean.
+        x.dst[k.hour-22] += 4
+        x.dst[k.hour-21] += 8
+    end
+    z = SF.ground_features(h,t,k.index,k.hour)
+    @test length(z)==26
+    @test collect(z[1:7]) ≈ [3,1,.5,.25,15/24,15/48,15/168]
+    @test collect(z[8:11]) ≈ [.5*3,.5,.25,.125]
+    @test collect(z[12:14]) ≈ [6,2,6/7]
+    @test collect(z[15:20]) ≈ [-2.5,-2,-1.5,-1.25,-1,-.75]
+    @test z[21] == 6 && all(==(-3),z[22:26])
+    @test_throws ArgumentError SF.ground_features(h,t,k.index+2,k.hour)
+    @test_throws ArgumentError SF.ground_features(h,t,k.index,k.hour+1)
+    @test SF.ground_contrast(NaN)==0 && SF.ground_contrast(-55)==-35 && SF.ground_contrast(70)==35
+    b = zeros(26)
+    b[21] = -1.
+    instant = h.origin + Minute(t)
+    model = SF.GroundModel(instant,200,b)
+    b[21] = 0.
+    @test model.coefficients[21] == -1.
+    @test_throws ArgumentError SF.GroundModel(instant,25,b)
+    @test_throws ArgumentError SF.GroundModel(instant,200,fill(Inf,26))
+    @test_throws DimensionMismatch SF.GroundModel(instant,200,zeros(25))
+    for (level,start,sd,ages,ok) in (
+        (-50.,-99.,0.,(10,1801,10,59),true),(-99.,-51.,0.,(5,7200,5,30),true),
+        (-100.,-65.,0.,(5,2160,5,30),false),(-49.,-65.,0.,(5,2160,5,30),false),
+        (-70.,-100.,0.,(5,2160,5,30),false),(-70.,-65.,1.,(5,2160,5,30),false),
+        (-70.,-65.,0.,(5,1800,5,30),false),(-70.,-65.,0.,(11,2160,5,30),false),
+        (-70.,-65.,0.,(5,2160,11,30),false),(-70.,-65.,0.,(5,2160,5,60),false))
+        @test SF.use_ground(level,start,sd,ages)==ok
+    end
+    p = fill(-68.,8)
+    ages = (5,2160,5,30)
+    @test SF.ground_point!(p,model,h,t,-67.,0.,ages)
+    @test p == [-74.;fill(-68.,6);-74.]
+    @test_throws ArgumentError SF.ground_point!(p,model,h,t-1,-67.,0.,ages)
+    @test_throws DimensionMismatch SF.ground_point!(zeros(7),model,h,t,-67.,0.,ages)
+    missing_anchor = SF.StormHistory(h,fill(NaN,length(h.dst)))
+    @test !SF.ground_point!(p,model,missing_anchor,t,-67.,0.,ages)
+    mktempdir() do dir
+        small_model(dir)
+        fitted = SF.load_storm_model(dir)
+        a = SF.forecast(fitted,h,t;known=k)
+        f = SF.forecast(fitted,h,t;known=k,ground_model=model)
+        @test a.level == -67 && a.hourly[1]>-100
+        @test f.hourly[1] ≈ a.hourly[1]-6
+        @test f.hourly[2:end]==a.hourly[2:end]
+        @test f.lowest==min(a.lowest,f.hourly[1])
+        @test f.odds==a.odds && f.low==a.low && f.median==a.median && f.high==a.high
+        @test f.identity==a.identity*"+ground-"*model.checksum[1:16]
+        @test_throws ArgumentError SF.forecast(fitted,h,t-1;ground_model=model)
+        h.index[k.index+1:end] .= 90.
+        h.dst[k.hour+2:end] .= -400.
+        h.v[k.plasma+1:end] .= 1000.
+        @test z==SF.ground_features(h,t,k.index,k.hour)
+        @test same(f,SF.forecast(fitted,h,t;known=k,ground_model=model))
+        @test SF.forecast(fitted,h,t;known=SF.known_at(t),ground_model=model).hourly ==
+              SF.forecast(fitted,h,t;known=SF.known_at(t)).hourly
+    end
+end
+
 @testset "Pressure at the start of a crossing with old wind" begin
     # Quiet driving leaves only exponential decay of the pressure-corrected
     # index. The newest hour averages 5 nPa, the last half hour 9 nPa when

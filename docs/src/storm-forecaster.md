@@ -181,6 +181,24 @@ These rules can lower the predicted minimum. They leave the uncertainty
 intervals and storm probabilities unchanged. The option defaults to false. When enabled,
 the fitted model adds `+station-response` to the forecast identity.
 
+### First hour when only the plasma feed is old
+
+The optional ground model estimates the first-hour error from recent changes in
+the index and its offset from hourly Dst. Train the separate file with the Julia
+`ground` command in `research/storm_forecaster/`. Use the matching base model and
+a UTC issue at or after `ground.available`.
+
+```julia
+ground = S.load_ground_model(path)
+f = S.forecast(model, history, issue; known=limits, ground_model=ground)
+```
+
+The fit applies with plasma over 30 hours old, a current hourly Dst, and field
+and index readings at most ten minutes old. It requires a zero reported index
+error, a starting level above −100 and at most −50 nT, and a first-hour forecast
+above −100 nT. The correction can lower the predicted minimum. Other hourly
+points, ranges and odds remain unchanged. This experiment is off by default.
+
 ### Weak driving during a long plasma outage
 
 With `plasma_relaxation=true`, a fitted model gives the Burton equation with relaxing
@@ -216,6 +234,8 @@ SolarSINDy.StormForecaster.StormModel
 SolarSINDy.StormForecaster.load_storm_model
 SolarSINDy.StormForecaster.StationModel
 SolarSINDy.StormForecaster.load_station_model
+SolarSINDy.StormForecaster.GroundModel
+SolarSINDy.StormForecaster.load_ground_model
 SolarSINDy.StormForecaster.equation_only_model
 SolarSINDy.StormForecaster.forecast
 SolarSINDy.StormForecaster.StormForecast

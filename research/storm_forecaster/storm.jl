@@ -11,6 +11,7 @@ include("native/calibration.jl")
 include("native/ranges.jl")
 include("native/chain.jl")
 include("native/station.jl")
+include("native/ground.jl")
 include("native/replay.jl")
 include("native/full_hours.jl")
 include("native/blocks.jl")
@@ -19,11 +20,15 @@ include("native/watches.jl")
 include("native/fallback.jl")
 
 function replay_options(args)
+    ground_model = nothing
     station_model, plasma_relaxation, dst_lag, station_response = nothing, false, false, false
     i = 1
     while i <= length(args)
         if args[i]=="--station" && i<length(args) && isnothing(station_model)
             station_model = SF.load_station_model(args[i+1])
+            i += 2
+        elseif args[i]=="--ground" && i<length(args) && isnothing(ground_model)
+            ground_model = SF.load_ground_model(args[i+1])
             i += 2
         elseif args[i]=="--station-response" && !station_response
             station_response = true
@@ -38,7 +43,7 @@ function replay_options(args)
             error("unknown, incomplete or duplicate replay option $(args[i])")
         end
     end
-    return station_model, plasma_relaxation, dst_lag, station_response
+    return station_model, plasma_relaxation, dst_lag, station_response, ground_model
 end
 
 function cli(args)
@@ -46,6 +51,10 @@ function cli(args)
         chain(args[2],(parse(Int,args[3]),parse(Int,args[4])))
     elseif length(args)==2 && args[1]=="fallback"
         fallback_check(checked_run(args[2]))
+    elseif length(args)==3 && args[1]=="ground"
+        model = fit_ground(checked_run(args[2]))
+        write_ground(model,abspath(args[3]))
+        println("Fitted ",model.rows," ground rows. First eligible issue ",model.available," UTC")
     elseif length(args)==3 && args[1]=="station"
         model = fit_station(checked_run(args[2]))
         write_station(model,abspath(args[3]))
@@ -74,9 +83,10 @@ function cli(args)
         n = stage in ("outages","watches") ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full or assess")
-        station_model,plasma_relaxation,dst_lag,station_response = replay_options(args[n+1:end])
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model = replay_options(args[n+1:end])
         d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
-                   station_model,plasma_relaxation,dst_lag,station_response)
+                   station_model,plasma_relaxation,dst_lag,station_response,ground_model)
+        isnothing(ground_model) || println("Ground model ",ground_model.checksum)
         station_response && println("Station response enabled")
         dst_lag && println("Delayed Dst calibration enabled for ",length(d.lag_slopes)," issues")
         plasma_relaxation && println("Plasma relaxation enabled")
@@ -95,10 +105,11 @@ function cli(args)
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
             storm.jl station NAME NEW_FILE
+            storm.jl ground NAME NEW_FILE
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
-            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response]
+            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT
