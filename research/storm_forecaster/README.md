@@ -188,8 +188,8 @@ the issue-time table. Use the same development stores as above. Both outage chec
 failure status on the development data.
 
 ```bash
-VIEW=1 python3 "$F/storm_trial.py" --adaptive --check-outages
-VIEW=0 python3 "$F/storm_trial.py" --adaptive --check-outages
+VIEW=1 python3 "$F/storm_trial.py" --adaptive --check-full-hours --check-outages
+VIEW=0 python3 "$F/storm_trial.py" --adaptive --check-full-hours --check-outages
 python3 "$F/trial_sensitivity.py" --adaptive
 python3 "$F/test/check_trial.py"
 julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM" --adaptive
@@ -210,8 +210,28 @@ julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM" --
   the scale and leaves the storm probabilities unchanged.
 
 These rules are experimental. The sensitivity script reports the chronological split, recovery
-hours, severe hours, individual storm deletions, interval width and interval score. The cross-language
+hours, severe hours, individual storm deletions, interval width and interval score. For each received
+outage loss with 1 to 29 observations it also drops each represented week and selects the best
+reference again. It counts losses confined to one week separately. The cross-language
 check compares both versions on every development issue. Neither version changes the live service.
+
+### Check full hours
+
+Pass `--check-full-hours` to `score.py` or `storm_trial.py` to exit nonzero on any of the following
+failures at 1, 2, 3, 4, 6 or 7 hours. The trial can run this check and `--check-outages` together.
+The two checks cover the selected data view and period. They do not authorize deployment.
+
+- C2 requires paired hours in each requested year, at least 50 pairs per lead overall and no
+  higher RMSE than the best deciding reference in any deciding group with at least 50 pairs.
+  With 1,000 or more pairs the 95% interval for each difference must be finite and below zero.
+- C3 requires the before-onset warning comparisons to pass at both −50 and −100 nT. A threshold
+  with no qualifying storms fails.
+- C4 requires better mean CRPS and Brier scores than both stored mixtures and the O’Brien–McPherron
+  reference with historical errors. Require 20 or more events at each of −50 and −100 nT for
+  the Brier comparisons. Also check −200 nT when it has at least 20 events.
+- C5 requires 88–92% coverage overall and at least 85% in each group known at issue with 200
+  or more pairs. Check for complete, ordered intervals and a lower mean interval score than
+  both stored mixtures on the paired hours.
 
 ### Check outage performance
 

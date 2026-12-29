@@ -231,29 +231,43 @@ def comparison(d, trial, *, other):
               *[np.mean((p[valid]-event[valid])**2) for p in (old, new)])
 
 
-def main(*, check=False, adaptive=False):
+def main(*, check=False, adaptive=False, check_full=False):
     if train.post2019_allowed():
         raise ValueError("this experiment requires a sealed later assessment")
     runs = ['norm']
     extra = ADAPTIVE_INPUTS if adaptive else ()
     history = score.collect(runs, (2014, 2019), extra_inputs=extra)
+    full_failure = None
     for other in (False, True):
         d = score.collect(runs, (2014, 2019), other=True, extra_inputs=extra) if other else history
         point, q = adjusted(d, clock_correction(history, d), adaptive=adaptive)
         trial = dict(d, new=point, q=q)
         comparison(d, trial, other=other)
         if other:
-            score_lost.report(trial, check=check)
+            try:
+                score_lost.report(trial, check=check)
+            except score_lost.OutageCheckError as error:
+                if full_failure is None:
+                    raise
+                raise score_lost.OutageCheckError(f'{full_failure}\n{error}') from error
         else:
-            score.report(trial, runs, window_probability=lambda lim, p: window_chance(trial, lim, p))
+            try:
+                score.report(trial, runs, window_probability=lambda lim, p: window_chance(trial, lim, p),
+                             check=check_full, expected_years=range(2014, 2020))
+            except score.FullHourCheckError as error:
+                # Still report all outages when both checks are requested.
+                full_failure = error
+    if full_failure is not None:
+        raise full_failure
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--adaptive', action='store_true', help='test delayed Dst and pressure corrections')
+    parser.add_argument('--check-full-hours', action='store_true', help='require C2 through C5 to pass')
     parser.add_argument('--check-outages', action='store_true', help='require outage and quarter-hour comparisons to pass')
     args = parser.parse_args()
     try:
-        main(check=args.check_outages, adaptive=args.adaptive)
-    except score_lost.OutageCheckError as error:
+        main(check=args.check_outages, adaptive=args.adaptive, check_full=args.check_full_hours)
+    except (score.FullHourCheckError, score_lost.OutageCheckError) as error:
         raise SystemExit(str(error)) from error

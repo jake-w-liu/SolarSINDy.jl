@@ -5,6 +5,7 @@ These are selection diagnostics. The decisions in score.py and score_lost.py
 still use the full samples, including the tiny, overlapping outage cells.
 """
 import argparse
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -72,23 +73,51 @@ def matched(t, old, h):
     return keep
 
 
+def weekly_loss(e, weeks):
+    """Classify a loss by deleting each represented week and reselecting the reference."""
+    if (e.ndim != 2 or e.shape[1] < 3 or not len(e) or np.shape(weeks) != (len(e),)
+            or not np.isfinite(e).all()):
+        raise ValueError("need paired finite errors with one week per row")
+
+    def lost(rows):
+        rms = np.sqrt(np.mean(rows**2, axis=0))
+        return rms[1] > rms[2:].min()
+
+    if not lost(e):
+        return None
+    keys, labels = np.unique(weeks, return_inverse=True)
+    if len(keys) == 1:
+        return 'one week'
+    if any(not lost(e[labels != k]) for k in range(len(keys))):
+        return 'reverses'
+    return 'persists'
+
+
 def sparse(d, point):
     """Overlapping comparisons. Also count distinct issue/lead pairs."""
     bins = [(1, 1), (2, 5), (6, 10), (11, 29)]
+    stability = Counter()
     for lo, hi in bins:
         losses, pairs = [], set()
         for h in score.STEPS:
             e = errors(d, point, h)
             keep = (d['kind'] != 0) & np.isfinite(e).all(1)
             for _, g in score_lost.groups(d):
-                for cell in (g, g & (d['level'] <= -50), g & (d['y'][:, h-1] <= -100)):
+                for label, cell in (('all', g), ('start', g & (d['level'] <= -50)),
+                                    ('observed', g & (d['y'][:, h-1] <= -100))):
                     rows = np.flatnonzero(keep & cell)
                     if lo <= len(rows) <= hi:
-                        mse = np.mean(e[rows]**2, axis=0)
-                        losses.append(mse[:2] > mse[2:].min())
+                        rms = np.sqrt(np.mean(e[rows]**2, axis=0))
+                        losses.append(rms[:2] > rms[2:].min())
+                        outcome = weekly_loss(e[rows], d['t'][rows]//168)
+                        if outcome is not None:
+                            stability[outcome, label] += 1
                         pairs.update((i, h) for i in rows)
         print('sparse', lo, hi, 'losses original/trial', np.sum(losses, axis=0),
               'cells', len(losses), 'unique pairs', len(pairs))
+    for outcome in ('one week', 'reverses', 'persists'):
+        counts = [stability[outcome, label] for label in ('all', 'start', 'observed')]
+        print('weekly deletion', outcome, 'all/start/observed', *counts, 'total', sum(counts))
 
 
 def stronger_driving(name, d, point, h, paired):

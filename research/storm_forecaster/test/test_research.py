@@ -333,6 +333,82 @@ class Calibration(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'finite predictions'):
                     report(broken)
 
+    def test_full_hour_checks(self):
+        # A perfect point forecast on 1,000 hours, with exactly 90% coverage.
+        # There are 500 hours on each side of the first year boundary.
+        n = 1000
+        t = np.arange(8760-500, 8760+500)
+        d = dict(t=t, run=np.zeros(n, int), y=np.full((n,7), -60.),
+                 new=np.full((n,8), -60.), core=np.zeros((n,7)),
+                 q=np.tile(np.arange(-63.,-56.), (n,8,1)), prob=train.PROB,
+                 ref=np.zeros((n,4,7)), last=np.zeros(n), tail=np.zeros(n))
+        d.update({k:np.zeros(n) for k in score.KNOWN})
+        for k in ('new', 'y', 'q'):
+            d[k][2::25] -= 50.
+        target = d['y'][:,0]
+        old = pd.DataFrame(dict(run=np.repeat(['A','C'], n), t=np.tile(t, 2),
+                                model_step_hours=1, **{k:0. for k in score.FORECASTS}))
+        old['superlearner_e_lo_nt'] = -100.
+        old['superlearner_e_hi_nt'] = 10.
+        old['persistence'] = -55.
+        lo, hi = target - 10., target + 10.
+        lo[::10] += 15.
+        def check():
+            score.report(d, ['norm'], check=True)
+        with (tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()),
+              patch.object(score, 'OLD', str(Path(tmp)/'old.pkl')),
+              patch.object(score, 'STEPS', (1,)), patch.object(score, 'VIEW', 0),
+              patch.object(score.pd, 'read_pickle', return_value=old),
+              patch.object(score, 'archive_dst', return_value=np.full(n, -55.)),
+              patch.object(score, 'corrected_ranges', return_value=(lo, hi, None)),
+              patch.object(score, 'reference_quantiles', return_value=np.zeros((n,100))),
+              patch.object(score, 'warnings', return_value=[]) as warnings):
+            Path(score.OLD+'.last_hour').write_text(str(t[-1]))
+            check()
+            d['new'][:,0] = 10.
+            with self.assertRaisesRegex(score.FullHourCheckError, 'C2 failures [1-9]'):
+                check()
+            d['new'][:,0] = target
+            with patch.object(score.Weeks, 'rms_diff', return_value=[-1., np.nan]):
+                with self.assertRaisesRegex(score.FullHourCheckError, 'C2 failures [1-9]'):
+                    check()
+            warnings.return_value = [(-50., 'Burton')]
+            with self.assertRaisesRegex(score.FullHourCheckError, 'C3 failures 1'):
+                check()
+            warnings.return_value = []
+            with patch.object(score, 'reference_quantiles', return_value=np.tile(target[:,None], (1,100))):
+                with self.assertRaisesRegex(score.FullHourCheckError, 'C4 failures .*CRPS'):
+                    check()
+            with patch.object(score, 'below', return_value=np.zeros(n)):
+                with self.assertRaisesRegex(score.FullHourCheckError, 'C4 failures .*100.0'):
+                    check()
+            # Keep the total at 90%, concentrate the misses in the first year.
+            lo[:] = target - 10.
+            lo[:100] += 15.
+            with self.assertRaisesRegex(score.FullHourCheckError, 'coverage'):
+                check()
+            lo[:] = target - 10.
+            with self.assertRaisesRegex(score.FullHourCheckError, 'coverage'):
+                check()
+            lo[::10] += 15.
+            old.loc[old.run == 'C', 'superlearner_e_lo_nt'] = lo
+            old.loc[old.run == 'C', 'superlearner_e_hi_nt'] = hi
+            with self.assertRaisesRegex(score.FullHourCheckError, 'interval score against run C'):
+                check()  # A tie fails.
+            old.loc[n, 'superlearner_e_lo_nt'] = np.nan
+            with self.assertRaisesRegex(score.FullHourCheckError, 'invalid run C intervals'):
+                check()
+            # The rows are present but one baseline is unusable for a whole year.
+            old.loc[(old.run == 'C') & (old.t >= 8760), 'direct_gbm'] = np.nan
+            with self.assertRaisesRegex(ValueError, 'no paired observations for 1 h in .*1996'):
+                score.report(d, ['norm'])
+
+    def test_no_storm_cannot_pass_warning_check(self):
+        d = dict(t=np.arange(24), new=np.zeros((24,8)), q=None)
+        with redirect_stdout(io.StringIO()):
+            lost = score.warnings(d, {'Burton': {}}, np.zeros(24))
+        self.assertEqual(lost, [(-50., 'Burton'), (-100., 'Burton')])
+
     def test_check_outages(self):
         # 9 of 10 covered, strict quarter improvements, ties for all seven
         # outage types. The first five-minute issue follows the full hour.
@@ -471,8 +547,9 @@ class Experiment(unittest.TestCase):
         self.assertEqual(out.count('WARNINGS of'),2)
 
 
+def tearDownModule():
+    HOME.cleanup()
+
+
 if __name__=='__main__':
-    try:
-        unittest.main(verbosity=2)
-    finally:
-        HOME.cleanup()
+    unittest.main(verbosity=2)

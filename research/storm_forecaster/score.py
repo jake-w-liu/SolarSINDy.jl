@@ -1,6 +1,6 @@
 """Scores finished runs of the storm forecaster against the present method and simple references on identical hours.
 
-  score.py FIRST_YEAR LAST_YEAR RUN [RUN ...]
+  score.py [--check-full-hours] FIRST_YEAR LAST_YEAR RUN [RUN ...]
 
 Each run covers the hours of its own test period; the periods must not overlap. VIEW=0 (default) scores the forecasts made from the
 archive, VIEW=1 those made from the wind as it was received in real time, judged on the Dst that users saw. References: the stored
@@ -15,7 +15,7 @@ Intervals are 95 % intervals from a bootstrap of whole weeks; a star marks an in
 mark one above zero. Conditions that are known when the forecast is made and storm conditions decide; conditions chosen by the
 outcome are marked with (o) and only reported, because selecting by the outcome rewards forecasts with a fixed tendency.
 """
-import os, sys
+import argparse, os
 from functools import lru_cache
 from train import PROB, calendar_year, last_target_hour, require_assessment, split_masks, LEVEL_ERROR_LEARNED
 import numpy as np, pandas as pd
@@ -266,6 +266,7 @@ def warnings(d, grid, now, levels=LEVELS[:2], *, window_probability=None):
                 a, b = series(own), series(al); it = means(a - b); met = met and actual == n and not ib[1] < 0 and not it[1] < 0; lost += [(lim, k)] if decides and not met else []
                 print(f'  {line}\n    within seven hours: {actual}/{n} false, announced {int((own & ev).sum())}/{int((al & ev).sum())} [{ib[0]:+.0f}, {ib[1]:+.0f}], warning time {a.mean():.2f}/{b.mean():.2f} h [{it[0]:+.2f}, {it[1]:+.2f}], none for {100*np.mean(a == 0):.0f}/{100*np.mean(b == 0):.0f}% of the storms; {"met" if met else "NOT met"}{"" if decides else " (does not decide)"}')
     print('\ndeciding references against which C3 is not met:', lost)
+    return lost
 
 def cells(y, d0, yr, k):
     """conditions; the second value tells whether the condition decides"""
@@ -296,8 +297,13 @@ def stored(E, m, w, r):
     """text about the best stored forecast, which was made from the archive"""
     k = min((k for k in E if k not in ('new', 'equation') and k not in SAME_DATA), key=lambda k: r(E[k], m)); iv = w.rms_diff(E['new'], E[k], m); return f' | from archive data: {k} {r(E[k], m):.2f} [{iv[0]:.2f}, {iv[1]:.2f}]'
 
-def main(first, last, runs):
-    report(collect(runs, (first, last)), runs)
+class FullHourCheckError(RuntimeError):
+    """An error, warning or interval comparison failed on full hours."""
+
+
+def main(first, last, runs, *, check=False):
+    report(collect(runs, (first, last)), runs, check=check,
+           expected_years=range(first, last+1) if check else None)
 
 def validate_predictions(d):
     """All forecasts must exist before selecting pairs on observed targets and references."""
@@ -308,13 +314,24 @@ def validate_predictions(d):
             or not (q[:, :, 1:] > q[:, :, :-1]).all()):
         raise ValueError("expected complete finite predictions and increasing quantiles")
 
-def report(d, runs, *, window_probability=None):
+def paired_years(t, ok, expected_years, h):
+    """Check the intersection after all targets and references have been aligned."""
+    years = calendar_year(t[ok])
+    missing = set(expected_years) - set(years)
+    if missing:
+        raise ValueError(f'no paired observations for {h} h in {sorted(map(int, missing))}')
+    return years
+
+
+def report(d, runs, *, window_probability=None, check=False, expected_years=None):
     validate_predictions(d)
     with open(OLD + '.last_hour') as stream:
         require_assessment(int(stream.read()))
     old = pd.read_pickle(OLD); t = d['t']; bad = []; grid = {}; now = archive_dst(t) + (shown_minus_archive(t) if VIEW == 1 else 0)
     old = old[old.t.isin(t)].copy()
-    expected_years = set(calendar_year(t))
+    expected_years = set(calendar_year(t)).union(() if expected_years is None else expected_years)
+    failed_ranges = []
+    failed_odds = []
     for label in ('A', 'C'):
         for h in STEPS:
             present_years = set(calendar_year(old.loc[(old.run == label) & (old.model_step_hours == h), 't'].to_numpy()))
@@ -327,11 +344,25 @@ def report(d, runs, *, window_probability=None):
         o = {r: old[(old.run == r) & (old.model_step_hours == h)].set_index('t') for r in 'AC'}; o = {r: x[~x.index.duplicated()].reindex(t) for r, x in o.items()}; y = d['y'][:, h-1]; pick = lambda r, c: o[r][c].to_numpy(float)
         P = {'new': d['new'][:, h-1], 'equation': d['core'][:, h-1], 'mixture': pick('A', 'superlearner_e'), 'mixture + 1 h wind': pick('C', 'superlearner_e'), 'fixed comb.': pick('A', 'static_stack'), 'hourly trees': pick('A', 'direct_gbm'), 'hourly trees + 1 h': pick('C', 'direct_gbm'), 'analog': pick('A', 't1r_analog'), 'persistence': pick('A', 'persistence'), 'relaxation': pick('A', 'climatology'), 'Burton hourly': pick('A', 'burton'), "O'Brien hourly": pick('A', 'obrien'),
              'last level': d['last'], "O'Brien": d['ref'][:, 0, h-1], "O'Brien, predicted wind": d['ref'][:, 1, h-1], 'Burton': d['ref'][:, 2, h-1], 'Burton, predicted wind': d['ref'][:, 3, h-1]}
-        ok = np.isfinite(y) & np.all([np.isfinite(v) for v in P.values()], 0); start = (d['level'] if VIEW else pick('A', 'persistence'))[ok]; yy = y[ok]; tt = t[ok]; yr = (np.datetime64('1995-01-01T00') + tt.astype('timedelta64[h]')).astype('datetime64[Y]').astype(int) + 1970; w = Weeks(tt); E = {k: v[ok] - yy for k, v in P.items()}; r = lambda e, m: np.sqrt(np.mean(e[m]**2)); C = cells(yy, start, yr, {k: d[k][ok] for k in KNOWN}); a = C['all hours'][0]
+        ok = np.isfinite(y) & np.all([np.isfinite(v) for v in P.values()], 0)
+        yr = paired_years(t, ok, expected_years, h)
+        start = (d['level'] if VIEW else pick('A', 'persistence'))[ok]
+        yy = y[ok]
+        w = Weeks(t[ok])
+        E = {k: v[ok] - yy for k, v in P.items()}
+        r = lambda e, m: np.sqrt(np.mean(e[m]**2))
+        C = cells(yy, start, yr, {k: d[k][ok] for k in KNOWN})
+        a = C['all hours'][0]
+        if check and len(yy) < 50:
+            bad.append((h, 'no eligible comparison', len(yy)))
         print(f'\n=== {h} h, {len(yy)} hours: ' + ' | '.join(f'{k} {r(e, a):.3f}' for k, e in E.items()))
         for name, (m, decides) in C.items():
             if m.sum() < 20: continue
-            refs = [k for k in E if k not in ('new', 'equation') and (VIEW == 0 or k in SAME_DATA)]; iv = {k: w.rms_diff(E['new'], E[k], m) for k in {*refs, 'mixture + 1 h wind'}}; best = min(refs, key=lambda k: r(E[k], m)); worst = [k for k in refs if iv[k][1] >= 0]; good = r(E['new'], m) <= r(E[best], m)
+            refs = [k for k in E if k not in ('new', 'equation') and (VIEW == 0 or k in SAME_DATA)]
+            iv = {k: w.rms_diff(E['new'], E[k], m) for k in {*refs, 'mixture + 1 h wind'}}
+            best = min(refs, key=lambda k: r(E[k], m))
+            worst = [k for k in refs if not np.isfinite(iv[k]).all() or iv[k][1] >= 0]
+            good = r(E['new'], m) <= r(E[best], m)
             flag = 'ok ' if good and (m.sum() < 1000 or not worst) else 'NOT'
             if m.sum() < 50: flag = '(ok)' if good else '(not)'
             if flag == 'NOT' and decides: bad.append((h, name, int(m.sum())))
@@ -343,23 +374,74 @@ def report(d, runs, *, window_probability=None):
             state_cells = {k: m for k, (m, _) in C.items() if not k.startswith(('observed', 'falls', 'storm begins', '(o)'))}
             cover = (yy >= lo) & (yy <= hi)
             failed = [(k, int(m.sum()), float(cover[m].mean())) for k, m in state_cells.items() if m.sum() >= 200 and cover[m].mean() < .85]
+            if not np.isfinite(s1).all() or np.any(hi < lo):
+                raise ValueError(f'invalid corrected range for {h} h')
+            if failed or not .88 <= cover.mean() <= .92:
+                failed_ranges.append((h, 'coverage'))
             print(f'  C5 coverage {100*cover.mean():.2f}%, all-hours 88 to 92%: {.88 <= cover.mean() <= .92}; cells below 85%: {failed}')
             for rn in 'AC':
                 l2, u2 = o[rn].superlearner_e_lo_nt.to_numpy(float)[ok], o[rn].superlearner_e_hi_nt.to_numpy(float)[ok]; s2 = IS(l2, u2); fin = np.isfinite(s2)
+                if not fin.all() or np.any(u2 < l2):
+                    failed_ranges.append((h, f'incomplete or invalid run {rn} intervals'))
+                elif not s1.mean() < s2.mean():
+                    failed_ranges.append((h, f'interval score against run {rn}'))
                 print(f'  90% range with slow correction against run {rn}: ' + ' | '.join(f'{name} n={(m & fin).sum()} holds {100*np.mean(((yy >= lo) & (yy <= hi))[m & fin]):.1f}/{100*np.mean(((yy >= l2) & (yy <= u2))[m & fin]):.1f}% width {np.mean((hi - lo)[m & fin]):.1f}/{np.mean((u2 - l2)[m & fin]):.1f} score {np.mean(s1[m & fin]):.1f}/{np.mean(s2[m & fin]):.1f}{mark(w.mean_diff(s1, np.where(fin, s2, 0), m & fin))}' for name, (m, _) in C.items() if (m & fin).sum() >= 50 and not name.startswith('year')))
             Qo = reference_quantiles(runs, d['run'][ok], h, VIEW, P["O'Brien, predicted wind"][ok], d['last'][ok])
             cn = crps(quantiles(q, d['prob'], d['tail'][ok]), yy); txt = []
-            for rn in 'AC': c_, l2, u2 = (o[rn][k].to_numpy(float)[ok] for k in ('superlearner_e', 'superlearner_e_lo_nt', 'superlearner_e_hi_nt')); fin = np.isfinite(u2 - l2); c2 = np.where(fin, crps_normal(c_, np.maximum((u2 - l2)/(2*1.645), .1), yy), 0); txt.append(f'run {rn} {c2[fin].mean():.3f}{mark(w.mean_diff(cn, c2, fin))}')
-            co = crps(Qo, yy); st = start <= -50; print(f'  ranked probability score new {cn.mean():.3f}, ' + ', '.join(txt) + f", O'Brien with past errors {co.mean():.3f}{mark(w.mean_diff(cn, co, a))}; start <= -50: new {cn[st].mean():.2f}, O'Brien {co[st].mean():.2f}{mark(w.mean_diff(cn, co, st))}")
+            normal = {}
+            for rn in 'AC':
+                c_, l2, u2 = (o[rn][k].to_numpy(float)[ok] for k in
+                              ('superlearner_e', 'superlearner_e_lo_nt', 'superlearner_e_hi_nt'))
+                fin = np.isfinite(u2 - l2)
+                normal[rn] = c_, np.maximum((u2 - l2)/(2*1.645), .1)
+                c2 = np.where(fin, crps_normal(*normal[rn], yy), 0)
+                if not fin.all() or not cn.mean() < c2.mean():
+                    failed_odds.append((h, 'CRPS', rn))
+                txt.append(f'run {rn} {c2[fin].mean():.3f}{mark(w.mean_diff(cn, c2, fin))}')
+            co = crps(Qo, yy)
+            if not cn.mean() < co.mean():
+                failed_odds.append((h, 'CRPS', "O'Brien"))
+            st = start <= -50
+            storm_text = (f"new {cn[st].mean():.2f}, O'Brien {co[st].mean():.2f}{mark(w.mean_diff(cn, co, st))}"
+                          if st.any() else 'no paired starts')
+            print(f'  ranked probability score new {cn.mean():.3f}, ' + ', '.join(txt) + f", O'Brien with past errors {co.mean():.3f}{mark(w.mean_diff(cn, co, a))}; start <= -50: {storm_text}")
             for lim in LEVELS:
                 ev = (yy <= lim).astype(float)
-                if ev.sum() < 20: continue
+                if ev.sum() < 20:
+                    if lim in LEVELS[:2]:
+                        failed_odds.append((h, lim, 'fewer than 20 events'))
+                    continue
                 p = below(q, d['prob'], d['tail'][ok], lim); b = (p - ev)**2; txt = []
-                for rn in 'AC':
-                    c_, l2, u2 = (o[rn][k].to_numpy(float)[ok] for k in ('superlearner_e', 'superlearner_e_lo_nt', 'superlearner_e_hi_nt')); sd = np.maximum((u2 - l2)/(2*1.645), .1); p2 = norm.cdf((lim - c_)/sd); fin = np.isfinite(p2); b2 = np.where(fin, (p2 - ev)**2, 0); iv = w.mean_diff(b, b2, fin); txt.append(f'run {rn} {1e3*np.mean(b2[fin]):.3f}{mark(iv)}')
-                b2 = ((Qo <= lim).mean(1) - ev)**2; txt.append(f"O'Brien with past errors {1e3*b2.mean():.3f}{mark(w.mean_diff(b, b2, a))}"); bins = np.digitize(p, [.02, .1, .3, .5, .7, .9]); rel = ' '.join(f'{p[bins == k].mean():.2f}->{ev[bins == k].mean():.2f}({(bins == k).sum()})' for k in range(7) if (bins == k).sum() >= 20)
+                for rn, (center, sd) in normal.items():
+                    p2 = norm.cdf((lim - center)/sd)
+                    fin = np.isfinite(p2)
+                    b2 = np.where(fin, (p2 - ev)**2, 0)
+                    if not fin.all() or not b.mean() < b2.mean():
+                        failed_odds.append((h, lim, rn))
+                    iv = w.mean_diff(b, b2, fin)
+                    txt.append(f'run {rn} {1e3*np.mean(b2[fin]):.3f}{mark(iv)}')
+                b2 = ((Qo <= lim).mean(1) - ev)**2
+                if not b.mean() < b2.mean():
+                    failed_odds.append((h, lim, "O'Brien"))
+                txt.append(f"O'Brien with past errors {1e3*b2.mean():.3f}{mark(w.mean_diff(b, b2, a))}")
+                bins = np.digitize(p, [.02, .1, .3, .5, .7, .9])
+                rel = ' '.join(f'{p[bins == k].mean():.2f}->{ev[bins == k].mean():.2f}({(bins == k).sum()})' for k in range(7) if (bins == k).sum() >= 20)
                 print(f'  odds of {lim:.0f} nT: Brier x1000 new {1e3*b.mean():.3f}, ' + ', '.join(txt) + f'; stated -> happened: {rel}')
-    warnings(d, grid, now, window_probability=window_probability)
+    lost = warnings(d, grid, now, window_probability=window_probability)
     print('\n\ndeciding conditions in which C2 is not met:', bad)
+    if check and (bad or lost or failed_odds or failed_ranges):
+        raise FullHourCheckError(f'Full-hour C2 failures {len(bad)}, C3 failures {len(lost)}, '
+                                 f'C4 failures {len(failed_odds)} {failed_odds}, '
+                                 f'C5 failures {len(failed_ranges)} {failed_ranges}.')
 
-if __name__ == '__main__': main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:])
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('first', type=int)
+    parser.add_argument('last', type=int)
+    parser.add_argument('runs', nargs='+')
+    parser.add_argument('--check-full-hours', action='store_true', help='require C2 through C5 to pass')
+    args = parser.parse_args()
+    try:
+        main(args.first, args.last, args.runs, check=args.check_full_hours)
+    except FullHourCheckError as error:
+        raise SystemExit(str(error)) from error

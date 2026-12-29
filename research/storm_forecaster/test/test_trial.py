@@ -224,6 +224,36 @@ class Trial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trial.main()
 
+    def test_both_checks_run_and_report_failures(self):
+        with (patch.object(trial.train, 'post2019_allowed', return_value=False),
+              patch.object(trial.score, 'collect', return_value={}),
+              patch.object(trial, 'clock_correction'),
+              patch.object(trial, 'adjusted', return_value=(None, None)),
+              patch.object(trial, 'comparison'),
+              patch.object(trial.score, 'report', side_effect=trial.score.FullHourCheckError('C3')) as hours,
+              patch.object(trial.score_lost, 'report') as gaps):
+            with self.assertRaisesRegex(trial.score.FullHourCheckError, 'C3'):
+                trial.main(check_full=True, check=True)
+            self.assertTrue(hours.call_args.kwargs['check'])
+            self.assertEqual(list(hours.call_args.kwargs['expected_years']), list(range(2014, 2020)))
+            self.assertTrue(gaps.call_args.kwargs['check'])
+            gaps.side_effect = trial.score_lost.OutageCheckError('C8')
+            with self.assertRaisesRegex(trial.score_lost.OutageCheckError, 'C3\nC8'):
+                trial.main(check_full=True, check=True)
+
+    def test_weekly_loss(self):
+        # The best reference switches when the second week is removed.
+        e = np.array([[0., 2., 0., 2.5], [0., 2., 2.5, 0.]])
+        self.assertEqual(sensitivity.weekly_loss(e, [3, 4]), 'persists')
+        self.assertEqual(sensitivity.weekly_loss(e, [3, 3]), 'one week')
+        e[0, 1] = 0.  # A tie is sufficient to reverse a loss.
+        e[1, 1] = 3.
+        self.assertEqual(sensitivity.weekly_loss(e, [3, 4]), 'reverses')
+        e[1, 1] = 0.
+        self.assertIsNone(sensitivity.weekly_loss(e, [3, 4]))
+        with self.assertRaises(ValueError):
+            sensitivity.weekly_loss(e, [3])
+
     def test_invalid_window_probability_is_rejected(self):
         d = inputs(3)
         d.update(t=np.arange(3))
