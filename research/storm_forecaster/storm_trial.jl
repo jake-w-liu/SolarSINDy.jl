@@ -112,6 +112,7 @@ function adaptive(s::Start, point, q, obrien, measurements)
         end
     end
     if s.level <= -50 && s.driver >= 2 && 0 <= field <= 10 && 0 <= plasma <= 10 &&
+       (isnan(s.error) || Float32(s.error) <= SF.STATION_PRESSURE_MAX_ERROR_NT) &&
        all(x -> isfinite(x) && x >= 0, (r1, r2, r3))
         pressure = ((r1+r2+2r3)/4)^2
         ref = SF.PRESSURE_REFERENCE_NPA

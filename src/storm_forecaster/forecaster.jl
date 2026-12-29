@@ -282,6 +282,8 @@ remain unchanged. The identity gains the suffix `+dst-lag`.
 
 With `station_response=true`, a fitted model can adjust points for hours five to
 seven using recent pressure during strong driving and a fresh station estimate.
+Above the largest station standard error in training (18.541033 nT in Float32),
+the error still widens the ranges but the pressure adjustment is disabled.
 With a `station_model` it also blends the first hour when the field is more than
 seven hours late and the station level exceeds −50 nT. With a fresh zero-error
 index and late hourly Dst, a predicted crossing of −50 nT can instead give the

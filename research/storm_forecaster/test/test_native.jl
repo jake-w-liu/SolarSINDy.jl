@@ -421,6 +421,20 @@ end
         @test reference ≈ expected atol=1e-12
         @test first==curve
     end
+    # A large reported error can widen a range without becoming a driver.
+    inputs = (2.,2.,2.,0.,0.)
+    for sd in (18.541033f0,nextfloat(18.541033f0),50000.)
+        s = R.StormTrial.Start(-85.,3.,sd,(5,5,5,60))
+        reference, first = R.StormTrial.adaptive(s,points,q,zeros(7),inputs)
+        expected = copy(points)
+        if sd==18.541033f0
+            for h in 5:7
+                R.SF.station_pressure!(expected,h,7/25,q[4,h],q[2,h])
+            end
+        end
+        @test reference ≈ expected atol=1e-12
+        @test first==curve
+    end
 end
 
 @testset "Delayed Dst quantiles retain the lower tail in replay" begin

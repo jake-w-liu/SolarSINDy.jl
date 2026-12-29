@@ -525,7 +525,11 @@ use the nominal median m and fifth percentile q to set s = (m−q)/1.64485.
 Subtract (h−4)/3 times the weight times s times the standard normal density at
 (−100−m)/s from the point. Missing pressure leaves the forecast unchanged.
 The nominal range includes the reported station error. A user-supplied width
-does not change the point.
+does not change the point. The largest positive `level_error` among the received
+training rows in 2012 and 2013 was `18.541033f0` nT. Compare at Float32 precision
+in both the service and replay. Larger errors still widen the ranges but
+disable this pressure correction. Otherwise the width alone can drive the
+point to the physical limit even when wind and station readings stay fixed.
 
 Of 437 full-hour starts affected, seven-hour RMSE fell from 21.586 to 20.844 nT.
 It rose in 2014 and 2017. The 95% weekly bootstrap interval for the pooled

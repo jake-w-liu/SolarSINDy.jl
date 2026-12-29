@@ -1529,6 +1529,34 @@ end
     end
     wider = SF.forecast(m,storm,t; known=k,widths=fill(1.5,8),station_response=true)
     @test wider.hourly==amended.hourly && wider.low!=amended.low
+    # The largest stored station error in 2012 and 2013 was 18.541033f0 nT.
+    # The next representable error is outside the supported pressure fit.
+    limit = 18.541033f0
+    @test SF.station_driving(-80.,3.,prevfloat(limit),(5,5,5,5))
+    @test SF.station_driving(-80.,3.,limit,(5,5,5,5))
+    @test !SF.station_driving(-80.,3.,nextfloat(limit),(5,5,5,5))
+    for pressure in (1.,4.,12.)
+        noisy = constant_history() do x
+            x.dst .= -88.
+            x.index .= -94.
+            x.bz .= -8.
+            x.b .= 9.
+            x.p .= pressure
+        end
+        ceiling = SF.known_at(t;level_error=limit)
+        at_limit = SF.forecast(m,noisy,t;known=ceiling,station_response=true)
+        control = SF.forecast(m,noisy,t;known=ceiling)
+        @test at_limit.hourly[7]!=control.hourly[7]
+        for sd in (nextfloat(limit),50.,500.,50000.)
+            cutoff = SF.known_at(t;level_error=sd)
+            original = SF.forecast(m,noisy,t;known=cutoff)
+            trial = SF.forecast(m,noisy,t;known=cutoff,station_response=true)
+            @test trial.hourly==original.hourly && trial.lowest==original.lowest
+            @test trial.low==original.low && trial.high==original.high && trial.odds==original.odds
+            @test trial.hourly==SF.forecast(m,noisy,t;known=cutoff,station_response=true,widths=fill(1.5,8)).hourly
+            sd >= 500 && @test trial.low!=at_limit.low
+        end
+    end
     k0 = SF.known_at(t)
     @test SF.forecast(m,storm,t;known=k0,station_response=true).hourly == SF.forecast(m,storm,t;known=k0).hourly
     stale = SF.known_at(t; wind_delay=425,level_error=3.)

@@ -169,6 +169,9 @@ ten minutes old. With a positive station error it uses two point corrections.
 - At or below −50 nT, driving of at least 2 mV/m and field and plasma ages up to
   ten minutes allow a pressure correction at hours five through seven. This
   calculation uses the nominal interval even when the range controller is active.
+  It skips the pressure correction when the station standard error exceeds
+  18.541033 nT at the precision of the training table. The ranges still
+  account for the reported error.
 
 With a zero-error index and hourly Dst at least an hour late, the option can
 also adjust a predicted storm onset. When the starting level is above −50 nT

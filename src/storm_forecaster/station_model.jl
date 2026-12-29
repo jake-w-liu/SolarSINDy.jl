@@ -77,12 +77,18 @@ function station_point!(point, model::StationModel, instant, level, ages, x, col
     return true
 end
 
+# Maximum reported station error in the 2012 and 2013 training inputs (nT).
+# The pressure shift scales with the interval width. Beyond this support
+# an uncertain station alone could push the point to either physical limit.
+const STATION_PRESSURE_MAX_ERROR_NT = 18.541033f0
+
 # In a storm driven by recent wind, pressure changes the estimated depth
 # near the severe threshold. The three inputs are successive root-pressure
 # means covering 15, 15 and 30 minutes, in the precision used by the fit.
 @inline function station_driving(level, driver, error, ages)
     field, plasma, index, _ = ages
-    return 0 < error < Inf && -Inf < Float32(level) <= -50f0 && 2f0 <= Float32(driver) < Inf &&
+    return 0 < error && Float32(error) <= STATION_PRESSURE_MAX_ERROR_NT &&
+           -Inf < Float32(level) <= -50f0 && 2f0 <= Float32(driver) < Inf &&
            0 <= field <= 10 && 0 <= plasma <= 10 && 0 <= index <= 10
 end
 
