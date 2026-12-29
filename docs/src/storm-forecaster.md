@@ -130,6 +130,13 @@ julia> size(f.odds)                                  # -50, -100, -200, -300 nT 
 The trained model is loaded with `S.load_storm_model("deploy/storm_forecaster")`. The equation alone needs no files. The trained ranges know how old the data are. The equation alone has a simpler rule: its ranges
 grow with the age of the storm level, and with the hours for which the wind is missing as well.
 
+By default, loading fails if any of the seven model files is missing. To keep issuing forecasts during
+a missing-file outage, call `S.load_storm_model(folder; on_missing=:equation)`. This option logs a
+warning naming the absent files and uses only the built-in equations. Check `f.identity` for
+`"storm-equation"` and keep these forecasts separate when evaluating the trained model. Restore the
+complete folder and reload to resume trained forecasts. A malformed checksum list or a checksum
+mismatch in a present file still stops loading.
+
 ```@docs
 SolarSINDy.StormForecaster
 SolarSINDy.StormForecaster.StormHistory

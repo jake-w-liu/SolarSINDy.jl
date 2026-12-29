@@ -720,6 +720,50 @@ function small_model(folder; identity="small", second="0,-40,0.8,-2000")
     return sums
 end
 
+@testset "Missing storm model files require explicit fallback" begin
+    h = history(sample_history())
+    issue = 60 * 24 * 37 + 360
+    expected = SF.forecast(SF.equation_only_model(), h, issue)
+    mktempdir() do root
+        folder = joinpath(root, "model")
+        load() = SF.load_storm_model(folder; on_missing=:equation)
+        missing = (:warn, r"Missing storm model files")
+        @test_throws ArgumentError SF.load_storm_model(folder; on_missing=:silent)
+        @test_throws ArgumentError SF.load_storm_model(""; on_missing=:equation)
+        @test (@test_logs missing load()).identity == expected.identity
+        mkdir(folder)
+        small_model(folder)
+        @test load().identity == "small"
+        files = readdir(folder)
+        @test length(files) == 7
+        for name in files
+            path = joinpath(folder, name)
+            original = read(path)
+            rm(path)
+            @test_throws Union{SystemError,Base.IOError} SF.load_storm_model(folder)
+            m = @test_logs missing load()
+            f = SF.forecast(m, h, issue)
+            @test f.identity == expected.identity == "storm-equation"
+            @test f.hourly == expected.hourly && f.low == expected.low && f.high == expected.high
+            @test f.odds == expected.odds
+            write(path, original)
+            @test load().identity == "small"
+        end
+        # A missing tree must not conceal a damaged sibling or bad manifest.
+        rm(joinpath(folder, "pressure.trees"))
+        write(joinpath(folder, "range.trees"), "damaged")
+        @test_throws ArgumentError load()
+        small_model(folder)
+        write(joinpath(folder, "SHA256SUMS"), "malformed")
+        @test_throws ArgumentError load()
+        small_model(folder)
+        rm(joinpath(folder, "pressure.trees"))
+        mkdir(joinpath(folder, "pressure.trees"))
+        @test_throws ArgumentError load()
+        @test !still_open(folder)
+    end
+end
+
 @testset "unambiguous model files and probability levels" begin
     mktempdir() do folder
         sums = small_model(folder)

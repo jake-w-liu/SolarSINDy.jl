@@ -41,15 +41,42 @@ function read_ensembles(path::AbstractString, prefix::AbstractString, sizes::Int
     return [get(() -> throw(ArgumentError("$(basename(path)): $(join((prefix, k...), '_')) is missing")), found, join((prefix, k...), '_')) for k in Iterators.product((1:n for n in sizes)...)]
 end
 
+function missing_model_fallback(folder, files)
+    @warn "Missing storm model files, using the equation-only forecast" folder files
+    return equation_only_model()
+end
+
 """
-    load_storm_model(folder)
+    load_storm_model(folder; on_missing=:error)
 
 Reads a trained model. The folder holds `SHA256SUMS`, `model.txt` (identity, coefficients of the equation, weight of the second
 equation, names of the inputs, probabilities), `wind_spread.txt` and the tree files `wind.trees`, `pressure.trees`, `corrections.trees`, `range.trees`.
 Every file is checked against its sum and the names of the inputs against those of this code.
+
+The default requires all seven files. With `on_missing=:equation`, an absent file
+or folder triggers a warning and returns [`equation_only_model`](@ref). Its
+forecasts carry the identity `"storm-equation"`. A malformed manifest or checksum
+mismatch still raises an error. Reload after restoring the complete model.
 """
-function load_storm_model(folder::AbstractString)
+function load_storm_model(folder::AbstractString; on_missing::Symbol=:error)
+    on_missing in (:error, :equation) || throw(ArgumentError("on_missing must be :error or :equation"))
     required = ("model.txt", "wind_spread.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees")
+    absent = String[]
+    if on_missing === :equation
+        isempty(strip(folder)) && throw(ArgumentError("expected a model folder"))
+        if !isdir(folder) && (ispath(folder) || islink(folder))
+            throw(ArgumentError("expected a model folder at $folder"))
+        end
+        for name in ("SHA256SUMS", required...)
+            path = joinpath(folder, name)
+            if !ispath(path) && !islink(path)
+                push!(absent, name)
+            elseif !isfile(path)
+                throw(ArgumentError("expected a regular model file at $path"))
+            end
+        end
+        "SHA256SUMS" in absent && return missing_model_fallback(folder, absent)
+    end
     checked = Set{String}()
     for line in readlines(joinpath(folder, "SHA256SUMS"))
         isempty(strip(line)) && continue
@@ -58,12 +85,15 @@ function load_storm_model(folder::AbstractString)
         digest, name = entry.captures
         name in required || throw(ArgumentError("unexpected storm model file $name in SHA256SUMS"))
         name in checked && throw(ArgumentError("duplicate entry for $name in SHA256SUMS"))
-        bytes2hex(open(sha256, joinpath(folder, name))) == digest || throw(ArgumentError("$name of the storm model does not match its checksum"))
         push!(checked, name)
+        # Check all surviving files even when another one is missing.
+        name in absent && continue
+        bytes2hex(open(sha256, joinpath(folder, name))) == digest || throw(ArgumentError("$name of the storm model does not match its checksum"))
     end
     for name in required
         name in checked || throw(ArgumentError("SHA256SUMS has no sum for $name"))
     end
+    isempty(absent) || return missing_model_fallback(folder, absent)
     fields = read_fields(joinpath(folder, "model.txt")); numbers(key) = field_numbers(fields, key)
     exactly(count, key) = (x = numbers(key); length(x) == count ? x : throw(ArgumentError("$key in model.txt needs $count numbers")))
     wind_names, input_names = input_name_lists()
