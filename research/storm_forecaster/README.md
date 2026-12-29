@@ -181,6 +181,38 @@ weight. Its exclusion fits and the five outage scenarios in `check_outages.jl` u
 of clock errors. In the latter test, each outage uses the same storm hours and all five references receive the same
 degraded inputs. A reference-level change inside any scenario removes that issue from every scenario.
 
+### Test pressure and delayed Dst
+
+The optional adaptive trial keeps the original run available as a control. All measurements come from
+the issue-time table. Use the same development stores as above. Both outage checks still return a
+failure status on the development data.
+
+```bash
+VIEW=1 python3 "$F/storm_trial.py" --adaptive --check-outages
+VIEW=0 python3 "$F/storm_trial.py" --adaptive --check-outages
+python3 "$F/trial_sensitivity.py" --adaptive
+python3 "$F/test/check_trial.py"
+julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM" --adaptive
+```
+
+- When the minute index is at most ten minutes old, its assigned error is zero and the hourly
+  Dst is late, let `a` be the number of missed hours, capped at six. Move the offset toward its
+  six-hour mean by `(a-1)/10` of their difference. Taper that correction to half by hour seven.
+  Shift the first-hour median by the same first-hour correction and add `a` nT² to the variance
+  on each side. For a start above −50 nT, the share of the O’Brien–McPherron forecast with predicted
+  wind rises linearly from zero at a forecast of −50 nT to half at −100 nT and below.
+- When Dst starts at or below −50 nT, driving is at least 2 mV/m and both wind streams are at most
+  ten minutes old, adjust only the points at hours five through seven. Square the duration-weighted
+  mean of the three root-pressure windows over the last hour to estimate `P` in nPa. Missing windows
+  disable the correction. With median `m` and lower scale `s = (m - q05)/1.64485362695`, subtract
+  `(h-4)/3 × (P²-9)/(P²+9) × s × φ((-100-m)/s)` nT at hour `h`, where `φ` is the standard normal
+  density. The sign changes at the equation's 3 nPa reference. The effect is bounded by 0.4 times
+  the scale and leaves the storm probabilities unchanged.
+
+These rules are experimental. The sensitivity script reports the chronological split, recovery
+hours, severe hours, individual storm deletions, interval width and interval score. The cross-language
+check compares both versions on every development issue. Neither version changes the live service.
+
 ### Check outage performance
 
 Pass `--check-outages` to `score_lost.py` or `storm_trial.py` to make a failed comparison exit nonzero after

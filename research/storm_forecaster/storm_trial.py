@@ -6,10 +6,14 @@ observations, from full hours on previous days. Allow about a minute per view.
 """
 import argparse
 import numpy as np
+from scipy.special import ndtri
 
 import score
 import score_lost
 import train
+
+ADAPTIVE_INPUTS = ('p_15', 'p_30b', 'p_60b', 'offset', 'mean_offset')
+NORMAL_SCORES = ndtri(train.PROB)
 
 
 def quiet_estimate(d):
@@ -57,7 +61,56 @@ def clock_correction(history, query):
     return bias
 
 
-def adjusted(d, bias):
+def _adaptive_update(d, point, q):
+    """Update private copies using only measurements and forecasts available at issue."""
+    n = len(point)
+    fields = (*ADAPTIVE_INPUTS, 'driver_now', 'level', 'level_error',
+              'field_age', 'plasma_age', 'index_age', 'dst_age')
+    if any(np.shape(d[name]) != (n,) for name in fields) or not np.array_equal(d['prob'], train.PROB):
+        raise ValueError("expected one measurement per issue and the fitted probability grid")
+
+    # A current minute index can carry an old correction to the Dst scale.
+    # After one missed hour shrink its offset toward the preceding six-hour
+    # mean. Cap at half beyond six hours and taper over the forecast.
+    age = d['dst_age']//12
+    late = ((d['level_error'] == 0) & (d['index_age'] <= 2) & (d['index_age'] >= 0)
+            & (age >= 1) & np.isfinite(age))
+    offset, mean = d['offset'][late], d['mean_offset'][late]
+    drift = np.where(np.isfinite(offset) & np.isfinite(mean), mean-offset, 0.)
+    shift = drift * np.minimum((age[late]-1)/10, .5)
+    hourly = point[late, :7]
+    # With a delayed start and a predicted onset, gradually mix in the
+    # independent equation, up to half for a prediction at or below -100.
+    share = (d['level'][late, None] > -50) * np.clip((-50-hourly)/100, 0., .5)
+    hourly += share * (d['ref'][late, 1] - hourly)
+    point[late, :7] = hourly + shift[:, None]*(1-np.arange(7)/12)
+    # One additional nT of standard deviation per sqrt(missed hour).
+    # Add variance on each side independently, keeping the grid ordered.
+    middle = q[late, 0, 3:4]
+    spread = np.hypot(q[late, 0]-middle, np.sqrt(np.minimum(age[late], 6))[:, None]*NORMAL_SCORES)
+    q[late, 0] = middle + shift[:, None] + np.sign(NORMAL_SCORES)*spread
+
+    # The three windows store mean sqrt(nPa), covering 15, 15 and 30 min.
+    # Compare the squared weighted mean to the equation's 3 nPa reference.
+    roots = np.column_stack([d[k] for k in ADAPTIVE_INPUTS[:3]])
+    active = ((d['level'] <= -50) & (d['driver_now'] >= 2)
+              & (d['field_age'] >= 0) & (d['field_age'] <= 2)
+              & (d['plasma_age'] >= 0) & (d['plasma_age'] <= 2)
+              & np.isfinite(roots).all(1) & (roots >= 0).all(1))
+    p = (roots[active] @ np.array([.25, .25, .5]))**2
+    weight = (p*p-9)/(p*p+9)
+    # Near the severe boundary use the lower-side Gaussian scale times
+    # the standard density. The change cannot exceed 0.4 times that scale.
+    median = q[active, 4:7, 3]
+    scale = (median - q[active, 4:7, 1])/NORMAL_SCORES[5]
+    with np.errstate(over='ignore', under='ignore'):
+        density = np.exp(-.5*((-100-median)/scale)**2)/np.sqrt(2*np.pi)
+    point[active, 4:7] -= weight[:, None]*scale*density*(np.arange(1, 4)/3)
+    if not np.isfinite(point).all() or not (np.diff(q, axis=2) > 0).all() or not np.isfinite(q).all():
+        raise ValueError("invalid adaptive forecast or collapsed quantiles")
+
+
+def adjusted(d, bias, *, adaptive=False):
     """Point and upper-range changes. The inputs exclude the outcome and loss code."""
     base = d['new']
     q = d['q'].copy()
@@ -97,6 +150,10 @@ def adjusted(d, bias):
     upper = q[gap, 0, 4:]
     offset = upper - q[gap, 0, 3:4]
     q[gap, 0, 4:] = upper + offset/offset[:, 1:2]
+    if adaptive:
+        _adaptive_update(d, point, q)
+        np.clip(point, -2000., 100., out=point)
+        point[:, 7] = np.min(point, axis=1)
     return point, q
 
 
@@ -174,14 +231,15 @@ def comparison(d, trial, *, other):
               *[np.mean((p[valid]-event[valid])**2) for p in (old, new)])
 
 
-def main(*, check=False):
+def main(*, check=False, adaptive=False):
     if train.post2019_allowed():
         raise ValueError("this experiment requires a sealed later assessment")
     runs = ['norm']
-    history = score.collect(runs, (2014, 2019))
+    extra = ADAPTIVE_INPUTS if adaptive else ()
+    history = score.collect(runs, (2014, 2019), extra_inputs=extra)
     for other in (False, True):
-        d = score.collect(runs, (2014, 2019), other=True) if other else history
-        point, q = adjusted(d, clock_correction(history, d))
+        d = score.collect(runs, (2014, 2019), other=True, extra_inputs=extra) if other else history
+        point, q = adjusted(d, clock_correction(history, d), adaptive=adaptive)
         trial = dict(d, new=point, q=q)
         comparison(d, trial, other=other)
         if other:
@@ -192,8 +250,10 @@ def main(*, check=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--adaptive', action='store_true', help='test delayed Dst and pressure corrections')
     parser.add_argument('--check-outages', action='store_true', help='require outage and quarter-hour comparisons to pass')
+    args = parser.parse_args()
     try:
-        main(check=parser.parse_args().check_outages)
+        main(check=args.check_outages, adaptive=args.adaptive)
     except score_lost.OutageCheckError as error:
         raise SystemExit(str(error)) from error

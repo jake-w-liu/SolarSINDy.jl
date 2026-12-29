@@ -18,13 +18,16 @@ import train
 
 
 def replay(view):
-    history = score.collect(['norm'], (2014, 2019), view=view)
-    other = score.collect(['norm'], (2014, 2019), view=view, other=True)
+    history = score.collect(['norm'], (2014, 2019), view=view, extra_inputs=trial.ADAPTIVE_INPUTS)
+    other = score.collect(['norm'], (2014, 2019), view=view, other=True, extra_inputs=trial.ADAPTIVE_INPUTS)
     index = np.argsort(np.r_[history['minute'], other['minute']], kind='stable')
     d = {k: np.concatenate((v, other[k]))[index] for k, v in history.items()
          if k in other and k != 'prob'}
     d['prob'] = history['prob']
-    point, q = trial.adjusted(d, trial.clock_correction(history, d))
+    bias = trial.clock_correction(history, d)
+    point, q = trial.adjusted(d, bias)
+    updated, ranges = trial.adjusted(d, bias, adaptive=True)
+    np.testing.assert_array_equal(q[:, 1:], ranges[:, 1:])
     chances = [score.below(q[:, j], d['prob'], d['tail'], -100.) for j in range(8)]
     p = trial.window_chance(dict(d, q=q), -100., chances)
     n = len(index)
@@ -34,7 +37,8 @@ def replay(view):
     rows = np.column_stack([d['minute'], d['kind'], d['level'], d['driver_now'], d['level_error'],
                             ages*5, d['new'], d['last'], d['ref'][:, 1], d['ref'][:, 3],
                             d['q'].reshape(n, 56), d['tail'], d['y'], point, q[:, 0, 5], p, np.arange(n),
-                            d['arrived'], d['view']])
+                            d['arrived'], d['view'], *(d[k] for k in trial.ADAPTIVE_INPUTS),
+                            updated, ranges[:, 0]])
     with tempfile.TemporaryDirectory() as temp:
         out = Path(temp)/'trial.f64'
         rows.astype('=f8', copy=False).tofile(out)

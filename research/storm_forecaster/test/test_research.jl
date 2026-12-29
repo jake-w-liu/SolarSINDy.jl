@@ -1,6 +1,30 @@
 using Test, Dates
 research = isempty(ARGS) ? dirname(@__DIR__) : abspath(only(ARGS))
 include(joinpath(research, "build_table.jl"))
+include(joinpath(research, "storm_trial.jl"))
+@testset "Bounded pressure response and missing Dst hours" begin
+    # At the severe threshold the normal density is 1/sqrt(2π).
+    q = repeat(10 .* collect(StormTrial.GRID) .- 100, 1, 8)
+    base = fill(-100., 8)
+    wind = fill(-100., 7)
+    start = StormTrial.Start(-50., 2., 1., (10, 10, 10, 0))
+    run(s, xs) = StormTrial.adaptive(s, base, q, wind, xs)
+    points, first = run(start, (1, 3, 2, NaN, NaN))
+    @test points[1:4] == base[1:4]
+    # Float64 roundoff in reconstructing the lower scale from the quantiles.
+    @test points[7] ≈ -100 - 10*7/25/sqrt(2π) atol=1e-12
+    @test points[8] == points[7]
+    @test first == q[:, 1]
+    @test run(start, (NaN, 3, 2, 0, 0))[1] == base
+    late = StormTrial.Start(-50., 0., 0., (10, 10, 10, 239))
+    points, first = run(late, (NaN, NaN, NaN, 6., 1.))
+    @test points[[1, 7, 8]] == [-101., -100.5, -101.]
+    @test first[4] == -101.
+    @test first[6] ≈ -101 + sqrt(103)*StormTrial.GRID[6] atol=1e-12
+    @test_throws DimensionMismatch run(start, (1, 2, 3))
+    q[2, 1] = q[1, 1]
+    @test_throws ArgumentError run(start, (1, 2, 3, 4, 5))
+end
 @testset "No future samples in the research tables" begin
     @testset "Calendar maturity" begin
         @test FIRST_TEST_HOUR == 219144

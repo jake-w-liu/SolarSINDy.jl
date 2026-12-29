@@ -4,6 +4,7 @@ Run with STORM_HOME set after the ordinary and three exclusion fits. Allow a min
 These are selection diagnostics. The decisions in score.py and score_lost.py
 still use the full samples, including the tiny, overlapping outage cells.
 """
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -109,21 +110,68 @@ def stronger_driving(name, d, point, h, paired):
               'original/trial/alternative/best', *np.round([*rms[:2], changed, rms[2:].min()], 5))
 
 
-def received():
-    d = score.collect(['norm'], (2014, 2019), view=1)
-    point, _ = trial.adjusted(d, trial.clock_correction(d, d))
+def pressure_checks(d, bias, point, paired):
+    """Keep the previous trial as the control on exactly the same hours."""
+    previous, _ = trial.adjusted(d, bias)
+    before = dict(d, new=previous)
+    years = score.calendar_year(d['t'])
+    y = d['y'][:, 6]
+    select = paired & np.isfinite(y)
+    for name, mask in [('2014-16', years < 2017), ('2017-19', years >= 2017),
+                       ('recovery', (d['level'] <= -50) & (y > d['level']+5)),
+                       ('observed <= -100', y <= -100), ('observed <= -150', y <= -150)]:
+        use = select & mask
+        changed = use & (point[:, 6] != previous[:, 6])
+        for tag, take in [('all', use), ('changed', changed)]:
+            if take.any():
+                e = errors(before, point, 7)[take, :2]
+                print(name, tag, len(e), '7 h previous/adaptive', *np.round(np.sqrt(np.mean(e**2, 0)), 5))
+    describe('previous vs adaptive, observed <= -150', before, point, 7,
+             select & (y <= -150), True)
+
+
+def delayed_dst():
+    """Check coverage and interval score together for each archive delay."""
+    d = score.collect(['norm'], (2014, 2019), view=0, other=True, extra_inputs=trial.ADAPTIVE_INPUTS)
+    # Archive issues have no quiet station correction.
+    bias = np.zeros_like(d['y'])
+    prior, q0 = trial.adjusted(d, bias)
+    updated, q1 = trial.adjusted(d, bias, adaptive=True)
+    y = d['y'][:, 0]
+    for name, group in score_lost.groups(d):
+        if not name.startswith('hourly Dst late'):
+            continue
+        take = group & np.isfinite(y) & np.isfinite(d['last']) & np.isfinite(d['ref'][:, :, 0]).all(1)
+        if not take.any():
+            continue
+        obs = y[take]
+        for method, point, q in [('previous', prior, q0), ('adaptive', updated, q1)]:
+            lo, hi = np.clip(q[take, 0][:, [1, 5]], -2000., 100.).T
+            loss = hi-lo + 20*(np.maximum(lo-obs, 0.) + np.maximum(obs-hi, 0.))
+            print(name, method, 'first hour', int(((lo <= obs) & (obs <= hi)).sum()), '/', len(obs),
+                  'RMSE', np.sqrt(np.mean((point[take, 0]-obs)**2)), 'width', (hi-lo).mean(),
+                  'interval score', loss.mean())
+
+
+def received(*, adaptive=False):
+    extra = trial.ADAPTIVE_INPUTS if adaptive else ()
+    d = score.collect(['norm'], (2014, 2019), view=1, extra_inputs=extra)
+    bias = trial.clock_correction(d, d)
+    point, _ = trial.adjusted(d, bias, adaptive=adaptive)
     train.require_assessment(int(Path(score.OLD+'.last_hour').read_text()))
     old = pd.read_pickle(score.OLD)
     for h in (6, 7):
         paired = matched(d['t'], old, h)
+        if adaptive and h == 7:
+            pressure_checks(d, bias, point, paired)
         describe('severe, full hour', d, point, h, paired & (d['y'][:, h-1] <= -100), True)
         stronger_driving('hourly', d, point, h, paired)
-    other = score.collect(['norm'], (2014, 2019), view=1, other=True)
-    point, _ = trial.adjusted(other, trial.clock_correction(d, other))
+    other = score.collect(['norm'], (2014, 2019), view=1, other=True, extra_inputs=extra)
+    point, _ = trial.adjusted(other, trial.clock_correction(d, other), adaptive=adaptive)
     between = (other['kind'] == 0) & (other['y'][:, 6] <= -100)
     describe('severe, between', other, point, 7, between, True)
     stronger_driving('between', other, point, 7, other['kind'] == 0)
-    no_clock, _ = trial.adjusted(other, np.zeros((len(point), 7)))
+    no_clock, _ = trial.adjusted(other, np.zeros((len(point), 7)), adaptive=adaptive)
     describe('severe, between without clock', other, no_clock, 7, between, True)
     groups = dict(score_lost.groups(other))
     storm = other['level'] <= -50
@@ -158,13 +206,14 @@ def warning_weights():
               int((diff.sum()-diff < 0).sum()), '/', len(diff))
 
 
-def exclusions():
+def exclusions(*, adaptive=False):
     # Excluded periods are discontinuous. Do not use a mixed history of
     # training and test residuals to estimate the clock adjustment.
+    extra = trial.ADAPTIVE_INPUTS if adaptive else ()
     for fit in ('ext200', 'ext100', 'extw10'):
         for view in (0, 1):
-            d = score.collect([fit], (1995, 2019), view=view)
-            point, _ = trial.adjusted(d, np.zeros((len(d['t']), 7)))
+            d = score.collect([fit], (1995, 2019), view=view, extra_inputs=extra)
+            point, _ = trial.adjusted(d, np.zeros((len(d['t']), 7)), adaptive=adaptive)
             for h in range(1, 8):
                 e = errors(d, point, h)
                 e = e[np.isfinite(e).all(1)]
@@ -174,8 +223,13 @@ def exclusions():
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--adaptive', action='store_true', help='test delayed Dst and pressure corrections')
+    args = parser.parse_args()
     if train.post2019_allowed():
         raise ValueError("this experiment requires a sealed later assessment")
-    received()
+    received(adaptive=args.adaptive)
+    if args.adaptive:
+        delayed_dst()
     warning_weights()
-    exclusions()
+    exclusions(adaptive=args.adaptive)

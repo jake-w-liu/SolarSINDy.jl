@@ -28,7 +28,7 @@ function outages(r, earlier)
                                                             b.hour, b.level_error), earlier.issue))
 end
 
-function paired_storms(folder; record=nothing)
+function paired_storms(folder; record=nothing, adaptive=false)
     allow_post2019() && error("keep the later assessment sealed")
     require_assessment(FIRST_TEST_HOUR-1)
     root = ENV["STORM_HOME"]
@@ -64,6 +64,8 @@ function paired_storms(folder; record=nothing)
     run_fit = SF.WindRun(m.equation, received.late)
     run_ref = SF.WindRun(SF.DEFAULT_EQUATION, received.late)
     ws, ref_ws = SF.Workspace(), SF.Workspace()
+    names = SF.input_name_lists()[2]
+    extra = map(name -> only(findall(==(name), names)), StormTrial.ADAPTIVE_INPUTS)
     R, last = zeros(7, 4, 1), zeros(1)
     sums, covered = zeros(7, 7, length(SCENARIOS)), zeros(Int, 7, length(SCENARIOS))
     n = 0
@@ -90,14 +92,21 @@ function paired_storms(folder; record=nothing)
             # No prior daily errors in this isolated-issue stress test.
             trial = StormTrial.points(start, vcat(f.hourly, f.lowest), last[1], R[:, 2, 1], zeros(7))
             high = f.high[1:7]
+            low = f.low[1:7]
             high[1] = min(100., high[1] + StormTrial.upper_margin(start, f.median[1]))
+            if adaptive
+                q = hcat((dist.values for dist in f.distributions)...)
+                measurements = map(k -> ws.inputs.values[k], extra)
+                trial, first_range = StormTrial.adaptive(start, trial, q, R[:, 2, 1], measurements)
+                low[1], high[1] = max(-2000., first_range[2]), min(100., first_range[6])
+            end
             predictions = hcat(f.hourly, trial[1:7], fill(last[1], 7), R[:, :, 1])
             all(isfinite, predictions) || error("nonfinite forecast at row $i")
             if !isnothing(record)
                 record(r.issue, j, start, predictions, truth)
             end
             sums[:, :, j] .+= (predictions .- truth).^2
-            covered[:, j] .+= f.low[1:7] .<= truth .<= high
+            covered[:, j] .+= low .<= truth .<= high
         end
         n += paired
     end
@@ -110,4 +119,8 @@ function paired_storms(folder; record=nothing)
     end
 end
 
-abspath(PROGRAM_FILE) == @__FILE__() && paired_storms(only(ARGS))
+if abspath(PROGRAM_FILE) == @__FILE__()
+    adaptive = length(ARGS) == 2 && ARGS[2] == "--adaptive"
+    length(ARGS) == 1 || adaptive || error("usage: check_outages.jl MODEL_FOLDER [--adaptive]")
+    paired_storms(ARGS[1]; adaptive)
+end

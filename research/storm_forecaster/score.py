@@ -47,7 +47,7 @@ def masks(folder):
     train, test, *_ = split_masks(folder)
     return train, test
 
-def collect(runs, years, view=VIEW, other=False):
+def collect(runs, years, view=VIEW, other=False, *, extra_inputs=()):
     """Full hours, or between-hour and lost-data rows. All seven targets must mature by the selected end year."""
     if years[0] > years[1] or view not in (0, 1):
         raise ValueError('invalid assessment years or view')
@@ -102,7 +102,9 @@ def collect(runs, years, view=VIEW, other=False):
                  level=np.array(arr(f + 'level.f32', np.float32)[rows], float),
                  ref=np.array(arr(f + 'references.f32', np.float32).reshape(-1, 4, 7)[rows], float),
                  last=np.array(arr(f + 'persistence.f32', np.float32)[rows], float))
-        for n in (*KNOWN, 'field_age', 'plasma_age', 'index_age', 'dst_age', 'level_error'):
+        for n in (*KNOWN, 'field_age', 'plasma_age', 'index_age', 'dst_age', 'level_error', *extra_inputs):
+            if n in p:
+                raise ValueError(f'duplicate or reserved input name {n}')
             p[n] = np.array(X[rows, names.index(n)], float)
         if not other:
             p.update(nominal_nt=nominal, gap_nt=gap)

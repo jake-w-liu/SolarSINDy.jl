@@ -78,6 +78,57 @@ function upper_margin(s::Start, median::Real)
            s.error > 0 && median > -30 ? 1.0 : 0.0
 end
 
+const ADAPTIVE_INPUTS = ("p_15", "p_30b", "p_60b", "offset", "mean_offset")
+const GRID = (-2.3263478740408408, -1.6448536269514722, -0.6744897501960817, 0.,
+               0.6744897501960817, 1.6448536269514722, 2.3263478740408408)
+
+"""
+Apply the optional pressure and late-Dst trial after `points`. Supply the original
+seven-by-eight quantile matrix in nT. Return points and the seven first-hour
+quantiles, including the original upper margin. Ages are minutes. The three
+pressure inputs are means of sqrt(nPa), then two offsets in nT.
+"""
+function adaptive(s::Start, point, q, obrien, measurements)
+    length(point) == 8 && size(q) == (7, 8) && length(obrien) == 7 && length(measurements) == 5 ||
+        throw(DimensionMismatch("unexpected adaptive trial dimensions"))
+    all(isfinite, point) && all(isfinite, q) && all(isfinite, obrien) &&
+        all(>(0), diff(q; dims=1)) || throw(ArgumentError("invalid adaptive trial input"))
+    out, first = Float64.(point), Float64.(q[:, 1])
+    field, plasma, index, dst = s.ages
+    r1, r2, r3, offset, mean_offset = Float64.(measurements)
+    hours = fld(dst, 60)
+    if iszero(s.error) && 0 <= index <= 10 && hours >= 1
+        lag = min(hours, 6)
+        drift = isfinite(offset) && isfinite(mean_offset) ? (mean_offset-offset)*(lag-1)/10 : 0.
+        for h in 1:7
+            share = s.level > -50 ? clamp((-50-out[h])/100, 0., .5) : 0.
+            out[h] += share*(obrien[h]-out[h]) + drift*(13-h)/12
+            width = hypot(q[h, 1]-q[4, 1], GRID[h]*sqrt(lag))
+            first[h] = q[4, 1] + drift + sign(GRID[h])*width
+        end
+    elseif !iszero(upper_margin(s, q[4, 1]))
+        for k in 5:7
+            first[k] += (q[k, 1]-q[4, 1])/(q[6, 1]-q[4, 1])
+        end
+    end
+    if s.level <= -50 && s.driver >= 2 && 0 <= field <= 10 && 0 <= plasma <= 10 &&
+       all(x -> isfinite(x) && x >= 0, (r1, r2, r3))
+        pressure = ((r1+r2+2r3)/4)^2
+        ref = SF.PRESSURE_REFERENCE_NPA
+        weight = (pressure^2-ref^2)/(pressure^2+ref^2)
+        for h in 5:7
+            scale = (q[4, h]-q[2, h])/GRID[6]
+            z = (-100-q[4, h])/scale
+            out[h] -= (h-4)/3 * weight * scale * exp(-z*z/2)/sqrt(2pi)
+        end
+    end
+    all(isfinite, out) && all(isfinite, first) && all(>(0), diff(first)) ||
+        throw(ArgumentError("invalid adaptive forecast or collapsed quantiles"))
+    clamp!(out, SF.LOWEST_DST_NT, SF.HIGHEST_DST_NT)
+    out[end] = minimum(out)
+    return out, first
+end
+
 "Probability for the minimum with Burton's seven predicted-wind forecasts in nT."
 function chance(distributions, burton, x::Real)
     length(distributions) == 8 && length(burton) == 7 ||

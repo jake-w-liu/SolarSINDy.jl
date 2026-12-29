@@ -20,10 +20,80 @@ def inputs(n):
         d[name] = np.zeros(n)
     for name in ('field_age', 'plasma_age', 'index_age', 'level_error', 'view'):
         d[name] = np.ones(n)
+    for name in ('p_15', 'p_30b', 'p_60b', 'offset', 'mean_offset'):
+        d[name] = np.full(n, np.nan)
     return d
 
 
 class Trial(unittest.TestCase):
+    def test_pressure_sign_horizon_and_missing_measurements(self):
+        d = inputs(8)
+        d['level'][:] = -50
+        d['driver_now'][:] = 2
+        d['new'][:] = -100
+        d['q'] = 10*d['q'] - 100
+        d['ref'][:, 1] = -100
+        # The three root-pressure windows last 15, 15 and 30 minutes.
+        # Their means of 1, 3 and 2 give P=4 and weight (16-9)/(16+9).
+        d['p_15'][:] = 1.
+        d['p_30b'][:] = 3.
+        d['p_60b'][:] = 2.
+        d['p_30b'][1] = d['p_60b'][1] = 1.
+        d['p_15'][2] = np.nan
+        d['field_age'][3] = d['plasma_age'][4] = 3
+        d['driver_now'][5] = 1.99
+        d['level'][6] = -49.99
+        d['p_60b'][7] = -1.
+        original, ranges = trial.adjusted(d, np.zeros((8, 7)))
+        point, q = trial.adjusted(d, np.zeros((8, 7)), adaptive=True)
+        expected = original.copy()
+        # At the threshold the Gaussian density is 1/sqrt(2*pi).
+        ramp = np.array([1/3, 2/3, 1.])*10/np.sqrt(2*np.pi)
+        expected[0, 4:7] -= 7/25*ramp
+        expected[0, 7] = expected[0, 6]
+        expected[1, 4:7] += 8/10*ramp
+        np.testing.assert_allclose(point, expected, rtol=0, atol=1e-12)
+        np.testing.assert_array_equal(q, ranges)
+        np.testing.assert_array_equal(d['new'], original)
+
+    def test_old_offset_and_uncertainty_in_actual_hours(self):
+        d = inputs(6)
+        d['level_error'][:] = 0
+        d['dst_age'][:] = [11, 12, 59, 72, 72, 72]
+        d['offset'][:] = 7.
+        d['mean_offset'][:] = 2.
+        d['index_age'][4] = 3
+        d['level_error'][5] = 1.
+        point, q = trial.adjusted(d, np.zeros((6, 7)), adaptive=True)
+        # Four hours old gives 30% shrinkage. The last lead gets half.
+        np.testing.assert_allclose(point[:, 0], [0, 0, -1.5, -2.5, 0, 0], atol=1e-12, rtol=0)
+        np.testing.assert_array_equal(point[:, 6], point[:, 0]/2)
+        np.testing.assert_array_equal(point[:, 7], point[:, 0])
+        # A 1 nT standard deviation combined with four 1 nT increments.
+        np.testing.assert_allclose(q[2, 0], -1.5+np.sqrt(5)*ndtri(d['prob']), rtol=1e-12)
+        np.testing.assert_array_equal(q[[0, 4, 5]], d['q'][[0, 4, 5]])
+        np.testing.assert_array_equal(q[:, 1:], d['q'][:, 1:])
+        self.assertTrue((np.diff(q, axis=2) > 0).all())
+
+    def test_uncertain_onset_uses_only_available_inputs(self):
+        d = inputs(3)
+        d['dst_age'][:] = 48
+        d['level_error'][:] = 0
+        d['level'][1] = -50
+        d['new'][:] = [-30, -50, -75, -100, -200, -300, -400, -400]
+        d['ref'][:, 1] = -40.
+        d['index_age'][2] = 1440
+        p, q = trial.adjusted(d, np.zeros((3, 7)), adaptive=True)
+        np.testing.assert_array_equal(p[0], [-30, -50, -66.25, -70, -120, -170, -220, -400])
+        np.testing.assert_array_equal(p[1:], d['new'][1:])
+        d.update(y=np.full((3, 7), -500.), kind=np.arange(3), view=np.zeros(3))
+        repeated = trial.adjusted(d, np.zeros((3, 7)), adaptive=True)
+        np.testing.assert_array_equal(p, repeated[0])
+        np.testing.assert_array_equal(q, repeated[1])
+        d['p_60b'] = np.ones(1)
+        with self.assertRaises(ValueError):
+            trial.adjusted(d, np.zeros((3, 7)), adaptive=True)
+
     def test_clock_maturity_and_interpolation(self):
         # At 00:15 take 3/4 of the midnight estimate and 1/4 of 01:00.
         # An earlier day outside the window and outcomes of this day cannot contribute.
