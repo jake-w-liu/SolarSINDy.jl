@@ -149,7 +149,7 @@ station = S.load_station_model(path)
 f = S.forecast(model, history, issue; known=limits, station_model=station)
 ```
 
-The field must be unavailable and the plasma must be unavailable or at least five
+For the station model alone the field must be unavailable and the plasma unavailable or at least five
 days old. A field reading expires after two days. The service reports a missing
 stream as 7,200 minutes old. The index must be at most ten minutes old, with a
 positive station error estimate and complete inputs. Otherwise
@@ -157,6 +157,27 @@ the fitted storm model keeps its original points. When the correction applies, i
 also lower the forecast minimum. The intervals, odds and six later hourly forecasts
 are unchanged. The forecast identity records the selected station model. This option
 is experimental and disabled by default.
+
+### Station estimates with a delayed field or strong driving
+
+The experimental option `station_response=true` requires an index at most
+ten minutes old. With a positive station error it uses two point corrections.
+
+- If a `station_model` is supplied and the field is more than seven hours late,
+  a level above −50 nT allows the first hour to use an equal blend of the two
+  forecasts. Complete wind loss still gives the station model full weight.
+- At or below −50 nT, driving of at least 2 mV/m and field and plasma ages up to
+  ten minutes allow a pressure correction at hours five through seven. This
+  calculation uses the nominal interval even when the range controller is active.
+
+With a zero-error index and hourly Dst at least an hour late, the option can
+also adjust a predicted storm onset. When the starting level is above −50 nT
+and an hourly point falls below −50 nT, the second equation with predicted
+driving gets up to half the weight at that lead.
+
+These rules can lower the predicted minimum. They leave the uncertainty
+intervals and storm probabilities unchanged. The option defaults to false. When enabled,
+the fitted model adds `+station-response` to the forecast identity.
 
 ### Weak driving during a long plasma outage
 

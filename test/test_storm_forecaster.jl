@@ -1156,6 +1156,122 @@ end
     end
 end
 
+@testset "Predicted crossing while hourly Dst is delayed" begin
+    pts = [-20.,-50.,-60.,-75.,-90.,-100.,-120.,-125.]
+    @test SF.predicted_crossing(pts,-49.,0.,(5,5,10,60))
+    for args in ((-50.,0.,(5,5,10,60)),(-49.,2.,(5,5,10,60)),(-49.,0.,(5,5,11,60)),(-49.,0.,(5,5,10,59)))
+        @test !SF.predicted_crossing(pts,args...)
+    end
+    @test !SF.predicted_crossing([fill(-40.,7); -90.],-20.,0.,(5,5,5,60))
+    mixed = SF.mix_crossing!(copy(pts),fill(-150.,7))
+    @test mixed ≈ [-20.,-50.,-69.,-93.75,-114.,-125.,-135.,-135.]
+    @test_throws DimensionMismatch SF.mix_crossing!(copy(pts),zeros(6))
+    @test_throws ArgumentError SF.mix_crossing!(copy(pts),fill(NaN,7))
+    w = SF.WindWindow()
+    now = SF.PresentWind(3.,2.,2.,0,0.,SF.WINDOW_BINS+1)
+    for bad in (zeros(6),fill(-1.,7),fill(Inf,7))
+        @test_throws ArgumentError SF.run_second!(zeros(8),w,now,-40.;driving=bad)
+    end
+    # Uniform driving and pressure give the analytic constant-forcing solution.
+    tau = 2.4exp(9.74/(4.69+3))
+    eq = -4.4*(3-.49)*tau
+    p = 7.26sqrt(2.)-11
+    exact = [sum(k->eq+(-40-p-eq)*exp(-k/(12tau))+p,12j-11:12j)/12 for j in 1:7]
+    @test SF.run_second!(zeros(8),w,now,-40.;driving=fill(3.,7))[1:7] ≈ exact
+
+    t = 18 * 1440
+    h = constant_history() do x
+        x.bz[t÷5-36:end] .= -35.
+        x.b[t÷5-36:end] .= 36.
+        x.v[t÷5-36:end] .= 700.
+    end
+    k = SF.known_at(t; dst_delay_hours=4, index_delay=0)
+    m = SF.load_storm_model(joinpath(@__DIR__,"..","deploy","storm_forecaster"))
+    a = SF.forecast(m,h,t; known=k)
+    b = SF.forecast(m,h,t; known=k,station_response=true)
+    @test a.level > -50 && minimum(a.hourly) < -50
+    @test a.hourly != b.hourly && a.odds==b.odds && a.low==b.low && a.high==b.high
+    @test b.lowest==min(a.lowest,minimum(b.hourly))
+    h.dst[k.hour+2:end] .= -210.
+    h.bz[k.field+1:end] .= 80.
+    h.v[k.plasma+1:end] .= 4000.
+    @test same(b,SF.forecast(m,h,t;known=k,station_response=true))
+end
+
+@testset "Station response to delayed field and strong forcing" begin
+    m = SF.load_storm_model(joinpath(@__DIR__, "..", "deploy", "storm_forecaster"))
+    t = 18 * 1440
+    h = constant_history()
+    fit = SF.StationModel(DateTime(2014), 200, [-10.;zeros(14)])
+    for (field, index, error, change) in ((420,10,2.,false), (425,10,2.,true), (7200,5,2.,true),
+                                         (425,15,2.,false), (425,5,0.,false))
+        limits = SF.known_at(t; wind_delay=field, plasma_delay=5, index_delay=index, level_error=error)
+        a = SF.forecast(m,h,t; known=limits, station_model=fit)
+        b = SF.forecast(m,h,t; known=limits, station_model=fit, station_response=true)
+        @test b.identity == a.identity * "+station-response"
+        @test b.hourly[1] == (change ? (a.hourly[1]+(a.level-10))/2 : a.hourly[1])
+        @test a.hourly[2:end] == b.hourly[2:end]
+        @test b.lowest == min(a.lowest,b.hourly[1])
+        @test a.odds==b.odds && a.low==b.low && a.high==b.high
+    end
+    # During a complete outage the station model stays at full weight.
+    limits = SF.known_at(t; wind_delay=7200, level_error=2.)
+    @test SF.forecast(m,h,t; known=limits,station_model=fit,station_response=true).hourly[1] == -24.
+    @test SF.station_driving(-50.,2.,2.,(10,10,10,60))
+    for args in ((-49.,2.,2.,(5,5,5,60)),(-51.,1.,2.,(5,5,5,60)),(-51.,3.,0.,(5,5,5,60)),
+                 (-51.,3.,NaN,(5,5,5,60)),(-80.,2.,1.,(11,5,5,60)),(-80.,2.,1.,(5,11,5,60)),
+                 (-80.,2.,1.,(5,5,11,60)))
+        @test !SF.station_driving(args...)
+    end
+    @test !SF.station_driving(-80.,Inf,2.,(5,5,5,60))
+    @test !SF.station_driving(-Inf,3.,2.,(5,5,5,60))
+    @test_throws DimensionMismatch SF.station_pressure!(zeros(7),5,.5,-100.,-110.)
+    @test_throws ArgumentError SF.station_pressure!(fill(Inf,8),5,.5,-100.,-110.)
+    @test SF.station_pressure_weight(NaN,2.,3.) == 0.
+    @test SF.station_pressure_weight(2.,2.,2.) ≈ 7/25
+    @test SF.station_pressure_weight(1.,1.,1.) ≈ -.8
+    point = fill(-100.,8)
+    for j in 5:7
+        SF.station_pressure!(point,j,.6,-100., -100. - 10*1.6448536269514722)
+        @test point[j] ≈ -100 - (j-4)*2/sqrt(2pi)
+        @test point[8] == point[j]
+    end
+    @test_throws ArgumentError SF.station_pressure!(point,7,.5,-100.,-100.)
+    @test_throws ArgumentError SF.station_pressure!(point,4,.5,-100.,-110.)
+
+    storm = constant_history() do x
+        x.dst .= -88.
+        x.index .= -94.
+        x.bz .= -8.
+        x.b .= 9.
+        x.p .= 4.
+    end
+    k = SF.known_at(t; level_error=3.)
+    base = SF.forecast(m,storm,t; known=k)
+    amended = SF.forecast(m,storm,t; known=k,station_response=true)
+    @test amended.hourly[1:4]==base.hourly[1:4]
+    @test amended.odds==base.odds && amended.low==base.low && amended.high==base.high
+    @test amended.equation==base.equation && amended.lowest==min(base.lowest,minimum(amended.hourly))
+    for j in 5:7
+        scale = (base.median[j]-base.low[j])/1.6448536269514722
+        shift = (j-4)/3*(7/25)*scale*exp(-.5*((-100-base.median[j])/scale)^2)/sqrt(2pi)
+        @test amended.hourly[j] ≈ base.hourly[j]-shift
+        @test amended.hourly[j] < base.hourly[j]
+    end
+    wider = SF.forecast(m,storm,t; known=k,widths=fill(1.5,8),station_response=true)
+    @test wider.hourly==amended.hourly && wider.low!=amended.low
+    k0 = SF.known_at(t)
+    @test SF.forecast(m,storm,t;known=k0,station_response=true).hourly == SF.forecast(m,storm,t;known=k0).hourly
+    stale = SF.known_at(t; wind_delay=425,level_error=3.)
+    @test SF.forecast(m,storm,t;known=stale,station_model=fit,station_response=true).hourly ==
+          SF.forecast(m,storm,t;known=stale).hourly
+    storm.p[k.plasma+1:end] .= 100.
+    storm.bz[k.field+1:end] .= 80.
+    @test same(amended,SF.forecast(m,storm,t; known=k,station_response=true))
+    fallback = SF.equation_only_model()
+    @test same(SF.forecast(fallback,h,t;known=k),SF.forecast(fallback,h,t;known=k,station_response=true))
+end
+
 @testset "Station model for the first hour without either wind feed" begin
     mktempdir() do dir
         small_model(dir)

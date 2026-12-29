@@ -55,13 +55,15 @@ end
             minute(instant)/60,f(12),f(13),f(3),f(4))
 end
 
-"Replace the first point when a fresh station estimate is the only timely measurement."
-function station_point!(point, model::StationModel, instant, level, ages, x, cols=model.columns)
+"Use a fresh station estimate alone in an outage or, optionally, in a blend during a delay."
+function station_point!(point, model::StationModel, instant, level, ages, x, cols=model.columns; partial=false)
     instant >= model.available || throw(ArgumentError("station fit is unavailable at this issue"))
     field,plasma,index,_ = ages
     # A missing stream is reported as 7200 minutes. The final usable
     # plasma bin can be 7200–7204 minutes old between five-minute ticks.
-    field==5 * AGE_LIMIT_BINS && plasma>=5 * AGE_LIMIT_BINS && 0<=index<=10 || return false
+    lost = field==5 * AGE_LIMIT_BINS && plasma>=5 * AGE_LIMIT_BINS
+    delay = partial && field>60*FORECAST_HOURS && Float32(level)>-50f0
+    (lost || delay) && 0<=index<=10 || return false
     length(point)==TARGET_COUNT || throw(DimensionMismatch("expected seven hours and their minimum"))
     z = station_features(level,instant,x,cols)
     # With no station estimate, missing history or missing calendar inputs,
@@ -69,7 +71,43 @@ function station_point!(point, model::StationModel, instant, level, ages, x, col
     all(isfinite,z) && z[10]>0 || return false
     prediction = z[2] + sum(k->z[k]*model.coefficients[k],eachindex(z))
     isfinite(prediction) || throw(ArgumentError("nonfinite station forecast"))
-    point[1] = clamp(prediction,LOWEST_DST_NT,HIGHEST_DST_NT)
+    estimate = clamp(prediction,LOWEST_DST_NT,HIGHEST_DST_NT)
+    point[1] = lost ? estimate : (point[1]+estimate)/2
     point[end] = min(point[end],point[1])
     return true
+end
+
+# In a storm driven by recent wind, pressure changes the estimated depth
+# near the severe threshold. The three inputs are successive root-pressure
+# means covering 15, 15 and 30 minutes, in the precision used by the fit.
+@inline function station_driving(level, driver, error, ages)
+    field, plasma, index, _ = ages
+    return 0 < error < Inf && -Inf < Float32(level) <= -50f0 && 2f0 <= Float32(driver) < Inf &&
+           0 <= field <= 10 && 0 <= plasma <= 10 && 0 <= index <= 10
+end
+
+function station_pressure_weight(a, b, c)
+    all(x -> isfinite(x) && x >= 0, (a,b,c)) || return 0.
+    root = (Float64(Float32(a)) + Float64(Float32(b)) + 2 * Float64(Float32(c))) / 4
+    relative = root^2 / PRESSURE_REFERENCE_NPA
+    isfinite(relative) || throw(ArgumentError("invalid station pressure"))
+    return (relative^2 - 1) / (relative^2 + 1)
+end
+function station_pressure_weight(w::WindWindow)
+    p = w.root_p
+    return station_pressure_weight(trailing_mean(p,3), trailing_mean(p,3,3), trailing_mean(p,6,6))
+end
+
+"Point adjustment at hours five to seven using the nominal lower half of the fitted interval."
+function station_pressure!(point, hour, weight, middle, low)
+    length(point)==TARGET_COUNT || throw(DimensionMismatch("expected seven hours and their minimum"))
+    5 <= hour <= 7 && -1 <= weight <= 1 || throw(ArgumentError("invalid pressure adjustment"))
+    isfinite(point[hour]) && isfinite(point[end]) || throw(ArgumentError("invalid original storm forecast"))
+    scale = (middle-low)/1.6448536269514722
+    isfinite(middle) && 0 < scale < Inf || throw(ArgumentError("invalid pressure interval"))
+    z = (-100-middle)/scale
+    shift = ((hour-4)/3) * weight * scale * exp(-z*z/2) / sqrt(2pi)
+    point[hour] = clamp(point[hour]-shift, LOWEST_DST_NT, HIGHEST_DST_NT)
+    point[end] = min(point[end], point[hour])
+    return point
 end

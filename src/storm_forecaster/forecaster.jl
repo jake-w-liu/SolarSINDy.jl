@@ -255,7 +255,7 @@ function dst_lag_distribution(d::ErrorDistribution, lag::Integer, offset, mean_o
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
@@ -278,6 +278,14 @@ most ten minutes old. Only quantiles above the lowest knot are recalibrated,
 and only if that knot is above −50 nT. Storm probabilities and point forecasts
 remain unchanged. The identity gains the suffix `+dst-lag`.
 
+With `station_response=true`, a fitted model can adjust points for hours five to
+seven using recent pressure during strong driving and a fresh station estimate.
+With a `station_model` it also blends the first hour when the field is more than
+seven hours late and the station level exceeds −50 nT. With a fresh zero-error
+index and late hourly Dst, a predicted crossing of −50 nT can instead give the
+second equation a share at that lead. This experimental option leaves ranges
+and probabilities unchanged.
+
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. Only its point and, if lower, the minimum
 change. Probabilities and intervals retain their independently trained values.
@@ -285,14 +293,14 @@ Use a model available by the time of issue. A missing station input leaves the p
 """
 function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
-                  station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false)
+                  station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known); predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
-                           station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false)
+                           station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false)
     length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
@@ -357,12 +365,36 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             mix_relaxation!(value,burton_relaxing(ws.window,s.now,s.level))
         end
     end
+    response = station_response && !isempty(m.quantiles) && !isempty(m.corrections)
+    if response && isfinite(s.storm.level) && predicted_crossing(value,s.level,s.known.level_error,ages)
+        # Use the measured level and predicted hourly driving, as in the
+        # independent historical reference. Keep the original second run.
+        driving = [isfinite(e) ? e : QUIET_FIELD_MV_M for e in ws.hours]
+        reference = run_second!(similar(ws.second), ws.window, s.now, s.level; driving)
+        mix_crossing!(value,reference)
+    elseif response && isfinite(s.storm.level) &&
+           station_driving(s.level, s.now.driver, s.known.level_error, ages)
+        weight = station_pressure_weight(ws.window)
+        if !iszero(weight)
+            for k in 5:FORECAST_HOURS
+                # Widths from a range controller must never move a point.
+                nominal = distributions[k]
+                if widths[k] != 1
+                    scale = storm_size(k, s.level-present, run[k]-present, ws.runs.spread[k], ws.runs.spread[FORECAST_HOURS])
+                    original = error_distribution(m, x, k, value[k], present, s.level, scale, 1., fitted[k])
+                    nominal = with_added_error(original, uncertain)
+                end
+                station_pressure!(value, k, weight, quantile_of(nominal,.5), quantile_of(nominal,.05))
+            end
+        end
+    end
     instant = h.origin + Minute(s.issue)
     if !isnothing(station_model) && !isempty(m.corrections)
-        station_point!(value,station_model,instant,s.level,ages,x)
+        station_point!(value,station_model,instant,s.level,ages,x; partial=response)
         identity *= "+station-" * station_model.checksum[1:16]
     end
     use_lag && (identity *= "+dst-lag")
+    response && (identity *= "+station-response")
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
 end
 

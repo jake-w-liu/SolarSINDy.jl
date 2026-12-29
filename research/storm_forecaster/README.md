@@ -310,7 +310,7 @@ floor of 0.001. For n examples spanning w distinct seven-day blocks, add n/√w 
 the sum of squared coefficients, including the intercept, to the squared error loss.
 Leave 168 hours after the final training target before the first permitted forecast.
 
-Apply the correction only when the field is unavailable, the plasma is missing or
+The station model alone applies when the field is unavailable, the plasma is missing or
 at least five days old, and the index is at most ten minutes old. The field expires
 after two days. Both missing streams use the age marker of 7,200 minutes. The last
 usable plasma bin can also have an age of 7,200–7,204 minutes before it expires.
@@ -356,6 +356,59 @@ Across all 34, three-hour RMSE fell from 12.940 to 12.537 nT. The strongest
 reference scored 12.601 nT. The one-, two- and seven-hour comparisons still
 failed. Repeating one storm at several delays does not supply independent events.
 Keep this correction off by default.
+
+### Station response during delays and storms
+
+The additional `station_response=true` option works in the Julia API and in
+`default` and `recovery` replays. The other modes already adjust the same points.
+In development, compare the following command with the same call omitting
+`--station-response`. Both runs require the same model, station file and rows.
+
+```sh
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 1 recovery BASELINE_ROOT --station "$STORM_HOME/station.txt" --station-response
+```
+
+The first two rules need a station estimate at most ten minutes old with positive reported
+error. For partial wind loss the first rule needs the station model. If the field
+is more than seven hours old and the current level is above −50 nT, average the
+first-hour station forecast and the original point. Excluding complete outages,
+this changed 1,100 received forecasts in 2014–2019. First-hour RMSE fell from
+3.381 to 3.305 nT. The change was negative in each of the six years. Using the
+same blend during storms added a loss on eight starts and was rejected.
+
+The second rule uses the pressure term from the offline trial. It requires a
+starting level at or below −50 nT, driving of at least 2 mV/m and both wind
+streams at most ten minutes old. Square the past hour's mean root pressure
+to obtain P in nPa. The weight is (P²−9)/(P²+9). At lead h from five to seven,
+use the nominal median m and fifth percentile q to set s = (m−q)/1.64485.
+Subtract (h−4)/3 times the weight times s times the standard normal density at
+(−100−m)/s from the point. Missing pressure leaves the forecast unchanged.
+The nominal range includes the reported station error. A user-supplied width
+does not change the point.
+
+Of 437 full-hour starts affected, seven-hour RMSE fell from 21.586 to 20.844 nT.
+It rose in 2014 and 2017. The 95% weekly bootstrap interval for the pooled
+change included zero. These are development results. Keep the option off by
+default and retain all outage comparisons in the assessment.
+
+Check paired first-hour errors on affected rows and hours five through seven
+on affected ordinary full-hour starts with
+`julia --project="$F/native" "$F/test/check_station_response.jl" norm "$STORM_HOME/station.txt"`.
+It resamples whole weeks 5,000 times.
+
+A third rule applies to a zero-error index up to ten minutes old and hourly
+Dst at least an hour late. If the start is above −50 nT and a lead point
+forecasts a storm below −50 nT, give the O’Brien equation with predicted
+driving one percentage point of weight for each nT below that threshold,
+up to 50%. Use the same relaxing pressure as the reference equation.
+Only 29 archive issues changed. For a four-hour delay, six-hour RMSE on
+636 issues fell from 9.448 to 8.328 nT. Several years showed higher errors
+among the few changed forecasts. All three longer plasma outage losses
+remained. To repeat the archive assessment use
+
+```sh
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 recovery BASELINE_ROOT --station-response --dst-lag --plasma-relaxation
+```
 
 ### Range when hourly Dst is delayed
 

@@ -14,7 +14,14 @@ end
 @inline second_pressure_term(p::Float64) = 7.26 * sqrt(p) - 11.0
 
 "Writes the index [nT] that the second equation gives for the seven forecast hours, and their lowest value, to `out`. `level` is counted from the zero level `zero` of each hour."
-function run_second!(out::Vector{Float64}, w::WindWindow, now::PresentWind, level::Float64, zero::AbstractVector{Float64}=NO_ZERO)
+function run_second!(out::Vector{Float64}, w::WindWindow, now::PresentWind, level::Float64,
+                     zero::AbstractVector{Float64}=NO_ZERO; driving=nothing)
+    length(out)==FORECAST_HOURS+1 && length(zero)==FORECAST_HOURS ||
+        throw(DimensionMismatch("expected seven hours and their minimum"))
+    if !isnothing(driving)
+        length(driving)==FORECAST_HOURS && all(x -> 0 <= x < Inf, driving) ||
+            throw(ArgumentError("expected seven finite nonnegative drivers"))
+    end
     x = level - second_pressure_term(now.arriving_pressure); fill!(out, 0.0)
     @inbounds for k in 1:FORECAST_STEPS
         i = now.first_step + k - 1
@@ -23,13 +30,35 @@ function run_second!(out::Vector{Float64}, w::WindWindow, now::PresentWind, leve
             isfinite(e) || (e = now.driver); isfinite(p) || (p = now.pressure)
         else
             minutes = wind_age(i)
-            e = continued(:relaxing, now.driver, minutes, NO_PRESSURES); p = later_pressure(now.pressure, minutes, false, NO_PRESSURES)
+            e = isnothing(driving) ? continued(:relaxing, now.driver, minutes, NO_PRESSURES) :
+                                      continued(:predicted, now.driver, minutes, driving)
+            p = later_pressure(now.pressure, minutes, false, NO_PRESSURES)
         end
         x = second_step(x, e); out[(k - 1) ÷ STEPS_PER_HOUR + 1] += (x + second_pressure_term(p)) / STEPS_PER_HOUR
     end
     for h in 1:FORECAST_HOURS; out[h] += zero[h]; end
     out[end] = minimum(view(out, 1:FORECAST_HOURS))
     return out
+end
+
+# The ground index is current, but its hourly anchor is delayed. Only a
+# predicted crossing can trigger a blend. No future observation enters.
+@inline function predicted_crossing(point, level, sd, ages)
+    _, _, index, dst = ages
+    return iszero(sd) && 0 <= index <= 10 && dst >= 60 && Float32(level) > -50f0 &&
+           any(k -> point[k] < -50., 1:FORECAST_HOURS)
+end
+
+function mix_crossing!(point, reference)
+    length(point)==FORECAST_HOURS+1 && length(reference)>=FORECAST_HOURS ||
+        throw(DimensionMismatch("expected seven hours and their minimum"))
+    all(isfinite,point) && all(isfinite,reference) || throw(ArgumentError("nonfinite storm forecast"))
+    for k in 1:FORECAST_HOURS
+        share = clamp((-50-point[k])/100, 0., .5)
+        point[k] = clamp(point[k] + share*(reference[k]-point[k]), LOWEST_DST_NT, HIGHEST_DST_NT)
+        point[end] = min(point[end],point[k])
+    end
+    return point
 end
 
 """

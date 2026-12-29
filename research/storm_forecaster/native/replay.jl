@@ -8,10 +8,12 @@ const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","h
 # hours. It cannot supply an uninterrupted history of forecast residuals.
 clock_history(spec, enabled) = enabled && !held(spec)
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
-    (mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag) && allow_post2019() &&
+    station_response && !(mode in (:default,:recovery)) &&
+        error("use station response only with default or recovery")
+    (mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
@@ -84,11 +86,25 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
             end
         end
     end
+    if station_response
+        for j in eachindex(r)
+            if SF.predicted_crossing(@view(point[:,j]),level[j],error_sd[j],ages[j])
+                SF.mix_crossing!(@view(point[:,j]),@view(refs[:,2,j]))
+                continue
+            end
+            SF.station_driving(level[j],driver[j],error_sd[j],ages[j]) || continue
+            weight = SF.station_pressure_weight(sensors[1][j],sensors[2][j],sensors[3][j])
+            iszero(weight) && continue
+            for h in 5:7
+                SF.station_pressure!(@view(point[:,j]),h,weight,q[4,h,j],q[2,h,j])
+            end
+        end
+    end
     if !isnothing(station_model)
         cols = SF.station_columns(names)
         for (j,i) in pairs(r)
             SF.station_point!(@view(point[:,j]),station_model,EPOCH+Minute(issue[j]),
-                              level[j],ages[j],@view(x[:,i]),cols)
+                              level[j],ages[j],@view(x[:,i]),cols; partial=station_response)
         end
     end
     # Preserve the original extrapolation of the lowest knot for every

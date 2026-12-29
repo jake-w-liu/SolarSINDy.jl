@@ -251,6 +251,35 @@ end
 end
 
 include("check_dst_lag.jl")
+include("check_station_response.jl")
+@testset "Paired station errors are sampled by whole week" begin
+    @test_throws ErrorException StationResponseCheck.paired([0,1],[1.,2.],[2.,3.])
+    @test_throws ErrorException StationResponseCheck.paired([0,10080],[NaN,1.],[2.,1.])
+    result = StationResponseCheck.paired([0,10080],[2.,2.],[1.,1.])
+    @test result.n==2 && result.weeks==2 && result.before==2 && result.after==1
+    @test all(isapprox.([-1.,-1.],result.interval))
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed" StationResponseCheck.check("absent","absent")
+    end
+end
+
+@testset "Pressure response matches the independent offline storm calculation" begin
+    start = R.StormTrial.Start(-85.,3.,2.,(5,5,5,60))
+    points = collect(-95.:-1.:-102.)
+    curve = [-132.,-122.,-107.,-98.,-82.,-71.,-55.]
+    q = repeat(curve,1,8)
+    for inputs in ((1.,2.,1.),(3.,2.,3.),(2.,2.,NaN))
+        reference, first = R.StormTrial.adaptive(start,points,q,zeros(7),(inputs...,0.,0.))
+        expected = copy(points)
+        weight = R.SF.station_pressure_weight(inputs...)
+        for h in 5:7
+            R.SF.station_pressure!(expected,h,weight,q[4,h],q[2,h])
+        end
+        @test reference ≈ expected atol=1e-12
+        @test first==curve
+    end
+end
+
 @testset "Delayed Dst quantiles retain the lower tail in replay" begin
     stats, score = DstLagCheck.interval([1.,1.,1.],[3.,3.,3.],[0.,2.,4.])
     @test stats.hits==1 && stats.width==2 && score==[22.,2.,22.]
@@ -309,22 +338,29 @@ end
             @test_throws "sealed" R.fit_station("absent")
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;plasma_relaxation=true)
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;dst_lag=true)
+            @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:recovery;station_response=true)
             for mode in R.MODES
                 @test_throws "sealed assessment" R.replay("absent",2014,2019,1,mode;station_model=m)
             end
         end
         @test_throws ErrorException R.write_station(m,file)
-        @test R.replay_options(String[])==(nothing,false,false)
-        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false)
-        @test R.replay_options(["--station",file])==(m,false,false)
-        @test R.replay_options(["--dst-lag"])==(nothing,false,true)
-        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true)
+        @test R.replay_options(String[])==(nothing,false,false,false)
+        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false,false)
+        @test R.replay_options(["--station",file])==(m,false,false,false)
+        @test R.replay_options(["--dst-lag"])==(nothing,false,true,false)
+        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true,false)
         @test_throws ErrorException R.replay_options(["--dst-lag","--dst-lag"])
+        @test R.replay_options(["--station-response"])==(nothing,false,false,true)
+        @test R.replay_options(["--station-response","--dst-lag","--station",file])==(m,false,true,true)
+        @test_throws ErrorException R.replay_options(["--station-response","--station-response"])
+        for mode in (:clock,:adaptive,:trial)
+            @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;station_response=true)
+        end
         for mode in (:adaptive,:trial)
             @test_throws "already adjust" R.replay("absent",2014,2019,0,mode;dst_lag=true)
         end
         for args in (["--station",file,"--plasma-relaxation"],["--plasma-relaxation","--station",file])
-            @test R.replay_options(args)==(m,true,false)
+            @test R.replay_options(args)==(m,true,false,false)
         end
         for args in (["--station"],["--extra"],["--station",file,"--station",file],
                      ["--plasma-relaxation","--plasma-relaxation"])
