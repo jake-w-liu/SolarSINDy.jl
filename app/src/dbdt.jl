@@ -456,9 +456,13 @@ function _refresh_dbdt(key::Tuple{String,Int}, compute_fn, reference::Union{Noth
     return selected
 end
 
+_pending_dbdt(code, refreshing) =
+    (station=code, available=false, error="dB/dt refresh still in progress",
+     refresh_in_progress=refreshing)
+
 function usgs_dbdt(; station::AbstractString = "FRD", minutes::Int = 120,
-                   compute_fn=_compute_dbdt, reference::Union{Nothing,DateTime}=nothing,
-                   wait_timeout::Real=USGS_REFRESH_WAIT_S)
+                   compute_fn::F=_compute_dbdt, reference::Union{Nothing,DateTime}=nothing,
+                   wait_timeout::Real=USGS_REFRESH_WAIT_S) where F
     code = _checked_station(station)
     2 <= minutes <= 1440 || throw(ArgumentError("minutes must be in 2:1440"))
     isfinite(wait_timeout) && wait_timeout >= 0 ||
@@ -484,9 +488,8 @@ function usgs_dbdt(; station::AbstractString = "FRD", minutes::Int = 120,
         stale = lock(_DBDT_LOCK) do
             get(_DBDT_CACHE, key, nothing)
         end
-        val = stale === nothing ?
-               (station=code, available=false, error="dB/dt refresh still in progress") :
-               _current_dbdt_result(stale[2]; reference=reference, cached=true)
+        stale === nothing && return _pending_dbdt(code, !istaskdone(task))
+        val = _current_dbdt_result(stale[2]; reference=reference, cached=true)
         return merge(val, (refresh_in_progress=!istaskdone(task),))
     end
     if outcome.error !== nothing

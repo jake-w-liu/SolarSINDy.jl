@@ -17,6 +17,13 @@ const APPSRC = normpath(joinpath(@__DIR__, "..", "src"))
 # once each (including them again here would redefine `const _FORECASTER`). It does not
 # auto-start the HTTP server on include.
 include(joinpath(APPSRC, "server.jl"))
+
+@testset "Loading the dashboard leaves live feeds idle" begin
+    @test isempty(_DBDT_CACHE) && isempty(_DBDT_REFRESH_TASKS)
+    @test isempty(_NET_CACHE) && isempty(_NET_REFRESH_TASKS)
+    @test _SWPC_CACHE[] === nothing && _SWPC_REFRESH_TASK[] === nothing
+end
+
 include(joinpath(@__DIR__, "test_dbdt_freshness.jl"))
 include(joinpath(@__DIR__, "test_notify_restore.jl"))
 
@@ -3170,10 +3177,20 @@ esac
             @test payload.available == false
             @test elapsed < 1.5
             @test _DBDT_REFRESH_TASKS[dbdt_key] === dbdt_held
+            @test payload.station == "FRD" && payload.refresh_in_progress
+            @test payload.error == "dB/dt refresh still in progress"
+            @test isnothing(payload.forecast) && !payload.forecast_status.available
+            @test isempty(_DBDT_CACHE)
+
+            handler = make_handler("unused.csv")
+            retry = handler(HTTP.Request("GET", "/api/dbdt?station=frd"))
+            @test retry.status == 200
+            @test JSON.parse(String(retry.body)) == payload
+            @test only(values(_DBDT_REFRESH_TASKS)) === dbdt_held
+            @test isempty(_DBDT_CACHE)
 
             # An explicit unsupported or malformed station is rejected. It must never alias to
             # FRD, start a new worker, or increase the bounded cache/in-flight key sets.
-            handler = make_handler("unused.csv")
             for query in (
                 "station=ZZZ", "station=FRD%20", "station=bad%2Fstation", "station=",
                 "station=%", "station=%GG", "station=%FF",

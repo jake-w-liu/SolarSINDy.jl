@@ -55,7 +55,9 @@ function dashboard_dbdt_nowcast(; wait_timeout::Real=0.0,
     # Ground observations do not require a fitted forecast model. Only try fallback locations
     # with fresh network observations, avoiding eight additional blind requests during an outage.
     network = network_fn(; wait_timeout=0.0)
-    current = Set(String(row.station) for row in get(network, :stations, []))
+    rows = get(network, :stations, ())
+    isempty(rows) && return first_result
+    current = Set(String(row.station) for row in rows)
     for station in NET_STATIONS
         station in FORECASTER_STATIONS && continue
         station in current || continue
@@ -221,6 +223,28 @@ json_response(obj; status::Int=200) =
     hardened_response(status, ["Content-Type" => "application/json; charset=utf-8",
                                "Cache-Control" => "no-store"], JSON.json(obj))
 
+function _dbdt_response(nc)
+    # The retrospective artifact was fit with OMNI HRO drivers time-shifted to the
+    # bow-shock nose. NOAA RTSW supplies unshifted L1 observations. Feeding the newest L1
+    # value into that artifact changes the feature time reference, so the live forecast is
+    # disabled until a tested L1-to-bow-shock alignment is available. The observed ground
+    # nowcast remains valid and independent of this model-transfer boundary.
+    forecast_status = (
+        available=false,
+        reason="disabled: live L1 drivers are not aligned to the bow-shock-shifted training features",
+    )
+    return json_response(merge(nc, (forecast=nothing,
+                                    forecast_status=forecast_status)))
+end
+
+# Prepare the cold-cache replies before accepting polls. These constructors
+# use local values only and never populate a cache or start a feed refresh.
+precompile(Core.kwcall, (NamedTuple{(:station, :wait_timeout),Tuple{String,Float64}},
+                          typeof(usgs_dbdt)))
+precompile(_dbdt_response, (typeof(_pending_dbdt("FRD", true)),))
+precompile(json_response, (typeof(_cached_network_response(Any[])),))
+precompile(json_response, (typeof(_unavailable_swpc_snapshot()),))
+
 function _safe_queryparams(query::AbstractString)
     params = try
         HTTP.queryparams(query)
@@ -292,18 +316,7 @@ function api_handler(path::AbstractString, query::AbstractString, log_path::Abst
         nc = requested_station === nothing ?
              dashboard_dbdt_nowcast(; wait_timeout=0.0) :
              usgs_dbdt(; station=station, wait_timeout=0.0)
-        station = String(get(nc, :station, station))
-        # The retrospective artifact was fit with OMNI HRO drivers time-shifted to the
-        # bow-shock nose. NOAA RTSW supplies unshifted L1 observations. Feeding the newest L1
-        # value into that artifact changes the feature time reference, so the live forecast is
-        # disabled until a tested L1-to-bow-shock alignment is available. The observed ground
-        # nowcast remains valid and independent of this model-transfer boundary.
-        forecast_status = (
-            available=false,
-            reason="disabled: live L1 drivers are not aligned to the bow-shock-shifted training features",
-        )
-        return json_response(merge(nc, (forecast=nothing,
-                                        forecast_status=forecast_status)))
+        return _dbdt_response(nc)
     elseif path == "/api/network"
         return json_response(usgs_network(; wait_timeout=0.0))
     elseif path == "/api/forecast"
@@ -511,8 +524,9 @@ Never throws: a warm-up failure only costs the optimization, never the server.
 function warmup(log_path::AbstractString)
     t0 = time()
     try
-        # Compile the first pending network reply without starting a station refresh.
-        json_response(_cached_network_response(Any[]))
+        # The HTTP adapter specializes on the request body type. Compile the
+        # bodyless GET path without dispatching a request or starting any I/O.
+        precompile(make_handler(log_path), (typeof(HTTP.Request("GET", "/")),))
         df = get_log(log_path)
         json_response(build_forecast(df, log_path))
         json_response(build_status(df))
