@@ -1171,6 +1171,32 @@ end
     end
 end
 
+@testset "Pressure at the start of a crossing with old wind" begin
+    # Quiet driving leaves only exponential decay of the pressure-corrected
+    # index. The newest hour averages 5 nPa, the last half hour 9 nPa when
+    # at least three of its six pressure measurements are available.
+    w = SF.WindWindow()
+    decay = 2.4exp(9.74/(4.69+.35))
+    obrien(p) = 7.26sqrt(p)-11
+    burton(p) = .2sqrt(6241.5p)-20
+    for gap in (1,24), count in (0,2,3,6)
+        w.pressure[end-11:end-6] .= 5 - 4count/6
+        w.pressure[end-5:end] .= NaN
+        w.pressure[end-count+1:end] .= 9
+        @test SF.measured_pressure(w) ≈ 5
+        pressure(k) = 2 + 3exp(-5(gap+k)/600)
+        now = SF.PresentWind(.35,5.,pressure(0),12,60.,SF.WINDOW_BINS+gap+1)
+        expected(p,term,tau) = [sum(k -> (-40-term(p))*exp(-k/(12tau)) + term(pressure(k)),
+                                    12j-11:12j)/12 for j in 1:7]
+        p0 = count>=3 ? 9. : 5.
+        predicted = SF.run_second!(zeros(8),w,now,-40.;driving=fill(.35,7))
+        @test predicted[1:7] ≈ expected(p0,obrien,decay)
+        @test predicted[end] == minimum(predicted[1:7])
+        @test SF.burton_relaxing(w,now,-40.) ≈ expected(p0,burton,7.7)
+        @test SF.run_second!(zeros(8),w,now,-40.)[1:7] ≈ expected(pressure(0),obrien,decay)
+    end
+end
+
 @testset "Predicted crossing while hourly Dst is delayed" begin
     pts = [-20.,-50.,-60.,-75.,-90.,-100.,-120.,-125.]
     @test SF.predicted_crossing(pts,-49.,0.,(5,5,10,60))

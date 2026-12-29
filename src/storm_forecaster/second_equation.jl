@@ -13,6 +13,15 @@
 end
 @inline second_pressure_term(p::Float64) = 7.26 * sqrt(p) - 11.0
 
+# Both optional reference forecasts start at a fresh ground index. If
+# all measured wind has arrived, references.jl uses the last measured
+# half hour for the initial pressure correction, then relaxes the wind.
+@inline function reference_start_pressure(w::WindWindow, now::PresentWind)
+    now.first_step - 1 <= WINDOW_BINS && return now.arriving_pressure
+    p = trailing_mean(w.pressure, 6)
+    return isfinite(p) ? p : now.pressure
+end
+
 "Writes the index [nT] that the second equation gives for the seven forecast hours, and their lowest value, to `out`. `level` is counted from the zero level `zero` of each hour."
 function run_second!(out::Vector{Float64}, w::WindWindow, now::PresentWind, level::Float64,
                      zero::AbstractVector{Float64}=NO_ZERO; driving=nothing)
@@ -22,7 +31,9 @@ function run_second!(out::Vector{Float64}, w::WindWindow, now::PresentWind, leve
         length(driving)==FORECAST_HOURS && all(x -> 0 <= x < Inf, driving) ||
             throw(ArgumentError("expected seven finite nonnegative drivers"))
     end
-    x = level - second_pressure_term(now.arriving_pressure); fill!(out, 0.0)
+    # The standard run is a trained input and uses pressure at issue time.
+    p0 = isnothing(driving) ? now.arriving_pressure : reference_start_pressure(w, now)
+    x = level - second_pressure_term(p0); fill!(out, 0.0)
     @inbounds for k in 1:FORECAST_STEPS
         i = now.first_step + k - 1
         if i <= WINDOW_BINS

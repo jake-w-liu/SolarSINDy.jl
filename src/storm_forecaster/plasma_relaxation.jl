@@ -10,7 +10,7 @@ end
 # For an up-to-date ground index, the start is the measured level with no
 # carry step. E is in mV/m, pressure in nPa, Dst in nT and decay time in h.
 function burton_relaxing(w::WindWindow,now::PresentWind,level)
-    x = level - burton_pressure(now.arriving_pressure)
+    x = level - burton_pressure(reference_start_pressure(w,now))
     decay = exp(-STEP_HOURS/7.7)
     out = zeros(FORECAST_HOURS)
     for k in 1:FORECAST_STEPS
