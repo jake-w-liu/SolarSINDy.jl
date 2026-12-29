@@ -191,11 +191,20 @@ end
 
 const INDEX_HOURS_BACK = (1, 2, 3, 4, 6, 9, 12, 18, 24, 48)
 
+function issue_hour(h::StormHistory, issue::Int, known::KnownUntil, back::Int)
+    return rolling_hour(h, issue - 60back; newest_index=known.index, newest_hour=known.hour)
+end
+
+function current_dst(h::StormHistory, issue::Int, known::KnownUntil, level::Float64)
+    d = issue_hour(h, issue, known, 0)
+    return isfinite(d) ? d : level
+end
+
 "Inputs that describe the storm index up to the time of issue. The two that tell its depth, `level` and `dst_0`, are counted from the `zero` level."
 function index_inputs!(o::InputWriter, h::StormHistory, s::StormLevel, level::Float64, zero::Float64, issue::Int, known::KnownUntil)
     last = known.index
-    past(k) = rolling_hour(h, issue - 60k; newest_index=last, newest_hour=known.hour)
-    d0 = past(0); isfinite(d0) || (d0 = level)
+    past(k) = issue_hour(h, issue, known, k)
+    d0 = current_dst(h, issue, known, level)
     put!(o, level - zero, "level"); put!(o, level - d0, "level_minus_dst"); put!(o, d0 - zero, "dst_0")
     put!(o, s.offset, "offset"); put!(o, s.mean_offset, "mean_offset")
     now = trailing_mean(h.index, 2, 0, 0.34, last)

@@ -26,6 +26,42 @@ def inputs(n):
 
 
 class Trial(unittest.TestCase):
+    def test_plasma_recovery_bounds_age_severity_and_direction(self):
+        d = inputs(16)
+        d['level'][:] = -150
+        d['dst_change_1'] = np.full(16, -40.)
+        d['level_error'][:] = 4.
+        d['new'][:] = -190
+        d['new'][:, 7] = -200
+        d['core'] = np.full((16, 7), -150.)
+        d['core'][:, 0] = -210.
+        d['plasma_age'][:] = 288
+        d['plasma_age'][:4] = [36, 162, 288, 1440]
+        d['field_age'][1] = d['index_age'][1] = 2
+        d['level_error'][3:7] = [1e200, 2., 0., np.nan]
+        d['level'][7] = -149.99
+        d['dst_change_1'][8:11] = [-39.99, np.nan, -np.inf]
+        d['field_age'][11:13] = [3, -1]
+        d['index_age'][13:15] = [3, -1]
+        d['plasma_age'][15] = np.nan
+        bias = np.zeros((16, 7))
+        old, ranges = trial.adjusted(d, bias, adaptive=True)
+        point, q = trial.adjusted(d, bias, plasma_recovery=True)
+        expected = old.copy()
+        expected[1:5, 1:7] += np.array([10., 20., 20., 8.])[:, None]
+        np.testing.assert_array_equal(point, expected)
+        np.testing.assert_array_equal(q, ranges)
+        np.testing.assert_array_equal(d['new'], old)
+        d['y'] = np.full((16, 7), -500.)
+        d['kind'][:] = 5
+        np.testing.assert_array_equal(trial.adjusted(d, bias, plasma_recovery=True)[0], expected)
+        d['core'][2, 1] = np.nan
+        with self.assertRaisesRegex(ValueError, 'nonfinite recovery'):
+            trial.adjusted(d, bias, plasma_recovery=True)
+        d['core'] = d['core'][:1]
+        with self.assertRaisesRegex(ValueError, 'seven equation'):
+            trial.adjusted(d, bias, plasma_recovery=True)
+
     def test_pressure_sign_horizon_and_missing_measurements(self):
         d = inputs(8)
         d['level'][:] = -50

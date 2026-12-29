@@ -213,7 +213,37 @@ These rules are experimental. The sensitivity script reports the chronological s
 hours, severe hours, individual storm deletions, interval width and interval score. For each received
 outage loss with 1 to 29 observations it also drops each represented week and selects the best
 reference again. It counts losses confined to one week separately. The cross-language
-check compares both versions on every development issue. Neither version changes the live service.
+check compares each version on every development issue. The live service keeps its existing selection.
+
+### Test a rapid fall with delayed plasma
+
+In Julia, `StormForecaster.forecast(model, history, issue; known, plasma_recovery=true)` enables
+only the experimental correction for delayed plasma. The model identity ends in
+`+plasma-recovery` for a fitted model. The default is off. Equation-only forecasts are unchanged.
+The offline trial below adds the same correction to the adaptive trial. The final command
+compares it to the adaptive control and replays the Julia API on the severe starts.
+
+```bash
+VIEW=1 python3 "$F/storm_trial.py" --plasma-recovery --check-full-hours --check-outages
+VIEW=0 python3 "$F/storm_trial.py" --plasma-recovery --check-full-hours --check-outages
+python3 "$F/trial_sensitivity.py" --plasma-recovery
+julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM" --plasma-recovery --plasma-sweep
+```
+
+Require a start at or below −150 nT, a trailing one-hour fall of at least 40 nT,
+an estimated start with positive standard error, and field and minute index ages of at
+most ten minutes each. The two hourly values use the same data cutoffs as the fitted inputs.
+For plasma delay in excess of three hours, move each point toward the fitted storm
+equation only when the equation predicts a less negative value. The fraction increases
+linearly from zero at three hours to `s²/(s²+16)` after one day, where `s` is the
+starting standard error in nT capped at four. Keep the estimated minimum, intervals
+and probabilities unchanged.
+
+This rule was selected on development data. In the received outage comparison only
+two distinct issues changed. With additional plasma delays of 0, 1, 3, 8, 16, 24, 48,
+72 and 96 hours imposed on a common set of storm starts, only three issues changed.
+Some individual first-hour errors increased. Multiple delays or leads from one storm
+are dependent observations. Both strict outage checks still fail.
 
 ### Check full hours
 
@@ -241,6 +271,9 @@ quarter of the hour at every scored lead. It counts an outage loss even with one
 outage groups with at least 200 targets it also requires at least 85% coverage. Within each quarter the
 point forecast must beat the best reference and coverage must be between 85% and 95%, inclusive.
 An invalid forecast or unordered quantiles stop both scorers even in ordinary reporting mode.
+Strict checks also require finite reference forecasts, start levels and a single data view.
+The outage check rejects unrecognized loss codes, invalid ages and arrivals after issue.
+Missing observations may still prevent pairing.
 The current development trial fails the outage check. This option checks only outages and quarter hours.
 
 ### Learn weights from earlier storms

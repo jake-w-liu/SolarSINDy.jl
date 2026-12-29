@@ -8,9 +8,9 @@ function check(path)
     past = Dict{Int,Vector{Float64}}()
     scores = SF.normal_quantile.([.01, .05, .25, .50, .75, .95, .99])
     count, prior = 0, -1
-    maxpoint = maxupper = maxprob = maxadaptive = maxrange = 0.0
+    maxpoint = maxupper = maxprob = maxadaptive = maxrange = maxrecovery = 0.0
     open(path) do io
-        row = Vector{Float64}(undef, 129)
+        row = Vector{Float64}(undef, 145)
         while !eof(io)
             read!(io, row)
             minute = Int(row[1])
@@ -26,6 +26,9 @@ function check(path)
             maxadaptive = max(maxadaptive, maximum(abs.(updated .- row[115:122])))
             maxrange = max(maxrange, maximum(abs.(first .- row[123:129])))
             @assert minimum(updated) == updated[end]
+            restored = SF.plasma_recovery!(copy(updated), row[130:136], s.level, s.error, s.ages, row[137])
+            maxrecovery = max(maxrecovery, maximum(abs.(restored .- row[138:145])))
+            @assert minimum(restored) == restored[end] == updated[end] && all(restored .>= updated)
             upper = q[6, 1] + ST.upper_margin(s, q[4, 1])
             p = ST.chance(ds, burton, -100.)
             maxpoint = max(maxpoint, maximum(abs.(points .- row[97:104])))
@@ -44,8 +47,8 @@ function check(path)
     # The bias calculation sums bounded errors in a different order. The
     # Julia normal quantile approximation has relative error below 1.2e-9.
     @assert count > 0 && maxpoint < 1e-10 && maxupper < 1e-12 && maxprob < 1e-8
-    @assert maxadaptive < 1e-10 && maxrange < 1e-12
-    println((; count, maxpoint, maxupper, maxprob, maxadaptive, maxrange))
+    @assert maxadaptive < 1e-10 && maxrange < 1e-12 && maxrecovery < 1e-10
+    println((; count, maxpoint, maxupper, maxprob, maxadaptive, maxrange, maxrecovery))
 end
 
 check(only(ARGS))

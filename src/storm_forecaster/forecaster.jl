@@ -199,7 +199,32 @@ function predict_wind!(ws::Workspace, m::StormModel, s::IssueState)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace())
+Reduce an extra downward correction during a rapid, severe fall with stale plasma.
+Use the fitted equation at the same issue as an anchor. Ages are in minutes.
+This experimental point adjustment leaves the separate minimum and odds intact.
+"""
+function plasma_recovery!(value, equation, level, sd, ages, change)
+    length(value) == TARGET_COUNT && length(equation) == FORECAST_HOURS ||
+        throw(DimensionMismatch("expected eight targets and seven equation values"))
+    field, plasma, index, _ = ages
+    isfinite(level) && level <= -150 && isfinite(change) && change <= -40 &&
+        0 <= field <= 10 && 0 <= index <= 10 && 180 < plasma <= 5AGE_LIMIT_BINS &&
+        isfinite(sd) && sd > 0 || return value
+    all(isfinite, equation) && all(isfinite, value) || throw(ArgumentError("nonfinite recovery forecast"))
+    # The travel-time estimate can use three hours of speed. Increase the
+    # influence of the equation up to one day and at most half at any lead.
+    ratio = min(sd / LEVEL_ERROR_LEARNED_NT, 1.0)
+    weight = ratio^2 / (1 + ratio^2) * min((plasma - 180) / 1260, 1.0)
+    for j in 1:FORECAST_HOURS
+        if equation[j] > value[j]
+            value[j] = clamp(value[j] + weight * (equation[j] - value[j]), LOWEST_DST_NT, HIGHEST_DST_NT)
+        end
+    end
+    return value
+end
+
+"""
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
@@ -207,15 +232,18 @@ A start value that states a large standard error (`known.level_error`) widens th
 Widths and standard errors that yield indistinguishable or nonfinite quantile knots raise an `ArgumentError`.
 Reuse a `wind_run` only with its original equation, time axis and unchanged wind measurements.
 Rebuild the run after any in-place changes to those arrays.
+With `plasma_recovery=true`, a fitted model applies an experimental point correction for
+stale plasma during a rapid storm fall. Its identity gains the suffix `+plasma-recovery`.
+The ranges, odds, expected minimum and equation-only fallback are unchanged.
 """
 function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
-                  wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace())
+                  wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known); predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
-function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace)
+function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false)
     length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
@@ -239,7 +267,17 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     # The lowest hour of seven cannot be less likely to reach a level than any single hour. Its chance is therefore the largest of the eight, and its quantiles are the smallest.
     for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, end] = chance_of_lowest(distributions, limit); end
     low[end], middle[end], high[end] = minimum(low), minimum(middle), minimum(high)
-    return StormForecast(h.origin + Minute(s.issue), m.identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), elapsed_minutes(s.issue, s.known), distributions)
+    ages = elapsed_minutes(s.issue, s.known)
+    identity = m.identity
+    if plasma_recovery && !isempty(m.corrections)
+        identity *= "+plasma-recovery"
+        if isfinite(s.storm.level)
+            # Same two cutoffs and Float32 feature as dst_change_1 in the fit.
+            change = current_dst(h, s.issue, s.known, s.level) - issue_hour(h, s.issue, s.known, 1)
+            plasma_recovery!(value, equation, s.level, s.known.level_error, ages, Float32(change))
+        end
+    end
+    return StormForecast(h.origin + Minute(s.issue), identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
 end
 
 # errors of the equation alone with relaxing wind in units of storm_size (training years, research/fallback_errors.py)

@@ -720,6 +720,50 @@ function small_model(folder; identity="small", second="0,-40,0.8,-2000")
     return sums
 end
 
+@testset "Rapid storm fall with delayed plasma" begin
+    point = [fill(-190., 7); -200.]
+    equation = [-210.; fill(-150., 6)]
+    recover(ages; sd=4., change=-40., level=-150.) =
+        SF.plasma_recovery!(copy(point), equation, level, sd, ages, change)
+    @test recover((10, 810, 10, 0)) == [-190.; fill(-180., 6); -200.]
+    @test recover((0, 1440, 0, 0); sd=2.) == [-190.; fill(-182., 6); -200.]
+    @test recover((0, 7200, 0, 0); sd=1e200) == [-190.; fill(-170., 6); -200.]
+    for ages in ((0, 180, 0, 0), (11, 240, 0, 0), (0, 240, 11, 0))
+        @test recover(ages) == point
+    end
+    @test recover((0, 1440, 0, 0); change=NaN) == point
+    @test recover((0, 1440, 0, 0); sd=0.) == point
+    @test recover((0, 1440, 0, 0); level=-149.99) == point
+    @test_throws DimensionMismatch SF.plasma_recovery!(point, equation[2:end], -180., 4., (0, 200, 0, 0), -50.)
+    issue = 10 * 1440
+    h = constant_history() do x
+        x.index[issue÷5-11:issue÷5] .= -170.
+        x.dst[issue÷60] = -164.
+    end
+    known = SF.known_at(issue; plasma_delay=810, index_delay=0, level_error=4.)
+    mktempdir() do folder
+        small_model(folder; second="0,-40,0,-2000")
+        m = SF.load_storm_model(folder)
+        f = SF.forecast(m, h, issue; known)
+        g = SF.forecast(m, h, issue; known, plasma_recovery=true)
+        @test f.level == -164 && f.identity == "small" && g.identity == "small+plasma-recovery"
+        @test all(f.equation .> f.hourly)
+        @test g.hourly ≈ f.hourly + (f.equation - f.hourly)/4
+        @test g.equation == f.equation && g.lowest == f.lowest <= minimum(g.hourly)
+        @test g.odds == f.odds && g.low == f.low && g.median == f.median && g.high == f.high
+        # Neither future levels nor the unreceived plasma can affect the result.
+        h.dst[known.hour+2:end] .= 50.
+        h.index[known.index+1:end] .= 50.
+        h.v[known.plasma+1:end] .= 2000.
+        repeat = SF.forecast(m, h, issue; known, plasma_recovery=true)
+        @test repeat.hourly == g.hourly && repeat.odds == g.odds
+        fallback = SF.equation_only_model()
+        raw = SF.forecast(fallback, h, issue; known)
+        opt = SF.forecast(fallback, h, issue; known, plasma_recovery=true)
+        @test opt.identity == raw.identity && opt.hourly == raw.hourly
+    end
+end
+
 @testset "Missing storm model files require explicit fallback" begin
     h = history(sample_history())
     issue = 60 * 24 * 37 + 360

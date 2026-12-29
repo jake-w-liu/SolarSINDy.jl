@@ -16,6 +16,12 @@ ADAPTIVE_INPUTS = ('p_15', 'p_30b', 'p_60b', 'offset', 'mean_offset')
 NORMAL_SCORES = ndtri(train.PROB)
 
 
+def trial_inputs(adaptive, plasma_recovery):
+    if plasma_recovery:
+        return (*ADAPTIVE_INPUTS, 'dst_change_1')
+    return ADAPTIVE_INPUTS if adaptive else ()
+
+
 def quiet_estimate(d):
     """A quiet start based on a station estimate, with a recent index and wind."""
     return ((d['level_error'] > 0) & (d['level'] > -30) & (d['driver_now'] < 2)
@@ -110,7 +116,28 @@ def _adaptive_update(d, point, q):
         raise ValueError("invalid adaptive forecast or collapsed quantiles")
 
 
-def adjusted(d, bias, *, adaptive=False):
+def _plasma_recovery(d, point):
+    """Attenuate excessive deepening only. All ages are five-minute bins."""
+    level, change, sd = d['level'], d['dst_change_1'], d['level_error']
+    field, plasma, index = d['field_age'], d['plasma_age'], d['index_age']
+    if np.shape(change) != (len(point),) or np.shape(d['core']) != (len(point), 7):
+        raise ValueError("expected a trailing Dst change and seven equation forecasts per issue")
+    active = (np.isfinite(level) & (level <= -150) & np.isfinite(change) & (change <= -40)
+              & np.isfinite(sd) & (sd > 0) & (field >= 0) & (field <= 2)
+              & (index >= 0) & (index <= 2) & (plasma > 36) & (plasma <= 5*288))
+    core = d['core'][active]
+    if not np.isfinite(core).all():
+        raise ValueError("nonfinite recovery equation")
+    # Bound the variance ratio before squaring. Move at most half the way
+    # back to the equation, ramping from three hours to one day of delay.
+    variance = np.minimum(sd[active], train.LEVEL_ERROR_LEARNED)**2
+    share = variance / (variance + train.LEVEL_ERROR_LEARNED**2)
+    share *= np.minimum((plasma[active] - 36) / (288 - 36), 1.)
+    hourly = point[active, :7]
+    point[active, :7] = hourly + share[:, None]*np.maximum(core - hourly, 0.)
+
+
+def adjusted(d, bias, *, adaptive=False, plasma_recovery=False):
     """Point and upper-range changes. The inputs exclude the outcome and loss code."""
     base = d['new']
     q = d['q'].copy()
@@ -150,8 +177,10 @@ def adjusted(d, bias, *, adaptive=False):
     upper = q[gap, 0, 4:]
     offset = upper - q[gap, 0, 3:4]
     q[gap, 0, 4:] = upper + offset/offset[:, 1:2]
-    if adaptive:
+    if adaptive or plasma_recovery:
         _adaptive_update(d, point, q)
+        if plasma_recovery:
+            _plasma_recovery(d, point)
         np.clip(point, -2000., 100., out=point)
         point[:, 7] = np.min(point, axis=1)
     return point, q
@@ -231,16 +260,17 @@ def comparison(d, trial, *, other):
               *[np.mean((p[valid]-event[valid])**2) for p in (old, new)])
 
 
-def main(*, check=False, adaptive=False, check_full=False):
+def main(*, check=False, adaptive=False, check_full=False, plasma_recovery=False):
     if train.post2019_allowed():
         raise ValueError("this experiment requires a sealed later assessment")
     runs = ['norm']
-    extra = ADAPTIVE_INPUTS if adaptive else ()
+    extra = trial_inputs(adaptive, plasma_recovery)
     history = score.collect(runs, (2014, 2019), extra_inputs=extra)
     full_failure = None
     for other in (False, True):
         d = score.collect(runs, (2014, 2019), other=True, extra_inputs=extra) if other else history
-        point, q = adjusted(d, clock_correction(history, d), adaptive=adaptive)
+        point, q = adjusted(d, clock_correction(history, d), adaptive=adaptive,
+                            plasma_recovery=plasma_recovery)
         trial = dict(d, new=point, q=q)
         comparison(d, trial, other=other)
         if other:
@@ -264,10 +294,13 @@ def main(*, check=False, adaptive=False, check_full=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--adaptive', action='store_true', help='test delayed Dst and pressure corrections')
+    parser.add_argument('--plasma-recovery', action='store_true',
+                        help='add the stale plasma correction to the adaptive trial')
     parser.add_argument('--check-full-hours', action='store_true', help='require C2 through C5 to pass')
     parser.add_argument('--check-outages', action='store_true', help='require outage and quarter-hour comparisons to pass')
     args = parser.parse_args()
     try:
-        main(check=args.check_outages, adaptive=args.adaptive, check_full=args.check_full_hours)
+        main(check=args.check_outages, adaptive=args.adaptive, check_full=args.check_full_hours,
+             plasma_recovery=args.plasma_recovery)
     except (score.FullHourCheckError, score_lost.OutageCheckError) as error:
         raise SystemExit(str(error)) from error

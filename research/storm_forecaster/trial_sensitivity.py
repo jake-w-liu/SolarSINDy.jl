@@ -182,11 +182,31 @@ def delayed_dst():
                   'interval score', loss.mean())
 
 
-def received(*, adaptive=False):
-    extra = trial.ADAPTIVE_INPUTS if adaptive else ()
+def recovery_checks(d, bias, point):
+    """Report the number of independent starts behind the overlapping outage scores."""
+    control, _ = trial.adjusted(d, bias, adaptive=True)
+    changed = (point[:, :7] != control[:, :7]).any(axis=1)
+    for name, mask in [('ordinary', d['kind'] == 0), ('outage', d['kind'] != 0)]:
+        keep = changed & mask
+        times = np.unique(d['minute'][keep])
+        events = int(bool(len(times))) + int(np.sum(np.diff(times) > 24*60))
+        print('plasma recovery', name, 'rows', int(keep.sum()), 'issues', len(times),
+              'storm blocks', events)
+        if not keep.any():
+            continue
+        before, after = (p[keep, :7] - d['y'][keep] for p in (control, point))
+        diff = after**2 - before**2
+        print('changed rows by lead, improved', np.sum(diff < 0, axis=0),
+              'worsened', np.sum(diff > 0, axis=0), 'missing', np.sum(~np.isfinite(diff), axis=0))
+
+
+def received(*, adaptive=False, plasma_recovery=False):
+    extra = trial.trial_inputs(adaptive, plasma_recovery)
     d = score.collect(['norm'], (2014, 2019), view=1, extra_inputs=extra)
     bias = trial.clock_correction(d, d)
-    point, _ = trial.adjusted(d, bias, adaptive=adaptive)
+    point, _ = trial.adjusted(d, bias, adaptive=adaptive, plasma_recovery=plasma_recovery)
+    if plasma_recovery:
+        recovery_checks(d, bias, point)
     train.require_assessment(int(Path(score.OLD+'.last_hour').read_text()))
     old = pd.read_pickle(score.OLD)
     for h in (6, 7):
@@ -196,11 +216,15 @@ def received(*, adaptive=False):
         describe('severe, full hour', d, point, h, paired & (d['y'][:, h-1] <= -100), True)
         stronger_driving('hourly', d, point, h, paired)
     other = score.collect(['norm'], (2014, 2019), view=1, other=True, extra_inputs=extra)
-    point, _ = trial.adjusted(other, trial.clock_correction(d, other), adaptive=adaptive)
+    bias = trial.clock_correction(d, other)
+    point, _ = trial.adjusted(other, bias, adaptive=adaptive, plasma_recovery=plasma_recovery)
+    if plasma_recovery:
+        recovery_checks(other, bias, point)
     between = (other['kind'] == 0) & (other['y'][:, 6] <= -100)
     describe('severe, between', other, point, 7, between, True)
     stronger_driving('between', other, point, 7, other['kind'] == 0)
-    no_clock, _ = trial.adjusted(other, np.zeros((len(point), 7)), adaptive=adaptive)
+    no_clock, _ = trial.adjusted(other, np.zeros((len(point), 7)), adaptive=adaptive,
+                                 plasma_recovery=plasma_recovery)
     describe('severe, between without clock', other, no_clock, 7, between, True)
     groups = dict(score_lost.groups(other))
     storm = other['level'] <= -50
@@ -235,14 +259,15 @@ def warning_weights():
               int((diff.sum()-diff < 0).sum()), '/', len(diff))
 
 
-def exclusions(*, adaptive=False):
+def exclusions(*, adaptive=False, plasma_recovery=False):
     # Excluded periods are discontinuous. Do not use a mixed history of
     # training and test residuals to estimate the clock adjustment.
-    extra = trial.ADAPTIVE_INPUTS if adaptive else ()
+    extra = trial.trial_inputs(adaptive, plasma_recovery)
     for fit in ('ext200', 'ext100', 'extw10'):
         for view in (0, 1):
             d = score.collect([fit], (1995, 2019), view=view, extra_inputs=extra)
-            point, _ = trial.adjusted(d, np.zeros((len(d['t']), 7)), adaptive=adaptive)
+            point, _ = trial.adjusted(d, np.zeros((len(d['t']), 7)), adaptive=adaptive,
+                                      plasma_recovery=plasma_recovery)
             for h in range(1, 8):
                 e = errors(d, point, h)
                 e = e[np.isfinite(e).all(1)]
@@ -254,11 +279,13 @@ def exclusions(*, adaptive=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--adaptive', action='store_true', help='test delayed Dst and pressure corrections')
+    parser.add_argument('--plasma-recovery', action='store_true', help='add stale plasma to the adaptive trial')
     args = parser.parse_args()
     if train.post2019_allowed():
         raise ValueError("this experiment requires a sealed later assessment")
-    received(adaptive=args.adaptive)
-    if args.adaptive:
+    adaptive = args.adaptive or args.plasma_recovery
+    received(adaptive=adaptive, plasma_recovery=args.plasma_recovery)
+    if adaptive:
         delayed_dst()
     warning_weights()
-    exclusions(adaptive=args.adaptive)
+    exclusions(adaptive=adaptive, plasma_recovery=args.plasma_recovery)

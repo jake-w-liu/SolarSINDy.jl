@@ -18,8 +18,9 @@ import train
 
 
 def replay(view):
-    history = score.collect(['norm'], (2014, 2019), view=view, extra_inputs=trial.ADAPTIVE_INPUTS)
-    other = score.collect(['norm'], (2014, 2019), view=view, other=True, extra_inputs=trial.ADAPTIVE_INPUTS)
+    extra = trial.trial_inputs(True, True)
+    history = score.collect(['norm'], (2014, 2019), view=view, extra_inputs=extra)
+    other = score.collect(['norm'], (2014, 2019), view=view, other=True, extra_inputs=extra)
     index = np.argsort(np.r_[history['minute'], other['minute']], kind='stable')
     d = {k: np.concatenate((v, other[k]))[index] for k, v in history.items()
          if k in other and k != 'prob'}
@@ -27,6 +28,11 @@ def replay(view):
     bias = trial.clock_correction(history, d)
     point, q = trial.adjusted(d, bias)
     updated, ranges = trial.adjusted(d, bias, adaptive=True)
+    restored, unchanged = trial.adjusted(d, bias, plasma_recovery=True)
+    np.testing.assert_array_equal(unchanged, ranges)
+    np.testing.assert_array_equal(restored[:, 7], updated[:, 7])
+    if np.any(restored < updated):
+        raise ValueError("recovery deepened the forecast")
     np.testing.assert_array_equal(q[:, 1:], ranges[:, 1:])
     chances = [score.below(q[:, j], d['prob'], d['tail'], -100.) for j in range(8)]
     p = trial.window_chance(dict(d, q=q), -100., chances)
@@ -38,7 +44,7 @@ def replay(view):
                             ages*5, d['new'], d['last'], d['ref'][:, 1], d['ref'][:, 3],
                             d['q'].reshape(n, 56), d['tail'], d['y'], point, q[:, 0, 5], p, np.arange(n),
                             d['arrived'], d['view'], *(d[k] for k in trial.ADAPTIVE_INPUTS),
-                            updated, ranges[:, 0]])
+                            updated, ranges[:, 0], d['core'], d['dst_change_1'], restored])
     with tempfile.TemporaryDirectory() as temp:
         out = Path(temp)/'trial.f64'
         rows.astype('=f8', copy=False).tofile(out)
