@@ -63,6 +63,37 @@ end
     @test isnan(s.field) && isnan(s.southward) && isnan(s.dst) && s.wind_speed == 505 && s.ions ≈ e.ions && all(name -> any(contains(name), p), ("solar wind field", "southward field", "Dst"))
 end
 
+@testset "NOAA retransmissions do not change spacecraft coverage or instrument status" begin
+    t = DateTime(2015,1,1)
+    row(i, v) = Dict{Symbol,Any}(:source=>"ACE", :active=>true, :time_tag=>string(t-Minute(i)),
+                                :overall_quality=>0, :proton_speed=>v)
+    function series(rows)
+        problems = String[]
+        x = LiveInputs.noaa_series("wind",rows,:proton_speed,t,problems,Dict{String,DateTime}())
+        return x, problems
+    end
+    a, b, old = row(0,400.), row(0,700.), row(1,410.)
+    for rows in ([a,b,a,old], [b,old,a,a], [old,a,a,b])
+        x, p = series(rows)
+        @test x == ([t-Minute(1)], [410.])
+        @test any(contains("conflict"), p)
+    end
+    x, p = series(fill(a,12))
+    @test x == ([t], [400.]) && isempty(p)
+    @test series([(; a...), (; old...)]) == series([old, a])
+    @test series([(; a...), (; b...), (; old...)]) == series([a, b, old])
+    for flag in (nothing, false, 0.1, "bad", 1)
+        @test first(series([merge(a,Dict(:overall_quality=>flag))])) === nothing
+    end
+    backup = [merge(row(k,500. + k), Dict(:source=>"IMAP",:active=>false)) for k in 1:5]
+    x, p = series(vcat(fill(a,4),backup))
+    @test x[2] == collect(505.:-1.:501.) && any(contains("IMAP"),p)
+    u = Dict{Symbol,Any}(:time_tag=>string(t), :bt=>5., :bx_gsm=>1., :by_gsm=>1., :bz_gsm=>-4.)
+    v = merge(u,Dict(:bz_gsm=>4.))
+    @test LiveInputs.noaa_series("field",[v,u],:bt,t,String[],Dict{String,DateTime}();
+                                 parts=(:bx_gsm,:by_gsm,:bz_gsm)) === nothing
+end
+
 @testset "Choice of the spacecraft and stuck values" begin
     issue = DateTime(2026, 12, 22, 12); minutes = 1:360
     rows(craft, active, value) = [Dict{Symbol,Any}(:time_tag => string(issue - Minute(k)), :active => active, :source => craft, :bt => value(k), :overall_quality => 0) for k in minutes]

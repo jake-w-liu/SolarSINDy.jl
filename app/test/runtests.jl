@@ -952,6 +952,30 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         @test _rtsw_field(nonfinite_row, :proton_speed) == 461.0
     end
 
+    @eval @testset "RTSW quality flags and conflicting readings" begin
+        t = DateTime(2015,1,1,1)
+        a = Dict{Symbol,Any}(:time_tag=>string(t), :source=>"ACE", :active=>true,
+                             :bt=>18., :bz_gsm=>-17., :overall_quality=>0)
+        b = merge(a,Dict(:bz_gsm=>17.))
+        old = merge(a,Dict(:time_tag=>string(t-Minute(1)), :bz_gsm=>1.))
+        backup = merge(b,Dict(:source=>"IMAP", :active=>false))
+        pick(rows) = _rtsw_latest(rows, [:bt,:bz_gsm]; reference=t)
+        for rows in ([a,b,a], [a,a,b], [b,a,a])
+            @test pick(rows) === nothing
+            @test pick([rows; old]) == old
+            @test pick([rows; backup]) == backup
+        end
+        @test pick([a,a,backup]) == a
+        @test pick([backup,a]) == a
+        for quality in (1, "bad", false, nothing, NaN, 0.1)
+            @test pick([merge(a,Dict(:overall_quality=>quality)),old]) == old
+        end
+        @test pick([merge(a, Dict(:source=>42)),old]) == old
+        @test pick([merge(a, Dict(:overall_quality=>"0"))]) !== nothing
+        spare = merge(backup,Dict(:source=>"DSCOVR",:bz_gsm=>4.))
+        @test pick([backup,spare]) == pick([spare,backup])
+    end
+
     @eval @testset "latest_cycle keys on issue epoch, not solar-wind vintage (L1 stall)" begin
         # Two hourly issue cycles that share ONE frozen solar-wind vintage (the L1-stall pattern):
         # keying on that vintage would merge them; keying on issue time must serve only the newest.

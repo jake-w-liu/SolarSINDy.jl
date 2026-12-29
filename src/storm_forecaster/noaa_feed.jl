@@ -42,6 +42,28 @@ function record_time(text)
     return stamp - Minute(tag[2] == "+" ? offset : -offset)
 end
 
+# One feed snapshot can contain retransmissions. Keep conflicts marked
+# through the end of the batch, even if the first value reappears later.
+function _noaa_minutes(rows, fields::NTuple{N,Symbol}, origin, minutes) where N
+    samples = Dict{Tuple{String,Int},Union{Nothing,Tuple{NTuple{N,Float64},Bool}}}()
+    count = 0
+    for row in rows
+        count += 1
+        row isa Union{AbstractDict,NamedTuple} || continue
+        time = record_time(feed_value(row, :time_tag))
+        source = feed_value(row, :source)
+        (time === nothing || !(source isa AbstractString) || isempty(strip(source))) && continue
+        m = Dates.value(time - origin) ÷ 60_000 + 1
+        1 <= m <= minutes || continue
+        key = (String(source), m)
+        values = map(k -> json_number(feed_value(row, k)), fields)
+        sample = (values, json_number(feed_value(row, :overall_quality)) == 0)
+        prior = get!(samples, key, sample)
+        isequal(prior, sample) || (samples[key] = nothing)
+    end
+    return samples, count
+end
+
 """
     read_noaa_records!(records, mag, wind, origin, minutes)
 
@@ -49,6 +71,9 @@ Adds the records of the two NOAA files (parsed JSON arrays) to `records`, a dict
 spacecraft to its [`SensorRecords`](@ref). Element 1 begins at the UTC minute `origin`. The rows may
 be named tuples or dictionaries with string or symbol keys. A record
 with an unknown form is skipped. Returns the numbers of records that were used and skipped.
+Within one call, identical records for a spacecraft, UTC minute and product count once. If the
+measurements or quality disagree, all copies count as skipped and the product at that minute
+is marked missing. A later call can replace that minute with a corrected reading.
 
 The feed leaves out most plasma records that failed the checks of the provider. A minute with magnetic-field
 data but without plasma data therefore counts as a flagged plasma record.
@@ -58,28 +83,24 @@ function read_noaa_records!(records::AbstractDict{String,SensorRecords}, mag, wi
     minutes >= 0 || throw(ArgumentError("negative feed length"))
     all(r -> length(r.bx) == minutes, values(records)) ||
         throw(DimensionMismatch("existing sensor records have a different duration"))
-    used = 0; skipped = 0
-    place(row) = begin
-        row isa Union{AbstractDict,NamedTuple} || return nothing
-        time = record_time(feed_value(row, :time_tag)); source = feed_value(row, :source)
-        (time === nothing || !(source isa AbstractString) || isempty(strip(source))) && return nothing
-        m = Dates.value(time - origin) ÷ 60_000 + 1
-        return 1 <= m <= minutes ? (get!(() -> SensorRecords(minutes), records, String(source)), m) : nothing
-    end
-    number(row, key) = json_number(feed_value(row, key))
-    good(row) = number(row, :overall_quality) == 0
-    for row in mag
-        at = place(row); if at === nothing; skipped += 1; continue; end
-        r, m = at; used += 1
-        r.bx[m] = number(row, :bx_gsm); r.by[m] = number(row, :by_gsm); r.bz[m] = number(row, :bz_gsm)
-        r.b[m] = number(row, :bt); r.field_good[m] = good(row)
+    field, nfield = _noaa_minutes(mag, (:bx_gsm, :by_gsm, :bz_gsm, :bt), origin, minutes)
+    plasma, nplasma = _noaa_minutes(wind, (:proton_speed, :proton_density, :proton_temperature), origin, minutes)
+    used = 0
+    for ((source, m), sample) in field
+        r = get!(() -> SensorRecords(minutes), records, source)
+        data, good = something(sample, ((NaN, NaN, NaN, NaN), false))
+        r.bx[m], r.by[m], r.bz[m], r.b[m] = data
+        r.field_good[m] = good
         r.plasma_sent[m] = true
+        used += !isnothing(sample)
     end
-    for row in wind
-        at = place(row); if at === nothing; skipped += 1; continue; end
-        r, m = at; used += 1
-        r.v[m] = number(row, :proton_speed); r.n[m] = number(row, :proton_density); r.t[m] = number(row, :proton_temperature)
-        r.plasma_sent[m] = true; r.plasma_good[m] = good(row)
+    for ((source, m), sample) in plasma
+        r = get!(() -> SensorRecords(minutes), records, source)
+        data, good = something(sample, ((NaN, NaN, NaN), false))
+        r.v[m], r.n[m], r.t[m] = data
+        r.plasma_sent[m] = true
+        r.plasma_good[m] = good
+        used += !isnothing(sample)
     end
-    return used, skipped
+    return used, nfield + nplasma - used
 end

@@ -113,7 +113,8 @@ The speeds that passed the checks are multiplied by `speed_scale`.
 
 A speed that falls by more than a quarter, or rises by more than a quarter while the field does not become stronger, is
 held back until three means in a row, for a fall four, confirm it. The same holds for a particle flux that rises to more
-than three times its level without a stronger field. With `restore_confirmed` the values that were held back are used
+than three times its level without a stronger field. A missing five-minute mean interrupts confirmation.
+With `restore_confirmed` the values that were held back are used
 once they are confirmed. Without it they stay missing, as they were for a forecast made at that time.
 """
 function checked_means(r::SensorRecords; restore_confirmed::Bool=true, temperature_scale::Real=1.0, speed_scale::Real=1.0)
@@ -127,7 +128,12 @@ function hold_back_speeds!(v, n, t, b, restore::Bool)
     level = NaN; age = typemax(Int) ÷ 2; held = Tuple{Int,Int,Float64,Float64,Float64}[]      # bin, direction, values
     for j in eachindex(v)
         age += 1
-        isfinite(v[j]) || continue
+        if !isfinite(v[j])
+            # Keep the pre-jump level and its age, but a confirmation
+            # must be a run of consecutive five-minute means.
+            empty!(held)
+            continue
+        end
         direction = sudden_change(v[j], level, age, b, j)
         if direction != 0
             isempty(held) || held[end][2] == direction || empty!(held)
@@ -146,7 +152,10 @@ const FLUX_LEVEL_VALUES = 12
 function hold_back_densities!(n, v, b, restore::Bool)
     recent = Float64[]; held = Tuple{Int,Float64}[]
     for j in eachindex(n)
-        isfinite(n[j]) || continue
+        if !isfinite(n[j]) || !isfinite(v[j])
+            empty!(held)
+            continue
+        end
         flux = n[j] * v[j] / 400
         if length(recent) >= 3 && flux > max(FLUX_SPIKE_RATIO * middle_value(recent), FLUX_SPIKE_LEAST) && !stronger_field(b, j)
             push!(held, (j, n[j]))

@@ -98,9 +98,9 @@ end
 #   mag  (/json/rtsw/rtsw_mag_1m.json):  time_tag, active, source, bt, bz_gsm, ...
 #   wind (/json/rtsw/rtsw_wind_1m.json): time_tag, active, source, proton_speed, proton_density, ...
 # Records from several spacecraft (e.g. SOLAR1, ACE) are interleaved and can repeat a time_tag;
-# `active=true` marks the currently-designated primary L1 source. We keep only active,
-# physically-valid rows and take the newest by time_tag, so a trailing null row does not blank
-# the panel and a stale/secondary record cannot masquerade as the current reading.
+# `active=true` marks the currently designated primary L1 source. Prefer
+# the newest usable active reading and fall back to a secondary source
+# only if none of the active readings can be used.
 
 # Named-key numeric field from a JSON object, or nothing on
 # missing key / null / non-finite value.
@@ -117,7 +117,7 @@ end
 
 # `active` flag: true when the key is absent (single-source feeds) or explicitly
 # Boolean true. Malformed encodings are not preferred as the designated source;
-# the second selection pass can still use their otherwise valid measurements.
+# the fallback can still use their otherwise valid measurements.
 function _rtsw_active(obj)
     try
         haskey(obj, :active) || return true
@@ -134,7 +134,7 @@ end
 function _rtsw_latest(arr, reqkeys::Vector{Symbol};
                       bounds::Dict{Symbol,Tuple{Float64,Float64}} = Dict{Symbol,Tuple{Float64,Float64}}(),
                       reference::DateTime = now(UTC))
-    (arr === nothing || length(arr) < 1) && return nothing
+    arr isa Union{AbstractVector,Tuple} || return nothing
     _valid(obj) = begin
         time_value = try
             haskey(obj, :time_tag) ? obj[:time_tag] : nothing
@@ -144,6 +144,10 @@ function _rtsw_latest(arr, reqkeys::Vector{Symbol};
         end
         t = _swpc_dt(time_value)
         t === missing && return (false, missing)
+        # Some historical products omit the quality flag. An explicit flag
+        # must be a valid zero, even for a secondary spacecraft.
+        haskey(obj, :overall_quality) && _rtsw_field(obj, :overall_quality) != 0 &&
+            return (false, missing)
         t > reference + Millisecond(round(Int, SWPC_FUTURE_TOL_MIN * 60_000)) &&
             return (false, missing)
         for k in reqkeys
@@ -156,19 +160,35 @@ function _rtsw_latest(arr, reqkeys::Vector{Symbol};
         end
         return (true, t)
     end
-    for require_active in (true, false)          # prefer the active source, else any valid source
-        best = nothing; best_t = missing
-        for obj in arr
-            require_active && !_rtsw_active(obj) && continue
-            ok, t = _valid(obj)
-            ok || continue
-            if best_t === missing || t > best_t
-                best = obj; best_t = t
-            end
+    # Zero marks a conflicting time for one source. A later copy cannot
+    # restore it, and a different spacecraft at that time stays eligible.
+    seen = Dict{Tuple{DateTime,String},Int}()
+    for (i, obj) in pairs(arr)
+        ok, t = _valid(obj)
+        ok || continue
+        source = get(obj, :source, nothing)
+        (source === nothing || source isa AbstractString) || continue
+        key = (t, isnothing(source) ? "" : String(source))
+        j = get!(seen, key, i)
+        (j == i || j == 0) && continue
+        prior = arr[j]
+        if _rtsw_active(prior) != _rtsw_active(obj) ||
+           any(k -> _rtsw_field(prior, k) != _rtsw_field(obj, k), reqkeys)
+            seen[key] = 0
         end
-        best !== nothing && return best
     end
-    return nothing
+    # Break equal-time ties between spacecraft by name, independent of
+    # both the incoming record order and the dictionary iteration order.
+    best = nothing
+    rank = nothing
+    for ((t, source), i) in seen
+        i == 0 && continue
+        candidate = (_rtsw_active(arr[i]), t, source)
+        if isnothing(rank) || candidate > rank
+            rank, best = candidate, arr[i]
+        end
+    end
+    return best
 end
 
 function swpc_solar_wind()

@@ -587,6 +587,29 @@ end
     late = craft([288 < j <= 576 ? 60 : 0 for j in 1:n]); marked = SF.turned_fields([right, right2, late])[:, 3]; @test !any(marked[1:289]) && all(marked[500:576]) && !marked[n] && SF.turned_fields([late])[n, 1] == false
 end
 
+@testset "A gap breaks confirmation of a speed or particle flux jump" begin
+    for restore in (false,true), (base,jump,needed) in ((400.,650.,3),(700.,400.,4))
+        for before in 1:needed-1
+            prefix = [fill(base,12); fill(jump,before); NaN]
+            v = [prefix; fill(jump,needed)]
+            n, t = fill(4.,length(v)), fill(1e5,length(v))
+            SF.hold_back_speeds!(v,n,t,fill(5.,length(v)),restore)
+            @test all(isnan, v[13:length(prefix)])
+            @test all(isnan, n[13:length(prefix)-1]) && all(isnan, t[13:length(prefix)-1])
+            @test v[end] == jump
+            @test all(restore ? isfinite : isnan, v[length(prefix)+1:end-1])
+        end
+    end
+    for restore in (false,true), before in 1:2
+        prefix = [fill(4.,12); fill(50.,before); NaN]
+        n = [prefix; fill(50.,3)]
+        SF.hold_back_densities!(n,fill(400.,length(n)),fill(5.,length(n)),restore)
+        @test all(isnan, n[13:length(prefix)])
+        @test n[end] == 50.
+        @test all(restore ? isfinite : isnan, n[length(prefix)+1:end-1])
+    end
+end
+
 @testset "NOAA feed" begin
     origin = DateTime(2026, 12, 22); row(; k...) = Dict{Symbol,Any}(k...)
     mag = [row(time_tag="2026-12-22T00:03:00", source="ACE", bx_gsm=1.0, by_gsm=2.0, bz_gsm=-3.0, bt=3.8, overall_quality=0), row(time_tag="2026-12-22T00:04:00", source="ACE", bx_gsm=1.0, by_gsm=nothing, bz_gsm=-3.0, bt=3.8, overall_quality=0),
@@ -618,6 +641,34 @@ end
     @test SF.read_noaa_records!(records, [merge(edge, (source="  ",))], [], origin, 60) == (0, 1)
     @test_throws ArgumentError SF.read_noaa_records!(records, [], [], origin + Second(1), 60)
     @test_throws DimensionMismatch SF.read_noaa_records!(records, [edge], [], origin, 61)
+end
+
+@testset "NOAA retransmissions and conflicting readings" begin
+    origin = DateTime(2015,1,1)
+    a = (source="ACE", time_tag="2015-01-01T00:00Z", overall_quality=0,
+         bx_gsm=1., by_gsm=2., bz_gsm=-12., bt=12.3)
+    b = merge(a, (time_tag="2015-01-01T01:00:00+01:00", bz_gsm=12.))
+    wind = (source="ACE", time_tag=a.time_tag, overall_quality=0,
+            proton_speed=450., proton_density=4., proton_temperature=1e5)
+    fast = merge(wind, (proton_speed=800.,))
+    other = merge(a, (source="IMAP",))
+    for rows in ([a,b,a], [b,a,a], [a,a,b])
+        records = Dict{String,SF.SensorRecords}()
+        @test SF.read_noaa_records!(records, [rows; other], [wind,wind], origin, 5) == (2,4)
+        r = records["ACE"]
+        @test !r.field_good[1] && all(isnan, (r.bx[1],r.by[1],r.bz[1],r.b[1]))
+        @test records["IMAP"].bz[1] == -12.
+        bins = SF.checked_means(r)
+        @test isnan(bins.bz[1]) && bins.v[1] == 450.
+        # A later feed may revise an earlier minute. New conflicts invalidate old values.
+        @test SF.read_noaa_records!(records, [a,a], [wind,fast,wind], origin, 5) == (1,4)
+        @test r.field_good[1] && r.bz[1] == -12.
+        @test r.plasma_sent[1] && !r.plasma_good[1] && all(isnan, (r.v[1],r.n[1],r.t[1]))
+        @test SF.read_noaa_records!(records, [], [fast], origin, 5) == (1,0)
+        @test r.plasma_good[1] && r.v[1] == 800.
+        @test SF.read_noaa_records!(records, [a,merge(a,(overall_quality=1,))], [], origin, 5) == (0,2)
+        @test !r.field_good[1] && isnan(r.bz[1])
+    end
 end
 
 @testset "order of the spacecraft" begin

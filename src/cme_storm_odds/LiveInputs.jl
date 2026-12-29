@@ -59,7 +59,7 @@ entry(x, name) = get(x, name, nothing)
 reason(err) = first(first(split(sprint(showerror, err), '\n')), 200)
 
 """
-Entries of a list that are records, as dictionaries whose values have been read. A table whose first row holds the names of the columns is
+Convert dictionaries and named tuples to records with symbol keys. A table whose first row holds the names of the columns is
 turned into records; NOAA has changed between the two forms. An entry that cannot be read (a name with a NUL sign, a
 broken escape sequence) is left out like one that is no record.
 """
@@ -73,7 +73,7 @@ function records(name, list, problems, broken=Set{String}())
     for k in eachindex(list)
         try
             r = list[k]
-            if r isa AbstractDict
+            if r isa Union{AbstractDict,NamedTuple}
                 push!(rows, Dict{Symbol,Any}(Symbol(a) => b for (a, b) in pairs(r)))
             elseif k == 1 && r isa AbstractVector && all(h -> h isa AbstractString, r)
                 heads = Symbol.(r)
@@ -259,7 +259,9 @@ const STUCK = 10
 
 """
 One quantity from the records of NOAA as (stamps, values), one spacecraft only. The active spacecraft comes first; if
-it has less than a third of the valid values that another one has in the last four hours, that one stands in. A value that comes
+it has less than a third of the valid values that another one has in the last four hours, that one stands in.
+For each series, count a repeated timestamp once and omit conflicting measurements before testing for a stuck instrument.
+A value that comes
 $STUCK times in a row or more is left out, because the instrument hangs: in real measurements no value came more than three times in a row.
 For the ions this holds above the background, $ION_BACKGROUND particles per cm² s sr MeV. A record whose southward or
 northward field is larger than its total field is left out as well. With `parts`, for example `(:bx_gsm, :by_gsm, :bz_gsm)`, the
@@ -268,18 +270,36 @@ result holds these quantities of the chosen records in place of the first one, `
 function noaa_series(name, answer, key, issue, problems, newest; flag=:overall_quality, parts=())
     stamps, values, craft, impossible, more = DateTime[], Float64[], String[], 0, NTuple{length(parts),Float64}[]
     lo, hi = PHYSICAL[key === :p7 ? :ion_flux : key === :proton_speed ? :wind_speed : key === :bt ? :field : :bz]
+    seen = Dict{Tuple{String,DateTime},Int}()
+    conflict = BitVector()
     for r in records(name, answer, problems)
         t, v = utc(entry(r, :time_tag)), number(entry(r, key))
-        (t === nothing || !(issue - Day(9) <= t <= issue) || isnan(v) || is_fill(v) || whole(something(entry(r, flag), 0), 1) != 0) && continue
+        (t === nothing || !(issue - Day(9) <= t <= issue) || isnan(v) || is_fill(v) || number(get(r, flag, 0)) != 0) && continue
         contradictory = key in (:bt, :bz_gsm) && abs(number(entry(r, :bz_gsm))) > number(entry(r, :bt)) + 1
         lo <= v <= hi && !contradictory || (impossible += 1; continue)
-        push!(stamps, t); push!(values, v); push!(craft, get(r, :active, true) in (true, "true") ? "" : string(entry(r, :source))); push!(more, map(p -> number(entry(r, p)), parts))
+        # Active measurements form one series. Each alternate spacecraft
+        # has a separate series and can still cover an ambiguous active time.
+        s = get(r, :active, true) in (true, "true") ? "" : string(entry(r, :source))
+        components = map(p -> number(entry(r, p)), parts)
+        i = get!(seen, (s, t), length(stamps) + 1)
+        if i <= length(stamps)
+            (isequal(values[i], v) && isequal(more[i], components)) || (conflict[i] = true)
+            continue
+        end
+        push!(stamps, t); push!(values, v); push!(craft, s); push!(more, components)
+        push!(conflict, false)
+    end
+    if any(conflict)
+        times = count(conflict)
+        unit = times == 1 ? "timestamp" : "timestamps"
+        push!(problems, "$name: conflicting measurements at $times $unit left out")
     end
     impossible > 0 && push!(problems, "$name: $impossible impossible values left out (outside $lo to $hi$(key in (:bt, :bz_gsm) ? " or with a component larger than the total field" : ""))")
     # hanging instruments first, so that another spacecraft can stand in for them
-    hanging = falses(length(stamps)); remarks = Dict{String,Vector{String}}()
+    hanging = copy(conflict); remarks = Dict{String,Vector{String}}()
     for s in unique(craft)
-        k = sort!(findall(==(s), craft); by=i -> stamps[i]); first_equal = 1
+        k = sort!(findall(i -> craft[i] == s && !conflict[i], eachindex(craft)); by=i -> stamps[i])
+        first_equal = 1
         for j in eachindex(k)
             j < length(k) && values[k[j+1]] == values[k[j]] && continue
             if j - first_equal + 1 >= STUCK && (key !== :p7 || values[k[j]] > ION_BACKGROUND)

@@ -88,6 +88,9 @@ The page on the storm forecaster in the manual states the conditions of use of t
    ACE minute records must match the UTC date in the file name. Rebuild the minute and received
    stores, tables and fits made with the older reader. Some daily files repeated midnight of the
    following day, which could overwrite the first minute of the requested day.
+   Rebuild the received wind store after changing the sensor checks. Confirmation of
+   a speed or density jump now starts over after a gap in the five-minute means.
+   Keep the original store with its fit for comparisons.
 
    ```sh
    julia --project="$F/ingestion" --threads=4 "$F/ingest.jl" ace DAILY_FOLDER MINUTES/ACE
