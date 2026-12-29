@@ -49,9 +49,10 @@ struct StormHistory
             throw(ArgumentError("the origin of a history must be a full hour"))
         return new(origin, series..., Int(first_hour), valid_values(dst, VALID_RANGE[end]))
     end
-    "The same history with other hourly values, which begin at the same hour. The five-minute series are shared."
-    StormHistory(h::StormHistory, dst::AbstractVector) =
-        new(h.origin, h.bx, h.by, h.bz, h.b, h.v, h.n, h.t, h.p, h.index, h.first_hour, valid_values(dst, VALID_RANGE[end]))
+    "Replace hourly values, sharing the wind. Use copy_index=true before revising the minute index."
+    StormHistory(h::StormHistory, dst::AbstractVector; copy_index::Bool=false) =
+        new(h.origin, h.bx, h.by, h.bz, h.b, h.v, h.n, h.t, h.p, copy_index ? copy(h.index) : h.index,
+            h.first_hour, valid_values(dst, VALID_RANGE[end]))
 end
 
 "Number of five-minute bins of a history."

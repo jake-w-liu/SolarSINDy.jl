@@ -49,7 +49,8 @@ const MEASURED_MEMORY_STEPS = 120.0
 
 What the wind of the whole history alone gives, without any measured index; prepared once for many issues. `value` is the slow
 part of the ring current at the end of every step, `driven` the hourly index of the equation [nT] and `measured` the share of measured
-wind in the ten hours or so before.
+wind in the ten hours or so before. Keep the wind arrays unchanged for the
+lifetime of the run. Rebuild it after updating wind measurements.
 """
 struct WindRun
     equation::StormEquation
@@ -62,6 +63,24 @@ end
 function WindRun(q::StormEquation, h::StormHistory)
     driver, pressure = slow_wind(h); value = slow_values(q, driver, pressure)
     return WindRun(q, h, value, 1 - STEP_HOURS / q.slow_decay, driven_hours(q, h, driver, pressure, value)...)
+end
+
+"Check the four wind series used by the cached calculation. Dst and index editions may differ."
+function check_wind_run(run::WindRun, h::StormHistory, q::StormEquation)
+    source = run.history
+    n = bin_count(h)
+    run.equation == q || throw(ArgumentError("wind run uses a different storm equation"))
+    source.origin == h.origin && length(run.value) == n &&
+        length(run.driven) == length(run.measured) == n ÷ STEPS_PER_HOUR ||
+        throw(ArgumentError("wind run uses a different time axis or has incomplete arrays"))
+    # Repeated forecasts normally share these arrays. Also accept exact
+    # copies, including missing measurements in the same bins.
+    for key in (:bz, :b, :v, :p)
+        a, b = getfield(source, key), getfield(h, key)
+        length(b) == n && (a === b || isequal(a, b)) ||
+            throw(ArgumentError("wind run has incompatible $key measurements"))
+    end
+    return nothing
 end
 
 "Hourly means of the index from the wind alone and the share of measured wind; the wind of a step reaches Earth `DRIVEN_TRAVEL_STEPS` steps later."

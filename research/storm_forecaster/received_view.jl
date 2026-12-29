@@ -140,7 +140,7 @@ struct ReceivedView
     hours::Vector{Int}            # changed hours
 end
 function ReceivedView(kept, e::Estimates)
-    h = kept.late; own = StormHistory(h.origin, h.bx, h.by, h.bz, h.b, h.v, h.n, h.t, h.p, h.index, h.first_hour, h.dst)
+    h = kept.late; own = StormHistory(h, h.dst; copy_index=true)
     return ReceivedView(StormHistory(own, kept.early.dst), own, kept, e, Int[])
 end
 

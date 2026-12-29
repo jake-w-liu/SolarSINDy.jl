@@ -90,6 +90,7 @@ Reads the known data for one issue and writes the inputs of the wind continuatio
 where a stream ends earlier, the newest value that exists takes its place.
 """
 function prepare!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, issue::Integer, limits::KnownUntil)
+    check_wind_run(wind_run, h, q)
     known = newest_known(h, limits, issue); fill_window!(ws.window, h, known)
     now = PresentWind(ws.window, known, Int(issue)); storm = storm_level(h, known); zero = zero_level!(ws.moments, h, wind_run, limits, known.hour)
     level = start_level(ws, h, q, wind_run, limits, now, zero, Int(issue), known, storm)
@@ -103,6 +104,13 @@ end
 function data_ages(issue::Integer, k::KnownUntil)
     age(j) = j == NO_DATA ? AGE_LIMIT_BINS : fld(issue, 5) - j
     return age(k.field), age(k.plasma), age(k.index), k.hour == NO_HOUR ? AGE_LIMIT_BINS : fld(issue, 5) - 12 * (k.hour + 1)
+end
+
+"Elapsed minutes for display, including partial bins. Keep the missing-stream marker intact."
+function elapsed_minutes(issue::Integer, k::KnownUntil)
+    age(j) = j == NO_DATA ? 5AGE_LIMIT_BINS : issue - 5j
+    dst = k.hour == NO_HOUR ? 5AGE_LIMIT_BINS : issue - 60*(k.hour+1)
+    return age(k.field), age(k.plasma), age(k.index), dst
 end
 
 """

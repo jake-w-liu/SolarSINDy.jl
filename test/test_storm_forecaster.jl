@@ -326,6 +326,44 @@ end
     @test SF.rolling_hour(h, issue) == s.dst[24*38] && isapprox(SF.rolling_hour(h, issue + 30), sum(s.index[j-5:j+6]) / 12 - 4; atol=0.05)
 end
 
+@testset "wind cache matches the equation, clock and measurements" begin
+    s = sample_history()
+    h = history(s)
+    m = SF.equation_only_model(Q0)
+    issue = 60 * 24 * 38
+    cache = SF.WindRun(Q0, h)
+    fresh = SF.forecast(m, h, issue)
+    @test same(fresh, SF.forecast(m, history(s), issue; wind_run=cache))
+    revised = SF.StormHistory(h, h.dst .+ 1; copy_index=true)
+    @test revised.v === h.v && revised.index !== h.index
+    @test same(SF.forecast(m, revised, issue), SF.forecast(m, revised, issue; wind_run=cache))
+    for key in (:bz, :b, :v, :p)
+        other = altered(s)
+        other[key][issue÷5-60] += 1
+        @test_throws ArgumentError SF.forecast(m, history(other), issue; wind_run=cache)
+    end
+    @test_throws ArgumentError SF.forecast(m, history(s; origin=DateTime(2014)), issue; wind_run=cache)
+    @test_throws ArgumentError SF.forecast(SF.equation_only_model(), h, issue; wind_run=cache)
+    @test_throws ArgumentError SF.forecast(m, history(sample_history(days=39)), issue; wind_run=cache)
+    pop!(cache.measured)
+    @test_throws ArgumentError SF.forecast(m, h, issue; wind_run=cache)
+end
+
+@testset "reported data ages include the minutes since the most recent bin" begin
+    h = history(sample_history())
+    issue = 60 * 24 * 38
+    m = SF.equation_only_model(Q0)
+    cache = SF.WindRun(Q0, h)
+    for minute in (0, 1, 2, 3, 4, 5, 39, 59, 60, 64)
+        t = issue + minute
+        k = SF.known_at(t; plasma_delay=16, index_delay=0, dst_delay_hours=3)
+        f = SF.forecast(m, h, t; known=k, wind_run=cache)
+        @test f.ages == (t-5k.field, t-5k.plasma, t-5k.index, t-60*(k.hour+1))
+    end
+    gone = SF.KnownUntil(SF.NO_DATA, SF.NO_DATA, SF.NO_DATA, SF.NO_HOUR)
+    @test SF.forecast(m, h, issue+4; known=gone, wind_run=cache).ages == ntuple(_ -> 7200, 4)
+end
+
 @testset "forecasts use nothing that was measured later" begin
     s = sample_history(); m = SF.equation_only_model(Q0); r = MersenneTwister(5)
     for issue in (60 * 24 * 37 + 35, 60 * 24 * 38, 60 * 24 * 37 + 5)

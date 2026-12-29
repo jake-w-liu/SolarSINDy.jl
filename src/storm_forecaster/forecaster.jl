@@ -100,7 +100,8 @@ Forecast issued at `time`. `hourly[h]` is the mean index of hour `h` after the i
 expected lowest hourly mean. `low`, `median` and `high` bound the central 90% range for the seven hours and
 the lowest value (last element). `odds[level, target]` is the probability of a value at or below
 `STORM_LEVELS_NT[level]`; [`chance_of_lowest`](@ref) gives it for any other level. `equation` is the forecast of the storm equation alone, `driver` the predicted mean driving
-[mV/m] in the hours after the newest measurement. `ages` are the minutes since the newest field, plasma and index data and since the end of the last hour with a known Dst.
+[mV/m] in the hours after the newest measurement. `ages` are elapsed minutes since the newest field, plasma and index
+data and since the end of the last hour with a known Dst. Missing streams use 7200 minutes.
 """
 struct StormForecast
     time::DateTime
@@ -174,6 +175,8 @@ Forecast for the seven hours after minute `issue` of the history, from the data 
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
 A start value that states a large standard error (`known.level_error`) widens the ranges of all hours.
 Widths and standard errors that yield indistinguishable or nonfinite quantile knots raise an `ArgumentError`.
+Reuse a `wind_run` only with its original equation, time axis and unchanged wind measurements.
+Rebuild the run after any in-place changes to those arrays.
 """
 function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace())
@@ -206,7 +209,7 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     # The lowest hour of seven cannot be less likely to reach a level than any single hour. Its chance is therefore the largest of the eight, and its quantiles are the smallest.
     for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, end] = chance_of_lowest(distributions, limit); end
     low[end], middle[end], high[end] = minimum(low), minimum(middle), minimum(high)
-    return StormForecast(h.origin + Minute(s.issue), m.identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), 5 .* data_ages(s.issue, s.known), distributions)
+    return StormForecast(h.origin + Minute(s.issue), m.identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), elapsed_minutes(s.issue, s.known), distributions)
 end
 
 # errors of the equation alone with relaxing wind in units of storm_size (training years, research/fallback_errors.py)
