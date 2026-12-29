@@ -1,0 +1,10 @@
+[deps]
+CodecZlib = "944b1d66-785c-5afd-91f1-9de20f533193"
+NCDatasets = "85f8d34a-cbdd-5861-8df4-14fed0d494ab"
+NPZ = "15e1cf62-19b3-5cfa-8e77-841668bca605"
+
+[compat]
+CodecZlib = "0.7.9"
+NCDatasets = "0.14.16"
+NPZ = "0.4.3"
+julia = "1.13.5"

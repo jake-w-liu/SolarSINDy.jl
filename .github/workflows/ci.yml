@@ -45,18 +45,53 @@ jobs:
           coverage: 'false'
       - name: Tests of the dashboard page
         run: node --test --test-reporter=tap app/test/frontend_freshness.cjs
+      - name: Julia storm research checks
+        run: julia --project=. --check-bounds=yes research/storm_forecaster/test/test_research.jl
+      - name: Check that tracked source files are unchanged
+        run: git diff --exit-code
+
+  training:
+    name: Julia training and replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OMP_NUM_THREADS: '1'
+      F: research/storm_forecaster
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+        with:
+          delete-old-caches: 'false'
+      - name: Install the Julia research environments
+        run: |
+          julia --startup-file=no "$F/setup_training.jl"
+          julia --startup-file=no --project="$F/ingestion" -e 'using Pkg; Pkg.instantiate()'
+      - name: Test source ingestion, fitting and all forecast horizons
+        run: |
+          J="$(julia --startup-file=no -e 'print(Sys.BINDIR)')"
+          PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_ingest.jl"
+          PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes "$F/test/test_native.jl"
+          PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes --threads=2 "$F/test/synthetic/pipeline.jl" "$RUNNER_TEMP/storm-fixture"
+      - name: Check that tracked source files are unchanged
+        run: git diff --exit-code
+
+  reference:
+    name: Historical reference tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
-        if: runner.os == 'Linux'
         with:
           python-version: '3.14'
-      - name: Synthetic storm forecasting and scoring tests
-        if: runner.os == 'Linux'
+      - name: Preserve independent checks of the original research implementation
         run: |
           python3 -m pip install -r research/storm_forecaster/requirements.txt
           python3 -m unittest discover -s research/storm_forecaster/test -p 'test*.py'
-          julia --project=. --check-bounds=yes research/storm_forecaster/test/test_research.jl
-      - name: Check that tracked source files are unchanged
-        run: git diff --exit-code
+          git diff --exit-code
 
   docs:
     name: Manual

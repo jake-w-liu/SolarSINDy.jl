@@ -22,12 +22,34 @@ and the delay of each row, and `start_late.f32` holds the estimates of the hours
 `wind` and `targets` stages, which do not depend on station estimates. The main tables and references always check
 the exact correspondence of the estimates.
 
-## What is needed
+## Julia workflow
 
-- Julia with the environment of this package. Use a POSIX system supporting Python process forks for training.
-- Python 3.14 with the packages in `requirements.txt`. From this directory run `python3 -m pip install -r requirements.txt` in a virtual environment.
-- 16 GB of memory, about 10 GB of disk space for the data and 1.2 GB for every run. One complete run takes between one and two hours
-  on a laptop with eight processors.
+Use Julia 1.13.5 or later in the 1.x series. Forecasting with an existing model uses the package
+environment alone. Training uses Julia with the LightGBM 4.7.0 shared library. Raw input conversion
+has a separate Julia environment for compressed NetCDF files. Neither workflow launches Python.
+The Julia NPZ package reads and writes the array archives, including those from earlier runs.
+
+Run these commands from the repository root. Each uses a separate project so that the forecast
+service has no dependency on the research tools.
+
+```sh
+F=research/storm_forecaster
+julia --startup-file=no "$F/setup_training.jl"
+julia --project="$F/ingestion" -e 'using Pkg; Pkg.instantiate()'
+julia --project="$F/native" --check-bounds=yes "$F/test/test_native.jl"
+julia --project="$F/ingestion" --check-bounds=yes "$F/test/test_ingest.jl"
+julia --project="$F/native" --threads=3 --check-bounds=yes "$F/test/synthetic/pipeline.jl" NEW_FOLDER
+```
+
+The setup script checks the SHA-256 of the upstream [LightGBM release](https://github.com/microsoft/LightGBM/releases/tag/v4.7.0)
+before installing the library under the Julia depot on x86-64 Linux, Windows or macOS. For other machines
+or an existing build, set `STORM_LIGHTGBM_LIBRARY` to the absolute path of the trusted shared library.
+The setup script checks the required symbols. Scoring alone requires `Pkg.instantiate()` in `native` and no LightGBM installation.
+
+The synthetic run creates its own 49,380 hours of measurements, interrupts and resumes training,
+checks 4,000 forecasts, replays the range controller and exercises the refusal of damaged checkpoints.
+It requires a new directory. The research programs do not install a new model into the live service.
+Set the number of Julia threads to suit memory. Each fitting thread can hold a separate design matrix.
 
 The programs work in one folder, which `STORM_HOME` names (default: the present folder).
 
@@ -39,8 +61,8 @@ The programs work in one folder, which `STORM_HOME` names (default: the present 
 | `STORM_REALTIME_STORE` | `$STORM_HOME/realtime` | real-time wind and start values, as they were received |
 | `STORM_SHOWN_STORE` | `$STORM_HOME/shown` | hourly Dst in the versions that were shown in real time |
 | `STORM_TABLE` | `$STORM_HOME/table/` | inputs and targets of all rows |
-| `STORM_OLD` | `$STORM_HOME/present.pkl` | stored forecasts of the hourly mixture, for `score.py` |
-| `PYTHON`, `JULIA`, `JL_THREADS`, `WORKERS` | `python3`, `julia`, 4, 4 | programs and number of processors |
+| `STORM_LIGHTGBM_LIBRARY` | installed by the setup script | optional absolute path for an existing build |
+| `JULIA`, `JL_THREADS` | `julia`, 4 | executable and threads if using the shell launcher |
 
 ## Data
 
@@ -58,16 +80,40 @@ The page on the storm forecaster in the manual states the conditions of use of t
 
 ## Order of the steps
 
-1. `ace_minutes.py DAILY_FOLDER MINUTES/ACE` and `l1_minutes.py DSCOVR|SOLAR1 FILES MINUTES/NAME` read the files of the spacecraft, and
-   `ace_latitude.py LOCATIONS MINUTES/ACE` reads the positions of ACE. `realtime.jl MINUTES OUT` then makes one record of them, with the sensor checks and the merging rules of the live service. It corrects the
-   direction of ACE's field; its head explains why.
-2. `shown_dst.py KYOTO_FILE LEVEL_FOLDER OUT` writes the hourly Dst as users saw it in real time. The program explains how the zero level of these
-   values differs from that of the later ones.
-3. `start_values.py STATE_DATA OUT` collects the station minutes. `start_values.jl hours|rows DSTNOW_FOLDER MINUTES OUT` then computes
-   the start value that a user would have had at each time of issue since February 2012. For rows in which the quick-look values are late, it also
-   computes the estimates that the service would have made at the end of each hour in between, because the service keeps and uses them.
-4. `build_table.jl wind OUT` writes the inputs and targets of the wind models, `build_table.jl targets OUT` the times of issue and the outcomes. All
-   runs share these tables.
+1. Set `STORM_HOME` to an absolute working folder. Convert the downloaded archives using the
+   following commands. Each source directory holds the corresponding daily or monthly files.
+   Include level 2 and 3 plasma files in the same SOLAR1 input directory. The level 3 product
+   takes precedence where it contains timely records. A malformed input file stops the conversion.
+
+   ```sh
+   julia --project="$F/ingestion" --threads=4 "$F/ingest.jl" ace DAILY_FOLDER MINUTES/ACE
+   julia --project="$F/ingestion" "$F/ingest.jl" latitude LOCATIONS MINUTES/ACE
+   julia --project="$F/ingestion" "$F/ingest.jl" spacecraft DSCOVR DSCOVR_FILES MINUTES/DSCOVR
+   julia --project="$F/ingestion" "$F/ingest.jl" spacecraft SOLAR1 SOLAR1_FILES MINUTES/SOLAR1
+   julia --project="$F/native" "$F/realtime.jl" MINUTES "$STORM_HOME/realtime"
+   ```
+
+2. Reconstruct the two versions of the hourly index and the station series.
+
+   ```sh
+   julia --project="$F/ingestion" "$F/ingest.jl" shown KYOTO_FILE "$F" "$STORM_HOME/shown"
+   julia --project="$F/ingestion" "$F/ingest.jl" stations STATE_DATA "$STORM_HOME/stations"
+   ```
+
+3. Make the starting estimates at each cutoff, including estimates between late Dst pages.
+
+   ```sh
+   julia --project="$F/native" "$F/start_values.jl" hours src/dst_now "$STORM_HOME/stations" "$STORM_HOME/realtime"
+   julia --project="$F/native" "$F/start_values.jl" rows src/dst_now "$STORM_HOME/stations" "$STORM_HOME/realtime"
+   ```
+
+4. Build the common tables with the same station estimates and issue times.
+
+   ```sh
+   julia --project="$F/native" --threads=4 "$F/storm.jl" wind "$STORM_HOME/table"
+   julia --project="$F/native" --threads=4 "$F/storm.jl" targets "$STORM_HOME/table"
+   ```
+
 5. Every run has a folder `runs/NAME` with a file `split.json` that names its hours, counted from 1 January 1995:
 
    ```json
@@ -79,91 +125,61 @@ The page on the storm forecaster in the manual states the conditions of use of t
    same bounds in both fields and add exactly one criterion, such as `"leave_out": -200` for Dst or
    `"leave_out_wind": 10` for V·B in mV/m. Test rows include the three days on each side of a selected hour.
    An empty holdout fails. Training also excludes any forecast that would use an outcome hour of a held-out row.
-6. `chain.sh NAME FIRST LAST` makes the complete training on the hours from FIRST to LAST. Run it from a dedicated data directory, or set `STORM_HOME`. Use one new run folder with
-   only `split.json`. Set `PYTHON` and `JULIA` to interpreter paths if needed. The launcher records SHA-256 hashes
-   of the split, data tables, station and delay files, sources and outputs in `.completed.json`. It records each step
-   only after the program exits successfully and writes all required files. A second invocation checks these records
-   before resuming. Changed or unrecorded files require a fresh run folder. A crash can leave `.chain.lock`.
-   Verify that the previous job has stopped before recovering. Keep old outputs separate from the new folder.
+6. Create a dedicated folder `$STORM_HOME/runs/norm` with the split above. Keep the same input
+   paths and date policy throughout training and packaging.
 
-   | Step | Program | Result in the run folder |
-   |---|---|---|
-   | hours and outcomes left out | `train.py split` | `left_out.u8`, `left_out_targets.u8` |
-   | coefficients of the storm equation | `fit_equation.jl` | `equation` |
-   | wind that follows the newest measurement | `train.py wind` | `wind.trees`, `driver.f32` |
-   | pressure in the same hours | `train.py pressure` | `pressure.trees`, `pressure.f32` |
-   | spread of the wind around this prediction | `train.py spread` | `wind_spread.txt` |
-   | equation runs and inputs of the corrections | `build_table.jl main` | `inputs.f32`, `base.f32`, `spread.f32`, `second.f32`, `level.f32` |
-   | corrections of the equation | `train.py mean` | `mean.f32`, `corrections.trees` |
-   | share of the second equation in deep storms | `train.py share` | `second_opinion.txt`, `final.f32` |
-   | ranges and odds | `train.py range` | `range.npz`, `range.trees` |
-   | published equations on the same rows | `references.jl` | `references.f32` |
+   ```sh
+   julia --project="$F/native" --threads=4 "$F/storm.jl" train norm 720 166368
+   julia --project="$F/native" "$F/storm.jl" package norm MODEL_FOLDER "development run norm"
+   julia --project="$F/native" "$F/storm.jl" verify norm MODEL_FOLDER
+   ```
 
-   Calendar groups use UTC years. A training label must fit inside its group, including any extra clock hour.
-   The wind, pressure, correction and range trees omit the group they predict for training diagnostics.
-   The storm equation, wind spread and range calibration use the training period as a whole. Training scores
-   therefore describe individual fitting stages and cannot establish independent performance of the full model.
-7. `train.py package runs/NAME MODEL_FOLDER IDENTITY` writes the files that the service loads. IDENTITY is the name of the model that
-   appears in every product.
+   `chain.sh NAME FIRST LAST` also launches the Julia trainer. Each stage writes a record in
+   `.julia-completed.json` after the outputs are complete. A rerun verifies checksums of the input
+   data, source, library and completed outputs before resuming. Use `STOP_AFTER=spread` or
+   `STOP_AFTER=mean` to pause at a verified stage. A stale lock, changed inputs or unexpected
+   outputs block reuse. Preserve the failed run and use a fresh folder. Package only into a new directory.
 
-## Checks
+   The sequence is split, equation fit, wind continuation, pressure, wind distribution, equation
+   and feature tables, learned corrections, second equation weights, uncertainty and published
+   references. Training diagnostics use calendar groups. Each training label stays within its
+   group, including the extra hour needed for interpolation. The equation, spread and range
+   calibration still use the full training period.
 
-| Program | Question |
-|---|---|
-| `check_package.jl RUN MODEL_FOLDER` | Does Julia give the same forecasts as the training program? In 4,000 rows none may differ by more than 0.001 nT, unless an input lies within one rounding step of a threshold of a tree; the program then repeats the forecast with the rounded numbers of the training program and demands agreement. |
-| `score.py FIRST_YEAR LAST_YEAR RUN…` | How good are the forecasts against the older method, persistence and published equations? |
-| `score_training.py RUN` | What do the training diagnostics show for the component models? |
-| `score_unseen.py RUN` | How good are they in storms that the run has never seen? |
-| `score_lost.py FIRST_YEAR LAST_YEAR RUN…` | How good are they between the full hours and with lost data? |
-| `old_storms.jl MODEL_FOLDER HOURLY_FILE` | How good are they in the storms before 1995? |
-| `check_months.py RUN` | Do the 90% ranges hold in every month? |
-| `watch_rates.py FIRST_YEAR LAST_YEAR RUN` | How often do alert levels and watches occur, and how often does the storm follow? |
-| `extremes.jl MODEL_FOLDER` | What happens with wind stronger than ever measured and with impossible values? |
-| `wrong_level.jl RUN MODEL_FOLDER FIRST_YEAR LAST_YEAR` | What happens when the zero level of the shown Dst is wrong for weeks? |
-| `size_of_errors.py RUN…` | Does the expected size of the error agree with the errors? |
-| `fallback_errors.py RUN` | How large are the errors of the equation without trees? |
-| `later_wind.py` | How does the wind go on after strong driving? Its table gives the two time constants with which old wind returns to ordinary values. |
+## Evaluation
 
-These checks use synthetic data and take about a minute from the package root.
+The full-hour comparison reads the annual CSV files under
+`BASELINE_ROOT/A/operational/superlearner_rolling/learn_year_YYYY.csv` and the corresponding
+`C` directory. It does not require a pickle file or any preliminary conversion. Use a single run
+covering the requested years. The given split covers the 2014–2019 development comparison.
 
-```bash
-julia --project=. --check-bounds=yes research/storm_forecaster/test/test_research.jl
-python3 -m unittest discover -s research/storm_forecaster/test -p 'test*.py'
+```sh
+julia --project="$F/native" "$F/storm.jl" full norm 2014 2019 1 default BASELINE_ROOT
+julia --project="$F/native" "$F/storm.jl" outages norm 2014 2019 1 default
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 trial BASELINE_ROOT
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 1 trial BASELINE_ROOT
 ```
 
-`test/synthetic/pipeline.sh research/storm_forecaster NEW_FOLDER` runs the complete training on a small invented data set and compares
-the forecasts of Julia and Python at the end. It takes about ten minutes.
-
-`collect_present.py RUNS OUT` reads hourly mixture forecasts under
-`RUNS/A/operational/superlearner_rolling/` and the corresponding `C` folder. It writes `OUT` and `OUT.last_hour`.
-Set `STORM_OLD` to that output file and keep its time record alongside it. The default comparison covers 2014–2019.
-A released run reads through 2025 unless `STORM_BASELINE_LAST_YEAR` specifies another year. The same input layout
-and both baseline variants are required in every year. A separate 2026 forecast file needs a verified conversion
-before it can be used.
-
-`score.py` reports full-hour coverage with the slow correction using only outcomes available at that issue.
-The odds and ranked probability scores use fixed model distributions. If a probability tie prevents a strict threshold
-from matching the reference false-alarm count, the warning comparison cannot pass. `VIEW=1` before
-`score.py`, `score_training.py`, `score_lost.py` and `watch_rates.py` selects the wind as it was received in real time.
+View `0` uses the archive. View `1` uses wind as received. The `full` command checks C2 through
+C5. The `outages` command checks C8 and C10. The `assess` command runs both, prints the failed
+comparisons and exits unsuccessfully if either fails. The output includes a weekly deletion check
+for sparse losses. Intervals use only observations that had arrived. A probability tie that prevents
+an exact match of false-alarm counts fails the warning comparison.
 
 ## Development trial
 
-`storm_trial.py` and `storm_trial.jl` are offline experiments. They leave the stored fits, service and dashboard unchanged.
-We compared alternatives on 2014–2019, so these years cannot establish performance on future storms.
-Leave `STORM_ALLOW_POST2019` unset. Use the same stores and `STORM_OLD` as above, with the development fits
-`norm`, `ext200`, `ext100` and `extw10`. From the package root run
+The modes below leave the model files and the service unchanged. The development storms influenced
+the choice of rules and cannot establish performance on future storms. Keep the later period sealed.
 
-```bash
-F=research/storm_forecaster
-VIEW=0 python3 "$F/storm_trial.py"
-VIEW=1 python3 "$F/storm_trial.py"
-python3 "$F/trial_sensitivity.py"
-python3 "$F/test/check_trial.py"
-julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM"
-```
+| Mode | Forecast |
+|---|---|
+| `default` | The saved point forecasts and distributions |
+| `recovery` | Only the optional plasma correction on the original point forecasts |
+| `clock` | The earlier trial using the errors of previous days and two published equations |
+| `adaptive` | The clock trial with pressure and delayed Dst adjustments |
+| `trial` | The adaptive trial with the plasma correction |
 
-Set `MODEL_NORM` to the directory of the packaged ordinary fit. The last two checks expect the original development
-rows. Allow several minutes for the full replay. No post-2019 observations are required.
+The clock trial makes these adjustments.
 
 - For quiet station estimates, use the past 90 days of errors at the same UTC hour. Each lead uses only outcomes
   available by the last received page. Shrink the correction as the predicted minimum approaches storm conditions.
@@ -174,12 +190,11 @@ rows. Allow several minutes for the full replay. No post-2019 observations are r
   For the seven-hour warning, mix the fitted distribution with one centered on the Burton minimum within
   the band from −200 to −50 nT. Keep the probabilities at the edges and the lower bound from each hour.
 
-`score_lost.py` lists overlapping groups with 1–29 targets separately. They still count. The trial loses some of
-these comparisons. Zero execution errors do not establish that an operational forecast meets the accuracy criteria.
-`trial_sensitivity.py` repeats the comparison after dropping one storm or week at a time and varies the warning
-weight. Its exclusion fits and the five outage scenarios in `check_outages.jl` use isolated issues without a history
-of clock errors. In the latter test, each outage uses the same storm hours and all five references receive the same
-degraded inputs. A reference-level change inside any scenario removes that issue from every scenario.
+The Julia outage report counts every overlapping group with 1 to 29 targets. For each small loss
+it removes one represented week at a time and chooses the best remaining reference again. Losses
+confined to a single week are listed separately. Losing any comparison still blocks the outage check.
+For the stress tests below, set `MODEL_NORM` to the packaged ordinary model. Each simulated outage
+uses the same storm hours and all five controls receive the same degraded inputs.
 
 ### Test pressure and delayed Dst
 
@@ -188,10 +203,9 @@ the issue-time table. Use the same development stores as above. Both outage chec
 failure status on the development data.
 
 ```bash
-VIEW=1 python3 "$F/storm_trial.py" --adaptive --check-full-hours --check-outages
-VIEW=0 python3 "$F/storm_trial.py" --adaptive --check-full-hours --check-outages
-python3 "$F/trial_sensitivity.py" --adaptive
-python3 "$F/test/check_trial.py"
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 1 adaptive BASELINE_ROOT
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 adaptive BASELINE_ROOT
+
 julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM" --adaptive
 ```
 
@@ -209,11 +223,7 @@ julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM" --
   density. The sign changes at the equation's 3 nPa reference. The effect is bounded by 0.4 times
   the scale and leaves the storm probabilities unchanged.
 
-These rules are experimental. The sensitivity script reports the chronological split, recovery
-hours, severe hours, individual storm deletions, interval width and interval score. For each received
-outage loss with 1 to 29 observations it also drops each represented week and selects the best
-reference again. It counts losses confined to one week separately. The cross-language
-check compares each version on every development issue. The live service keeps its existing selection.
+These rules are experimental. The live service keeps its existing selection.
 
 ### Test a rapid fall with delayed plasma
 
@@ -224,9 +234,9 @@ The offline trial below adds the same correction to the adaptive trial. The fina
 compares it to the adaptive control and replays the Julia API on the severe starts.
 
 ```bash
-VIEW=1 python3 "$F/storm_trial.py" --plasma-recovery --check-full-hours --check-outages
-VIEW=0 python3 "$F/storm_trial.py" --plasma-recovery --check-full-hours --check-outages
-python3 "$F/trial_sensitivity.py" --plasma-recovery
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 1 trial BASELINE_ROOT
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 trial BASELINE_ROOT
+
 julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM" --plasma-recovery --plasma-sweep
 ```
 
@@ -249,8 +259,8 @@ are dependent observations. Both strict outage checks still fail.
 
 ### Check full hours
 
-Pass `--check-full-hours` to `score.py` or `storm_trial.py` to exit nonzero on any of the following
-failures at 1, 2, 3, 4, 6 or 7 hours. The trial can run this check and `--check-outages` together.
+The `full` and `assess` commands exit nonzero on any of the following
+failures at 1, 2, 3, 4, 6 or 7 hours.
 The two checks cover the selected data view and period. They do not authorize deployment.
 
 - C2 requires paired hours in each requested year, at least 50 pairs per lead overall and no
@@ -267,7 +277,7 @@ The two checks cover the selected data view and period. They do not authorize de
 
 ### Check outage performance
 
-Pass `--check-outages` to `score_lost.py` or `storm_trial.py` to make a failed comparison exit nonzero after
+The `outages` and `assess` commands exit nonzero on a failed comparison after
 printing the report. The check requires paired observations for each of the seven outage types and each
 quarter of the hour at every scored lead. It counts an outage loss even with one paired observation. For
 outage groups with at least 200 targets it also requires at least 85% coverage. Within each quarter the
@@ -285,7 +295,7 @@ repository. The first command creates it. Keep the CSV private because it contai
 
 ```bash
 julia --project=. --check-bounds=yes "$F/test/storm_rows.jl" "$MODEL_NORM" "$PRIVATE"
-VIEW=1 python3 "$F/storm_blocks.py" "$PRIVATE/pairs.csv"
+julia --project="$F/native" "$F/storm.jl" blocks "$PRIVATE/pairs.csv" BASELINE_ROOT
 ```
 
 All six versions of an issue stay in one storm. A gap longer than seven days starts another storm.
@@ -297,3 +307,15 @@ plus 485 minutes after a storm's last issue. A delayed page delays access to the
 
 The paired experiment and the ordinary outage report use different samples. A lower error on the paired
 sample cannot override a loss in the ordinary report. These weights remain experimental.
+
+## Historical reference
+
+The original Python research scripts and their tests remain available to reproduce earlier experiments
+and to check Julia results independently. They have their own dependency file. They are outside the
+Julia path for data preparation, fitting, verification, scoring and serving. The historical sensitivity
+and plotting scripts still use their original environments. A run made with the old launcher has a
+different checkpoint format. Start a fresh directory for the Julia trainer.
+
+The packaged model and its checksum list are the unit of deployment. Floating-point reductions in
+independent fits can differ across platforms. Reuse the same verified model on all serving hosts.
+Keep issue histories and run folders private.

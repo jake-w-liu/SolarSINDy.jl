@@ -1,0 +1,113 @@
+const RESEARCH = dirname(@__DIR__)
+const STAGES = (
+    "split" => "left_out.u8 left_out_targets.u8",
+    "equation" => "equation",
+    "wind" => "driver.f32 served.u8 wind.trees",
+    "pressure" => "pressure.f32 pressure.trees",
+    "spread" => "wind_spread.txt",
+    "main" => "inputs.f32 base.f32 spread.f32 level.f32 second.f32 names.txt main_last_hour.txt",
+    "mean" => "mean.f32 corrections.trees",
+    "share" => "final.f32 second_opinion.txt",
+    "range" => "range.npz range_training.npz range.trees",
+    "references" => "references.f32 persistence.f32")
+
+function subprocess(name,args...)
+    file = joinpath(RESEARCH,name)
+    j = Base.julia_cmd()
+    run(`$j --startup-file=no --project=$(@__DIR__) --threads=$(Threads.nthreads()) $file $args`)
+end
+
+function train_stage(stage,dir,bounds)
+    stage == "split" && return split_rows(dir)
+    stage == "equation" && return subprocess("fit_equation.jl",dir,string.(bounds)...)
+    stage in ("wind","pressure","mean") && return regress(dir,Symbol(stage))
+    stage == "spread" && return wind_spread(dir)
+    stage == "main" && return subprocess("build_table.jl","main",dir)
+    stage == "share" && return opinion(dir)
+    stage == "range" && return ranges(dir)
+    stage == "references" && return subprocess("references.jl",dir,joinpath(dir,"driver.f32"))
+    error("unknown training stage $stage")
+end
+
+function chain_inputs(dir)
+    lib = check_engine()
+    files = [joinpath(dir,"split.json"),lib]
+    for folder in (RESEARCH, @__DIR__(), joinpath(RESEARCH,"..","..","src","storm_forecaster"))
+        append!(files,filter(p -> endswith(p,".jl") || endswith(p,".csv") || endswith(p,".toml"),
+                             readdir(folder;join=true)))
+    end
+    for folder in (table(), STORE, REALTIME_STORE, SHOWN_STORE)
+        append!(files,filter(isfile,readdir(folder;join=true)))
+    end
+    hashes = Dict(abspath(p) => digest(p) for p in files)
+    policy = Dict(k => get(ENV,k,"0") for k in ("HOLD_SCORES","STORM_ALLOW_POST2019"))
+    return Dict("files"=>hashes, "policy"=>policy, "julia"=>string(VERSION))
+end
+
+function stage_files(dir, files)
+    paths = [joinpath(dir,name) for name in split(files)]
+    all(p -> isfile(p) && !islink(p) && filesize(p)>0, paths) || error("missing or linked stage output")
+    return Dict(basename(p)=>digest(p) for p in paths)
+end
+
+function checked_run(name)
+    !isempty(name) && name ∉ (".","..") && !occursin(r"[/\\:]",name) || error("provide one run name")
+    dir = joinpath(root(),"runs",name)
+    isdir(dir) && !islink(dir) && isfile(joinpath(dir,"split.json")) || error("expected a dedicated run with split.json")
+    return dir
+end
+
+function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), package=nothing)
+    stop in ("","spread","mean") || error("STOP_AFTER must be empty, spread or mean")
+    dir = checked_run(name)
+    lock = joinpath(dir,".chain.lock")
+    mkdir(lock)
+    try
+        preflight(dir,bounds)
+        state = joinpath(dir,".julia-completed.json")
+        tmp = state*".tmp"
+        (ispath(tmp) || islink(tmp) || islink(state)) && error("linked or incomplete training state")
+        before = chain_inputs(dir)
+        done = Any[]
+        if isfile(state)
+            saved = JSON.parsefile(state; dicttype=Dict{String,Any})
+            saved["inputs"] == before || error("training inputs, library or policy changed")
+            append!(done,saved["steps"])
+        end
+        length(done) <= length(STAGES) || error("invalid stage count")
+        for (i,(stage,files)) in pairs(STAGES)
+            if i <= length(done)
+                done[i]["stage"] == stage && done[i]["outputs"] == stage_files(dir,files) ||
+                    error("unverified $stage outputs or changed stage order")
+            elseif any(split(files)) do file
+                p = joinpath(dir,file)
+                ispath(p) || islink(p)
+            end
+                error("uncommitted output of $stage, use a fresh run")
+            end
+        end
+        if !isnothing(package)
+            length(done)==length(STAGES) || error("cannot package an incomplete run")
+            package_model(dir,package...)
+            return
+        end
+        for (i,(stage,files)) in pairs(STAGES)
+            if i > length(done)
+                println("Training ",stage)
+                flush(stdout)
+                stagefn(stage,dir,bounds)
+                push!(done,Dict("stage"=>stage, "outputs"=>stage_files(dir,files)))
+                open(tmp,"w") do io
+                    JSON.print(io,Dict("inputs"=>before,"steps"=>done))
+                    flush(io)
+                end
+                Base.Filesystem.rename(tmp,state)
+            end
+            stage == stop && break
+        end
+        chain_inputs(dir) == before || error("inputs changed during training, discard the run")
+        println("Verified through ",last(done)["stage"])
+    finally
+        rm(lock)
+    end
+end

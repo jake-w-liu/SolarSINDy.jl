@@ -1,0 +1,212 @@
+const LEADS = (1,2,3,4,6,7)
+const MODES = (:default, :recovery, :clock, :adaptive, :trial)
+const AGE_NAMES = ("field_age","plasma_age","index_age","dst_age")
+const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","hourly Dst late",
+                    "Dst and index late","no storm index")
+
+function replay(dir, firstyear, lastyear, view, mode)
+    view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
+    mode in (:clock,:adaptive,:trial) && allow_post2019() && error("development trials require a sealed assessment")
+    last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
+    require_assessment(last)
+    s = masks_for(dir)
+    z = read_ranges(dir,s)
+    pos = findall(j -> begin
+        i = z["rows"][j]+1
+        s.view[i]==view && s.years[i]>=firstyear && s.final[i]<=last
+    end, eachindex(z["rows"]))
+    isempty(pos) && error("no assessment rows")
+    sort!(pos; by=j -> s.issue[z["rows"][j]+1])
+    r = z["rows"][pos] .+ 1
+    issue, kind = s.issue[r], s.kind[r]
+    full = findall((kind .== 0) .& (issue .% 60 .== 0))
+    allunique(issue[full]) || error("duplicate ordinary hour")
+    names, x = features(dir,"",s.n)
+    input(k) = Float64.(x[feature(names,k),r])
+    level = Float64.(column(dir,"level.f32",Float32,s.n)[r])
+    last_level = Float64.(column(dir,"persistence.f32",Float32,s.n)[r])
+    refs = reshape(Float64.(matrix(dir,"references",28,s.n)[:,r]),7,4,:)
+    equation = Float64.(matrix(dir,"base",8,s.n)[1:7,r])
+    point = point_array(dir,s.n)[:,r]
+    y = Float64.(matrix(table(),"targets",7,s.n)[:,r])
+    q = permutedims(Float64.(z["q"][pos,:,:]),(3,2,1))
+    all(t -> all(isfinite,t),(level,last_level,refs,equation,point,q)) &&
+        !any(isinf,y) || error("missing forecast or reference, or infinite target")
+    bins = map(input, AGE_NAMES)
+    all(v -> all(x->isinteger(x) && 0<=x<=SF.AGE_LIMIT_BINS,v),bins) || error("invalid sensor age")
+    ages = [ntuple(k->5Int(bins[k][i]),4) for i in eachindex(r)]
+    driver, error_sd, change = input("driver_now"), input("level_error"), input("dst_change_1")
+    sensors = map(input, StormTrial.ADAPTIVE_INPUTS)
+    past = Dict{Int,Vector{Float64}}()
+    arrived = s.arrived[r]
+    if mode != :default
+        for i in eachindex(r)
+            start = StormTrial.Start(level[i],driver[i],error_sd[i],ages[i])
+            p = @view point[:,i]
+            if mode in (:clock,:adaptive,:trial)
+                bias = StormTrial.correction(past,issue[i],start,arrived[i],view==1)
+                original = copy(p)
+                obrien = refs[:,2,i]
+                trial = StormTrial.points(start,original,last_level[i],obrien,bias)
+                if mode == :clock
+                    p[:] = trial
+                    median = q[4,1,i]
+                    margin = StormTrial.upper_margin(start,median)
+                    slope = margin/(q[6,1,i]-median)
+                    for k in 5:7
+                        q[k,1,i] += (q[k,1,i]-median)*slope
+                    end
+                else
+                    data = map(v->v[i],sensors)
+                    p[:], q[:,1,i] = StormTrial.adaptive(start,trial,q[:,:,i],obrien,data)
+                end
+                if kind[i]==0 && issue[i]%60==0 && StormTrial.quiet(start)
+                    # correction() checks maturity of each target at the query's own arrival cutoff.
+                    past[issue[i]÷60] = y[:,i] .- original[1:7]
+                end
+            end
+            if mode in (:recovery,:trial)
+                SF.plasma_recovery!(p,equation[:,i],level[i],error_sd[i],ages[i],change[i])
+            end
+        end
+    end
+    offsets = Dict(t=>i for (i,t) in pairs(z["replay_rows"]))
+    ord = [offsets[r[j]-1] for j in full]
+    nominal = permutedims(z["nominal_nt"][ord,:,:],(3,2,1))
+    gap = permutedims(z["gap_nt"][ord,:])
+    (; dir, s, r, issue, kind, view, arrived, level, last_level, refs, equation, point, y, q,
+       full, ages, error_sd, driver, speed=input("v_60b"), pressure=input("p_max180"), nominal,
+       gap, tail=Float64(z["tail"]), mode, years=firstyear:lastyear)
+end
+
+function interval_replay(d,h;step=.01)
+    n = length(d.full)
+    lo, hi, width = zeros(n), zeros(n), zeros(n)
+    next = 1
+    state = 0.
+    for (j,i) in pairs(d.full)
+        while next < j
+            prev = d.full[next]
+            due = d.issue[prev]+(h-1)*60+(d.view==1 ? 125 : 60)
+            due <= d.issue[i] || break
+            target = d.y[h,prev]
+            if isfinite(target)
+                missed = !(lo[next] <= target <= hi[next])
+                state = clamp(state + step*(missed-.10),-.5,.9)
+            end
+            next += 1
+        end
+        width[j] = exp(state)
+        curve = @view d.nominal[:,h,j]
+        y = curve[4] .+ width[j] .* (curve .- curve[4])
+        for k in 2:7
+            y[k] = max(y[k], y[k-1]+d.gap[h,j])
+        end
+        sd = d.error_sd[i]
+        extra = isnan(sd) ? 0. : max(sd^2-SF.LEVEL_ERROR_LEARNED_NT^2,0.)
+        w = sqrt(1+extra*(2normal_z(.95)/(y[6]-y[2]))^2)
+        lo[j] = clamp(y[4]+w*(y[2]-y[4]),-2000.,100.)
+        hi[j] = clamp(y[4]+w*(y[6]-y[4]),-2000.,100.)
+        lo[j] <= hi[j] || error("invalid corrected interval")
+    end
+    return lo,hi,width
+end
+
+function groups_for!(groups, k, issue, arrived, ages, view, i)
+    add(name) = push!(get!(Vector{Int},groups,name),i)
+    f,p,ix,dst = ages
+    if k == 0
+        minute = issue%60
+        minute == 0 && return
+        quarter = minute <= 10 ? 1 : minute <= 25 ? 2 : minute <= 40 ? 3 : 4
+        add("quarter $quarter")
+        return
+    end
+    name = LOSS_NAMES[k]
+    add(name)
+    function age_group(label,t,edges)
+        0 < t <= last(edges) || error("age outside the scored groups for $label")
+        top = first(v for v in edges if t <= v)
+        add("$label through $top min")
+    end
+    if k in (1,2)
+        age_group(name,k==1 ? f : p,(90,210,480,960,1800,12000))
+    elseif k == 5
+        delay = view==1 ? issue-arrived : 60fld(dst,60)
+        add("$name $delay min")
+    elseif k == 6
+        label = min(f,p)>5 ? "all data silent" : "storm level silent"
+        age_group(label,min(ix,dst),(60,180,360,720,1440))
+    end
+end
+
+function weekly_loss(d,h,rows)
+    labels = (d.issue[rows] .÷ 60 .- 1) .÷ 168
+    weeks = unique(labels)
+    length(weeks)==1 && return :single
+    for week in weeks
+        r = rows[labels .!= week]
+        y = d.y[h,r]
+        mse(v) = mean(abs2,v-y)
+        ref = minimum((mse(d.last_level[r]),(mse(d.refs[h,k,r]) for k in 1:4)...))
+        mse(d.point[h,r])<=ref && return :reverses
+    end
+    return :persists
+end
+
+function outage_check(d; io=stdout)
+    stability = Dict(:single=>0,:reverses=>0,:persists=>0)
+    groups = Dict{String,Vector{Int}}()
+    for i in eachindex(d.issue)
+        groups_for!(groups,d.kind[i],d.issue[i],d.arrived[i],d.ages[i],d.view,i)
+    end
+    small = large = small_lost = large_lost = coverage = missing = quarters = 0
+    allnames = union(keys(groups),LOSS_NAMES,["quarter $k" for k in 1:4])
+    for name in sort!(collect(allnames))
+        quarter = startswith(name,"quarter")
+        indices = get(groups,name,Int[])
+        for h in LEADS, cell in (quarter ? (:all,) : (:all,:start,:observed))
+            rows = filter(indices) do i
+                isfinite(d.y[h,i]) && (cell==:all || (cell==:start ? d.level[i]<=-50 : d.y[h,i]<=-100))
+            end
+            n = length(rows)
+            if n == 0
+                if cell==:all && (quarter || name in LOSS_NAMES)
+                    missing += 1
+                    println(io,"missing comparison ",(name,h))
+                end
+                continue
+            end
+            y = d.y[h,rows]
+            rmse(f) = sqrt(mean(abs2,f .- y))
+            best = minimum((rmse(d.last_level[rows]),(rmse(d.refs[h,j,rows]) for j in 1:4)...))
+            model = rmse(d.point[h,rows])
+            isfinite(model) && isfinite(best) || error("nonfinite comparison")
+            hits = count(i -> clamp(d.q[2,h,i],-2000,100) <= d.y[h,i] <= clamp(d.q[6,h,i],-2000,100), rows)
+            if quarter
+                quarters += model>=best || !(85n<=100hits<=95n)
+            else
+                if n < 30
+                    small += 1
+                    if model > best
+                        small_lost += 1
+                        stability[weekly_loss(d,h,rows)] += 1
+                    end
+                else
+                    large += 1
+                    large_lost += model > best
+                end
+                coverage += n>=200 && 100hits<85n
+            end
+            @printf(io,"%s %s %dh n=%d RMSE %.7f best %.7f hits=%d%s\n",name,cell,h,n,model,best,hits,
+                    (quarter ? model>=best : model>best) ? " LOSS" : "")
+        end
+    end
+    loss = findall(!iszero,d.kind)
+    valid = filter(i->isfinite(d.y[7,i]),loss)
+    score7 = isempty(valid) ? NaN : sqrt(mean(abs2,d.point[7,valid]-d.y[7,valid]))
+    passed = iszero(small_lost+large_lost+coverage+missing+quarters)
+    summary = (; view=d.view,mode=d.mode,issues=length(loss),score7,small_lost,small,large_lost,large,coverage,missing,quarters,stability,passed)
+    println(io,summary)
+    return summary
+end
