@@ -77,8 +77,12 @@ function with_added_error(d::ErrorDistribution, sd::Real)
 end
 
 "Value that is not exceeded with probability `p`."
-function quantile_of(d::ErrorDistribution, p::Real)
-    z = normal_quantile(Float64(p)); s = d.scores; v = d.values; n = length(s)
+quantile_of(d::ErrorDistribution, p::Real) = quantile_at_score(d,normal_quantile(Float64(p)))
+
+# Use the same normal-score convention that produced the knots. In particular,
+# a query at an existing knot must reproduce its value for inclusive alerts.
+function quantile_at_score(d::ErrorDistribution, z::Float64)
+    s = d.scores; v = d.values; n = length(s)
     if z <= s[1]
         w = s[1] - z; return v[1] - d.lower_slope * w * (1 + d.tail * w)
     elseif z >= s[n]

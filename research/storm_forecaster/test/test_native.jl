@@ -404,3 +404,90 @@ include("check_relaxation.jl")
         @test_throws "sealed" RelaxationCheck.check("absent","absent")
     end
 end
+
+@testset "Hourly storm watches and episode boundaries" begin
+    hours = [0,1,3,4,5,10,12]
+    y = fill(NaN,7,length(hours))
+    y[1,1] = -50
+    y[:,3] .= -10
+    y[1,6] = -80
+    events = R.watch_outcomes(hours,y,-50.)
+    @test events.crossed == Bool[1,0,0,0,0,1,0]
+    @test events.known == Bool[1,0,1,0,0,1,0]
+    @test isempty(events.starts)
+    # Episode 1 has a known hit and an incomplete window. Episode 2 is
+    # conclusively quiet. A gap starts another episode even if alerts persist.
+    on = Bool[1,1,1,0,1,1,0]
+    @test R.watch_episodes(hours,on,events) ==
+        (;hours=5,known_hours=3,hit_hours=2,episodes=4,resolved=3,hits=2)
+    @test R.watch_episodes(hours,falses(7),events).episodes == 0
+    @test_throws ErrorException R.watch_outcomes(reverse(hours),y,-50.)
+    @test_throws ErrorException R.watch_outcomes([0,0,3,4,5,8,10],y,-50.)
+    @test_throws ErrorException R.watch_outcomes(hours,y[1:6,:],-50.)
+    y[2,3] = -80
+    y[1,4] = -10
+    @test_throws ErrorException R.watch_outcomes(hours,y,-50.)
+    y[1,4] = -Inf
+    @test_throws ErrorException R.watch_outcomes(hours,y,-50.)
+    t = collect(0:30)
+    storm = [j+h==25 ? -100. : 0. for h in 1:7, j in t]
+    @test R.watch_outcomes(t,storm,-100.).starts == [25]
+    storm[1,1] = NaN
+    @test isempty(R.watch_outcomes(t,storm,-100.).starts)
+    @test R.watch_leads(t,t.>=22,[25]) == [3]
+    @test R.watch_leads(t,t.>25,[25]) == [0]
+    @test isempty(R.watch_leads(t[1:24],trues(24),[25]))
+    @test R.watch_leads(0:70,trues(71),[60]) == [48]
+    # The eighth distribution can trigger an additional watch, and a
+    # stronger present level is a point alert even if all seven points recover.
+    q = repeat(reshape([-45.,-40.,-30.,-20.,-15.,-10.,0.],7,1,1),1,8,2)
+    q[:,8,1] .-= 10
+    d = (;mode=:default,view=1,full=[1,2],kind=[0,0],issue=[60,120],
+         y=zeros(7,2),level=[0.,-55.],point=zeros(8,2),q,tail=1.)
+    io = IOBuffer()
+    R.watch_rates(d;io)
+    lines = split(String(take!(io)),'\n')
+    group = findfirst(s->startswith(s,"(limit = -50.0,"),lines)
+    @test occursin("threshold = :point, hours = 1,",lines[group+1])
+    @test occursin("threshold = 0.05, hours = 1,",lines[group+2])
+    @test occursin("threshold = 0.3, hours = 0,",lines[group+5])
+    for (x,expected) in ((prevfloat(-50.),1),(nextfloat(-50.),0))
+        q[2,8,1] = x
+        R.watch_rates(d;io)
+        line = split(String(take!(io)),'\n')[group+2]
+        @test occursin("threshold = 0.05, hours = $expected,",line)
+    end
+    @test_throws ErrorException R.watch_rates(merge(d,(;mode=:trial));io=devnull)
+    withenv("HOLD_SCORES"=>"1") do
+        @test_throws "disables assessment" R.watch_rates(d;io=devnull)
+    end
+end
+
+@testset "Reproducible equation-only range calibration" begin
+    c = (4.,2.,1.,8.)
+    @test R.fallback_extra(c,0.,0.) == 0
+    @test R.fallback_extra(c,2.,1.) ≈ sqrt(16*(1-exp(-1))+1)
+    @test R.fallback_extra(c,25.,0.) == 8
+    q = (-2.,-1.,.25,1.,2.)
+    @test R.fallback_bound(q,3,2.,8.) == .5
+    @test R.fallback_bound(q,1,2.,8.) < -4.
+    @test R.fallback_bound(q,5,2.,0.) == 4.
+    @test R.fallback_loss((;hours=[0.],unseen=[0.],scale=ones(8,1),errors=zeros(8,1)),
+                         [1],(-2.,-1.,0.,1.,2.),c) ≈ .14
+    x = repeat(reshape(collect(1.:80.),8,10),1,3)
+    d = (;errors=x,scale=ones(8,30),hours=repeat([0.,2.,25.];inner=10),unseen=zeros(30))
+    fit = R.fallback_fit(d)
+    @test fit.q == (4.95,20.75,40.5,60.25,76.05)
+    @test R.fallback_fit(d)==fit
+    @test_throws ErrorException R.fallback_fit(merge(d,(;errors=zeros(8,30))))
+    @test_throws ErrorException R.fallback_fit(merge(d,(;hours=zeros(30))))
+    @test_throws ErrorException R.fallback_fit(merge(d,(;scale=zeros(8,30))))
+    @test_throws ErrorException R.fallback_fit(merge(d,(;unseen=ones(30))))
+    @test_throws ErrorException R.fallback_fit(merge(d,(;errors=x[1:7,:])))
+    mktempdir() do dir
+        write(joinpath(dir,"split.json"),"""{"train":[0,100],"test":[276,400]}""")
+        withenv("HOLD_SCORES"=>"1") do
+            @test_throws "disables assessment" R.fallback_check(dir;io=devnull)
+        end
+    end
+end

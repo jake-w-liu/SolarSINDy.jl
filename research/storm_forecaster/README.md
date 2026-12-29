@@ -170,6 +170,38 @@ comparisons and exits unsuccessfully if either fails. The output includes a week
 for sparse losses. Intervals use only observations that had arrived. A probability tie that prevents
 an exact match of false-alarm counts fails the warning comparison.
 
+### Check alert timing and equation-only ranges
+
+Use the same run, source tables and sealed dates as for the other checks. Both commands
+read the stored results without changing a model, raising an alert or updating the service.
+
+```sh
+julia --project="$F/native" "$F/storm.jl" watches norm 2014 2019 1 default
+julia --project="$F/native" "$F/storm.jl" fallback norm
+```
+
+`watches` accepts the same view and replay options as `outages`, in `default` or
+`recovery` mode. It checks ordinary full-hour forecasts. A point alert uses the lower of
+the starting level and the forecast minimum. For thresholds of −30, −50, −100 and
+−200 nT the report counts point alerts and the extra hours covered by a 5%, 10%, 20%
+or 30% watch. The −30 nT watches are hypothetical. An episode ends at the first quiet
+or missing forecast hour. A crossing in any of its seven-hour windows confirms a hit.
+A miss requires complete observations throughout. Use `hits/resolved` for the episode
+hit fraction and `hit_hours/known_hours` for the hourly fraction. A zero denominator
+means that the fraction is unknown.
+
+For advance warning, an onset requires 24 preceding observed hours above the threshold
+and seven preceding forecasts. Lead time counts uninterrupted alert hours immediately
+before onset, up to 48 hours. At each probability threshold this includes point alerts.
+The median includes zero for storms with no advance warning.
+
+`fallback` estimates the five error quantiles and the four parameters for delayed or
+missing measurements used when no trees are available. The fit uses the training split
+alone. It reports training and assessment coverage of the 90% intervals at hours 1, 2,
+4, 7 and for the minimum (column 8), with and without the added uncertainty. Each
+reported group has at least 60 complete outcomes. Both commands honor `HOLD_SCORES`
+and the date restrictions. They supplement the strict assessment.
+
 ## Development trial
 
 The modes below leave the model files and the service unchanged. The development storms influenced

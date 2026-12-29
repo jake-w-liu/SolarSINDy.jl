@@ -15,6 +15,8 @@ include("native/replay.jl")
 include("native/full_hours.jl")
 include("native/blocks.jl")
 include("native/sensitivity.jl")
+include("native/watches.jl")
+include("native/fallback.jl")
 
 function replay_options(args)
     station_model, plasma_relaxation, dst_lag, station_response = nothing, false, false, false
@@ -42,6 +44,8 @@ end
 function cli(args)
     if length(args)==4 && args[1]=="train"
         chain(args[2],(parse(Int,args[3]),parse(Int,args[4])))
+    elseif length(args)==2 && args[1]=="fallback"
+        fallback_check(checked_run(args[2]))
     elseif length(args)==3 && args[1]=="station"
         model = fit_station(checked_run(args[2]))
         write_station(model,abspath(args[3]))
@@ -63,9 +67,9 @@ function cli(args)
         outage = outage_check(d).passed
         full = full_check(d,abspath(args[3])).passed
         return outage && full
-    elseif length(args)>=6 && args[1] in ("outages","full","assess")
+    elseif length(args)>=6 && args[1] in ("outages","full","assess","watches")
         stage = args[1]
-        n = stage=="outages" ? 6 : 7
+        n = stage in ("outages","watches") ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full or assess")
         station_model,plasma_relaxation,dst_lag,station_response = replay_options(args[n+1:end])
@@ -75,6 +79,10 @@ function cli(args)
         dst_lag && println("Delayed Dst calibration enabled for ",length(d.lag_slopes)," issues")
         plasma_relaxation && println("Plasma relaxation enabled")
         isnothing(station_model) || println("Station model ",station_model.checksum)
+        if stage=="watches"
+            watch_rates(d)
+            return true
+        end
         outage = stage=="full" || outage_check(d).passed
         full = stage=="outages" || full_check(d,abspath(args[7])).passed
         return outage && full
@@ -85,6 +93,8 @@ function cli(args)
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
             storm.jl station NAME NEW_FILE
+            storm.jl fallback NAME
+            storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response]
             storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response]
             storm.jl sensitivity NAME MODE BASELINE_ROOT

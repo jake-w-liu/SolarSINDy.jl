@@ -400,7 +400,7 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
 end
 
-# errors of the equation alone with relaxing wind in units of storm_size (training years, research/fallback_errors.py)
+# Errors with relaxing wind in units of storm_size (training years, storm.jl fallback).
 const EQUATION_ONLY_PROBABILITIES = [0.05, 0.25, 0.5, 0.75, 0.95]
 const EQUATION_ONLY_ERRORS = [-2.47, -0.96, -0.21, 0.48, 1.71]
 
