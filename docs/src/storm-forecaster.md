@@ -156,6 +156,15 @@ also lower the forecast minimum. The intervals, odds and six later hourly foreca
 are unchanged. The forecast identity records the selected station model. This option
 is experimental and disabled by default.
 
+### Weak driving during a long plasma outage
+
+With `plasma_relaxation=true`, a fitted model gives the Burton equation with relaxing
+wind a one-sixth share in the second through fifth hourly forecasts. The starting
+level must be at or below −50 nT, the driving below 2 mV/m and the plasma more than
+30 hours old. Both the magnetic field and the ground index must be at most ten
+minutes old. The forecast minimum can fall with the corrected points. The odds and
+intervals remain unchanged. This experimental option is off by default.
+
 ### API reference
 
 ```@docs

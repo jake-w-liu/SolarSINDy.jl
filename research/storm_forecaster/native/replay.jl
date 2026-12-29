@@ -8,9 +8,9 @@ const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","h
 # hours. It cannot supply an uninterrupted history of forecast residuals.
 clock_history(spec, enabled) = enabled && !held(spec)
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
-    (mode in (:clock,:adaptive,:trial) || !isnothing(station_model)) && allow_post2019() &&
+    (mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
@@ -73,6 +73,13 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
             end
             if mode in (:recovery,:trial)
                 SF.plasma_recovery!(p,equation[:,i],level[i],error_sd[i],ages[i],change[i])
+            end
+        end
+    end
+    if plasma_relaxation
+        for j in eachindex(r)
+            if isfinite(error_sd[j]) && SF.use_relaxation(level[j],driver[j],ages[j])
+                SF.mix_relaxation!(@view(point[:,j]),@view(refs[:,3,j]))
             end
         end
     end

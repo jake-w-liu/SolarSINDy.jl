@@ -986,6 +986,69 @@ end
     @test shifted(-9000, issue).level == shifted(3000, issue).level && -300 < shifted(3000, issue).level < -50
 end
 
+@testset "Burton relaxation under long plasma loss" begin
+    ages = (10,1805,10,0)
+    @test SF.use_relaxation(-50.,prevfloat(2f0),ages)
+    @test SF.use_relaxation(-49.9999999,1.,ages) # Same training precision.
+    for v in ((-50.,2.,ages),(-49.,1.,ages),(-50.,NaN,ages),
+              (-60.,1.,(10,1800,10,0)),(-60.,1.,(15,1805,10,0)),(-60.,1.,(10,1805,15,0)))
+        @test !SF.use_relaxation(v...)
+    end
+
+    # With constant pressure, no injection and no measured bins ahead,
+    # the pressure-corrected level is an exponential with a 7.7 h time constant.
+    w = SF.WindWindow()
+    now = SF.PresentWind(.35,2.,2.,0,0.,SF.WINDOW_BINS+1)
+    term = .2*sqrt(6241.5*2)-20
+    exact = [sum(k->(-80-term)*exp(-k/(12*7.7))+term,12h-11:12h)/12 for h in 1:7]
+    base = fill(-10.,8)
+    b = SF.burton_relaxing(w,now,-80.)
+    @test b ≈ exact
+    SF.mix_relaxation!(base,b)
+    @test base[2:5] ≈ (-50 .+ exact[2:5])./6
+    @test base[[1,6,7]]==fill(-10.,3)
+    @test base[end]==minimum(base[1:7])
+    bad=copy(base)
+    @test_throws ArgumentError SF.mix_relaxation!(bad,[0.,1.,2.,3.,NaN,0.,0.])
+    @test bad==base
+    @test_throws DimensionMismatch SF.mix_relaxation!(bad,zeros(6))
+    # A constant superthreshold electric field also has a closed form.
+    fill!(w.driver,2.)
+    fill!(w.pressure,2.)
+    driven=SF.PresentWind(2.,2.,2.,84,420.,SF.WINDOW_BINS-83)
+    eq=-5.4*(2-.5)*7.7
+    target=[sum(k->eq+(-80-term-eq)*exp(-k/(12*7.7))+term,12h-11:12h)/12 for h in 1:7]
+    @test SF.burton_relaxing(w,driven,-80.) ≈ target
+    mktempdir() do dir
+        small_model(dir)
+        m=SF.load_storm_model(dir)
+        t=10*1440
+        h=constant_history() do x
+            x.index .= -86.
+            x.dst .= -80.
+            x.bz .= 1.
+        end
+        known=SF.known_at(t;plasma_delay=2*1440,index_delay=0)
+        f=SF.forecast(m,h,t;known)
+        g=SF.forecast(m,h,t;known,plasma_relaxation=true)
+        @test g.identity==f.identity*"+plasma-relaxation"
+        @test g.hourly[2:5] ≈ (5 .* f.hourly[2:5] .+ exact[2:5])./6
+        @test g.hourly[[1,6,7]]==f.hourly[[1,6,7]]
+        @test g.lowest==min(f.lowest,minimum(g.hourly))
+        @test g.odds==f.odds && g.high==f.high && g.low==f.low && g.median==f.median
+        h.index[known.index+1:end] .= -225.
+        h.dst[known.hour+2:end] .= 90.
+        h.v[known.plasma+1:end] .= 2500.
+        h.p[known.plasma+1:end] .= 80.
+        h.bz[known.field+1:end] .= -50.
+        @test same(SF.forecast(m,h,t;known,plasma_relaxation=true),g)
+        normal=SF.known_at(t;index_delay=0)
+        @test SF.forecast(m,h,t;known=normal,plasma_relaxation=true).hourly==SF.forecast(m,h,t;known=normal).hourly
+        eqonly=SF.equation_only_model()
+        @test same(SF.forecast(eqonly,h,t;known,plasma_relaxation=true),SF.forecast(eqonly,h,t;known))
+    end
+end
+
 @testset "Station model for the first hour without either wind feed" begin
     mktempdir() do dir
         small_model(dir)

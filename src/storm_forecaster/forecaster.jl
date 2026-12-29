@@ -227,7 +227,7 @@ function plasma_recovery!(value, equation, level, sd, ages, change)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
@@ -239,6 +239,11 @@ With `plasma_recovery=true`, a fitted model applies an experimental point correc
 stale plasma during a rapid storm fall. Its identity gains the suffix `+plasma-recovery`.
 The plasma adjustment leaves ranges, odds, expected minimum and equation-only fallback unchanged.
 
+With `plasma_relaxation=true`, a separate experimental correction gives a one-sixth
+share to the Burton equation at hours two to five in storms with weak driving, fresh
+field and index, and plasma older than 30 hours. This can also lower the expected
+minimum. The identity gains the suffix `+plasma-relaxation`.
+
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. Only its point and, if lower, the minimum
 change. Probabilities and intervals retain their independently trained values.
@@ -246,14 +251,14 @@ Use a model available by the time of issue. A missing station input leaves the p
 """
 function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
-                  station_model::Union{Nothing,StationModel}=nothing)
+                  station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known); predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
-                           station_model::Union{Nothing,StationModel}=nothing)
+                           station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false)
     length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
@@ -304,6 +309,12 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             # Use the same two cutoffs as dst_change_1 in the fit.
             change = current_dst(h, s.issue, s.known, s.level) - issue_hour(h, s.issue, s.known, 1)
             plasma_recovery!(value, equation, s.level, s.known.level_error, ages, change)
+        end
+    end
+    if plasma_relaxation && !isempty(m.corrections)
+        identity *= "+plasma-relaxation"
+        if isfinite(s.storm.level) && use_relaxation(s.level,s.now.driver,ages)
+            mix_relaxation!(value,burton_relaxing(ws.window,s.now,s.level))
         end
     end
     instant = h.origin + Minute(s.issue)

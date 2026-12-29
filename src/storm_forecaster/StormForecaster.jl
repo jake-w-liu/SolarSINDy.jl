@@ -27,6 +27,7 @@ include("issue_state.jl")
 include("trees.jl")
 include("distribution.jl")
 include("station_model.jl")
+include("plasma_relaxation.jl")
 include("forecaster.jl")
 include("range_control.jl")
 

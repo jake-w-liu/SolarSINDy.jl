@@ -272,11 +272,22 @@ end
         @test R.SF.load_station_model(file)==m
         withenv("STORM_ALLOW_POST2019"=>"1") do
             @test_throws "sealed" R.fit_station("absent")
+            @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;plasma_relaxation=true)
             for mode in R.MODES
                 @test_throws "sealed assessment" R.replay("absent",2014,2019,1,mode;station_model=m)
             end
         end
         @test_throws ErrorException R.write_station(m,file)
+        @test R.replay_options(String[])==(nothing,false)
+        @test R.replay_options(["--plasma-relaxation"])==(nothing,true)
+        @test R.replay_options(["--station",file])==(m,false)
+        for args in (["--station",file,"--plasma-relaxation"],["--plasma-relaxation","--station",file])
+            @test R.replay_options(args)==(m,true)
+        end
+        for args in (["--station"],["--extra"],["--station",file,"--station",file],
+                     ["--plasma-relaxation","--plasma-relaxation"])
+            @test_throws ErrorException R.replay_options(args)
+        end
         text=read(file,String)
         for bad in (replace(text,"DstStation1"=>"DstStation2"),replace(text,"2014"=>"2012"),
                     replace(text,"dst_change_1"=>"unknown"),text*"extra\n","",repeat("1",4097))

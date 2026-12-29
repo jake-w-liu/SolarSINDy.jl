@@ -16,6 +16,23 @@ include("native/full_hours.jl")
 include("native/blocks.jl")
 include("native/sensitivity.jl")
 
+function replay_options(args)
+    station_model, plasma_relaxation = nothing, false
+    i = 1
+    while i <= length(args)
+        if args[i]=="--station" && i<length(args) && isnothing(station_model)
+            station_model = SF.load_station_model(args[i+1])
+            i += 2
+        elseif args[i]=="--plasma-relaxation" && !plasma_relaxation
+            plasma_relaxation = true
+            i += 1
+        else
+            error("unknown, incomplete or duplicate replay option $(args[i])")
+        end
+    end
+    return station_model, plasma_relaxation
+end
+
 function cli(args)
     if length(args)==4 && args[1]=="train"
         chain(args[2],(parse(Int,args[3]),parse(Int,args[4])))
@@ -40,15 +57,15 @@ function cli(args)
         outage = outage_check(d).passed
         full = full_check(d,abspath(args[3])).passed
         return outage && full
-    elseif length(args) in (6,7,8,9) && args[1] in ("outages","full","assess")
+    elseif length(args)>=6 && args[1] in ("outages","full","assess")
         stage = args[1]
-        station_model = nothing
-        if length(args)>=8 && args[end-1]=="--station"
-            station_model = SF.load_station_model(args[end])
-            args = args[1:end-2]
-        end
-        length(args) == (stage=="outages" ? 6 : 7) || error("provide the baseline CSV root for full or assess")
-        d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);station_model)
+        n = stage=="outages" ? 6 : 7
+        length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
+            error("provide the baseline CSV root for full or assess")
+        station_model,plasma_relaxation = replay_options(args[n+1:end])
+        d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
+                   station_model,plasma_relaxation)
+        plasma_relaxation && println("Plasma relaxation enabled")
         isnothing(station_model) || println("Station model ",station_model.checksum)
         outage = stage=="full" || outage_check(d).passed
         full = stage=="outages" || full_check(d,abspath(args[7])).passed
@@ -60,8 +77,8 @@ function cli(args)
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
             storm.jl station NAME NEW_FILE
-            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE]
+            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT

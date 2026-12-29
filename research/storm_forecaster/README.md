@@ -322,6 +322,37 @@ Those starts covered only 29 weeks. The weekly resampling interval for the latte
 difference includes zero. The archive view was unchanged. Both strict outage checks
 still fail, so this remains a development option.
 
+### Test weak driving during a long plasma outage
+
+Use `--plasma-relaxation` with `assess`, `full` or `outages`. It works alone and with
+the station model. To run both corrections on the same trial, use
+
+```bash
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 1 trial BASELINE_ROOT --station "$STORM_HOME/station.txt" --plasma-relaxation
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 trial BASELINE_ROOT --station "$STORM_HOME/station.txt" --plasma-relaxation
+```
+
+In the Julia API set `plasma_relaxation=true` when calling `forecast` with a fitted
+model. The rule requires a starting level at or below −50 nT, current driving below
+2 mV/m, field and index ages at most ten minutes, and plasma older than 30 hours.
+It gives a one-sixth share to the Burton equation with relaxing wind in hours two
+through five. The minimum can move down to match a lower hourly point. This rule
+leaves the other hours, intervals and odds unchanged. If both plasma options are
+enabled, the rapid-fall correction runs first.
+
+The development calculation imposed a 48-hour plasma delay on ordinary archive
+storm starts. In five chronological comparisons starting in 2001, 2004, 2007, 2010
+and 2013, only hours two through five improved in every window. The mean fitted
+share for those hours over 8,687 earlier weak-driving starts was 0.1674. The base
+model used those years for training. These comparisons informed the rule and cannot
+establish its performance on future storms.
+
+On 34 archive storm starts with plasma older than 30 hours, 25 qualified.
+Across all 34, three-hour RMSE fell from 12.940 to 12.537 nT. The strongest
+reference scored 12.601 nT. The one-, two- and seven-hour comparisons still
+failed. Repeating one storm at several delays does not supply independent events.
+Keep this correction off by default.
+
 ### Check full hours
 
 The `full` and `assess` commands exit nonzero on any of the following
