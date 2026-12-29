@@ -137,6 +137,27 @@ warning naming the absent files and uses only the built-in equations. Check `f.i
 complete folder and reload to resume trained forecasts. A malformed checksum list or a checksum
 mismatch in a present file still stops loading.
 
+### First hour during a wind outage
+
+The optional station model uses only ground measurements and time of day to predict
+the change in Dst over the first hour. The Julia trainer in
+`research/storm_forecaster/` writes the separate station file. Use the file fitted
+for your data release and check its earliest valid UTC issue before a replay.
+
+```julia
+station = S.load_station_model(path)
+f = S.forecast(model, history, issue; known=limits, station_model=station)
+```
+
+Both wind feeds must have reached the five-day age limit. The index must be at most
+ten minutes old, with a positive station error estimate and complete inputs. Otherwise
+the fitted storm model keeps its original points. When the correction applies, it can
+also lower the forecast minimum. The intervals, odds and six later hourly forecasts
+are unchanged. The forecast identity records the selected station model. This option
+is experimental and disabled by default.
+
+### API reference
+
 ```@docs
 SolarSINDy.StormForecaster
 SolarSINDy.StormForecaster.StormHistory
@@ -145,6 +166,8 @@ SolarSINDy.StormForecaster.known_at
 SolarSINDy.StormForecaster.StormEquation
 SolarSINDy.StormForecaster.StormModel
 SolarSINDy.StormForecaster.load_storm_model
+SolarSINDy.StormForecaster.StationModel
+SolarSINDy.StormForecaster.load_station_model
 SolarSINDy.StormForecaster.equation_only_model
 SolarSINDy.StormForecaster.forecast
 SolarSINDy.StormForecaster.StormForecast
