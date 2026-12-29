@@ -259,7 +259,9 @@ function comparison_rows(d, indices, h, cell)
     end
 end
 
-function outage_check(d; io=stdout)
+"Score the six study leads by default, or every hourly service forecast with all_leads=true."
+function outage_check(d; io=stdout, all_leads::Bool=false)
+    leads = all_leads ? (1:SF.FORECAST_HOURS) : LEADS
     nrows = length(d.issue)
     all(x->length(x)==nrows,(d.kind,d.ages,d.arrived,d.level,d.last_level)) &&
         size(d.point)==(8,nrows) && size(d.y)==(7,nrows) && size(d.refs)==(7,4,nrows) &&
@@ -269,6 +271,7 @@ function outage_check(d; io=stdout)
     for j in 1:nrows, h in 1:8, k in 1:6
         d.q[k,h,j]<d.q[k+1,h,j] || error("unordered outage quantiles")
     end
+    all_leads && println(io,"Outage checks for all ",SF.FORECAST_HOURS," service hours")
     stability = Dict(:single=>0,:reverses=>0,:persists=>0)
     groups = outage_groups(d)
     small = large = small_lost = large_lost = coverage = missing = quarters = 0
@@ -276,7 +279,7 @@ function outage_check(d; io=stdout)
     for name in sort!(collect(allnames))
         quarter = startswith(name,"quarter")
         indices = get(groups,name,Int[])
-        for h in LEADS, cell in (quarter ? (:all,) : (:all,:start,:observed))
+        for h in leads, cell in (quarter ? (:all,) : (:all,:start,:observed))
             rows = comparison_rows(d,indices,h,cell)
             n = length(rows)
             if n == 0

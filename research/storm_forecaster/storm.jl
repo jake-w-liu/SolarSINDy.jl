@@ -79,9 +79,10 @@ function cli(args)
         outage = outage_check(d).passed
         full = full_check(d,abspath(args[3])).passed
         return outage && full
-    elseif length(args)>=6 && args[1] in ("outages","full","assess","watches")
+    elseif length(args)>=6 && args[1] in ("outages","outages-all","full","assess","watches")
         stage = args[1]
-        n = stage in ("outages","watches") ? 6 : 7
+        outages_only = stage in ("outages","outages-all")
+        n = outages_only || stage=="watches" ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full or assess")
         station_model,plasma_relaxation,dst_lag,station_response,ground_model = replay_options(args[n+1:end])
@@ -96,8 +97,8 @@ function cli(args)
             watch_rates(d)
             return true
         end
-        outage = stage=="full" || outage_check(d).passed
-        full = stage=="outages" || full_check(d,abspath(args[7])).passed
+        outage = stage=="full" || outage_check(d;all_leads=stage=="outages-all").passed
+        full = outages_only || full_check(d,abspath(args[7])).passed
         return outage && full
     else
         error("""Usage
@@ -109,7 +110,7 @@ function cli(args)
             storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
-            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE]
+            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE]
             storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE

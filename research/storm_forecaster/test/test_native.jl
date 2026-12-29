@@ -151,6 +151,36 @@ end
          level=zeros(n),point=zeros(8,n),last_level=ones(n),refs=ones(7,4,n),y=zeros(7,n),q)
     check() = R.outage_check(d;io=devnull)
     @test check().passed
+    # The historical protocol scores six leads. A loss only at the fifth
+    # hour must still fail the separate check of the entire service.
+    service(data=d;io=devnull) = R.outage_check(data;io,all_leads=true)
+    @test service().passed
+    @test 6 * service().small == 7 * check().small
+    points = copy(d.point)
+    points[5,43] = 10
+    issue5 = merge(d,(point=points,))
+    @test R.outage_check(issue5;io=devnull).passed
+    output = IOBuffer()
+    loss = service(issue5;io=output)
+    @test !loss.passed && loss.small_lost==1 && loss.stability[:single]==1
+    @test occursin("wind lost all 5h n=1 RMSE 10.0000000 best 1.0000000 hits=1 LOSS",String(take!(output)))
+    @test service(merge(d,(y=fill(NaN,7,n),))).missing == 7*(length(R.LOSS_NAMES)+4)
+    points[5,43] = 0
+    points[5,1:10] .= 1
+    @test service(issue5).quarters==1
+    # Add 199 wind outages to the one at row 43. Exactly 170 of 200
+    # ranges must cover the target at hour five to meet the 85% floor.
+    extra = 60 .* (n+1:n+199)
+    sustained = merge(d,(issue=[issue;extra],arrived=[arrived;extra],kind=[kind;fill(3,199)],
+        ages=fill((5,5,5,5),n+199),level=zeros(n+199),last_level=ones(n+199),
+        refs=ones(7,4,n+199),point=zeros(8,n+199),y=zeros(7,n+199),
+        q=cat(q,repeat(q[:,:,43:43],1,1,199);dims=3)))
+    sustained.q[:,5,n+1:n+30] .+= 3
+    @test service(sustained).passed
+    sustained.q[:,5,n+31] .+= 3
+    below = service(sustained)
+    @test !below.passed && below.coverage==1
+    @test R.outage_check(sustained;io=devnull).passed
     @test_throws ErrorException R.outage_check(merge(d,(;arrived=issue));io=devnull)
     for (field,index,value) in ((d.point,8,Inf),(d.refs,2,Inf),(d.q,3,-100.),(d.level,1,NaN),(d.y,5,Inf))
         saved=field[index]

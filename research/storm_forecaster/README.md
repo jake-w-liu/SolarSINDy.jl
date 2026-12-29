@@ -177,6 +177,7 @@ infinite values and conflicting rows before pairing forecasts.
 ```sh
 julia --project="$F/native" "$F/storm.jl" full norm 2014 2019 1 default BASELINE_ROOT
 julia --project="$F/native" "$F/storm.jl" outages norm 2014 2019 1 default
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 1 default
 julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 trial BASELINE_ROOT
 julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 1 trial BASELINE_ROOT
 ```
@@ -186,6 +187,12 @@ C5. The `outages` command checks C8 and C10. The `assess` command runs both, pri
 comparisons and exits unsuccessfully if either fails. The output includes a weekly deletion check
 for sparse losses. Intervals use only observations that had arrived. A probability tie that prevents
 an exact match of false-alarm counts fails the warning comparison.
+
+The study scores outages at hours 1, 2, 3, 4, 6 and 7. For a service check, run
+`outages-all` in each view. It takes the same options as `outages` and includes hour 5
+in every outage and between-hour comparison. It returns a failing exit status for a
+loss, a failed coverage check or a missing required comparison at any of the seven hours.
+Keep its totals separate from the study totals printed by `outages` and `assess`.
 
 ### Check the first forecast after loading
 
