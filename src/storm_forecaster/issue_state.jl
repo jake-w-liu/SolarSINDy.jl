@@ -86,11 +86,16 @@ end
 """
     prepare!(workspace, history, equation, wind_run, issue, known)
 
-Reads the known data for one issue and writes the inputs of the wind continuation. Data later than `known` are not used;
-where a stream ends earlier, the newest value that exists takes its place.
+Reads the known data for one issue and writes the inputs of the wind continuation. Neither a
+measurement nor the end of a gap after the issue or the specified cutoff can enter the forecast.
 """
 function prepare!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, issue::Integer, limits::KnownUntil)
     check_wind_run(wind_run, h, q)
+    # The zero-level regression needs the original cutoffs, including gaps longer
+    # than newest_known retains. Bound those cutoffs before looking for any data.
+    latest = max(0, fld(issue, 5))
+    limits = KnownUntil(clamp(limits.field, 0, latest), clamp(limits.plasma, 0, latest),
+                        clamp(limits.index, 0, latest), min(limits.hour, fld(issue, 60) - 1), limits.level_error)
     known = newest_known(h, limits, issue); fill_window!(ws.window, h, known)
     now = PresentWind(ws.window, known, Int(issue)); storm = storm_level(h, known); zero = zero_level!(ws.moments, h, wind_run, limits, known.hour)
     level = start_level(ws, h, q, wind_run, limits, now, zero, Int(issue), known, storm)

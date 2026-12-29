@@ -17,6 +17,24 @@ const VALID_RANGE = ((-500.0, 500.0), (-500.0, 500.0), (-500.0, 500.0), (0.01, 5
                      (0.0, 1000.0), (100.0, 1e9), (0.0, 5000.0), (-3000.0, 500.0))
 valid_values(x, limits) = Float64[isfinite(a) && limits[1] <= a <= limits[2] ? a : NaN for a in x]
 
+# The four columns used by WindRun can be shared by several editions of
+# an index. Check revisions in constant time, even on decades of history.
+mutable struct WindSeries <: AbstractVector{Float64}
+    const data::Vector{Float64}
+    revision::UInt64
+    WindSeries(data::Vector{Float64}) = new(data, 0)
+end
+Base.size(a::WindSeries) = size(a.data)
+Base.IndexStyle(::Type{WindSeries}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(a::WindSeries, i::Int) = a.data[i]
+Base.@propagate_inbounds function Base.setindex!(a::WindSeries, value, i::Int)
+    a.data[i] = value
+    a.revision += UInt64(1)
+    return a
+end
+Base.copy(a::WindSeries) = copy(a.data)
+Base.write(io::IO, a::WindSeries) = write(io, a.data)
+
 """
     StormHistory
 
@@ -27,17 +45,20 @@ measurement, so that it is complete `5j` minutes after `origin`. `dst[k]` belong
 
 Units: field in nT (GSM), speed in km/s, density in cm^-3, temperature in K, pressure in nPa, index and
 Dst in nT. Values outside the physical range of `VALID_RANGE` count as missing.
+The wind columns `bz`, `b`, `v` and `p` are fixed-length vectors that track edits.
+Writing a measurement invalidates wind runs shared with other index editions.
+Finish all updates before forecasting. Use `copy` to get an independent plain vector.
 """
 struct StormHistory
     origin::DateTime
     bx::Vector{Float64}
     by::Vector{Float64}
-    bz::Vector{Float64}
-    b::Vector{Float64}
-    v::Vector{Float64}
+    bz::WindSeries
+    b::WindSeries
+    v::WindSeries
     n::Vector{Float64}
     t::Vector{Float64}
-    p::Vector{Float64}
+    p::WindSeries
     index::Vector{Float64}
     first_hour::Int
     dst::Vector{Float64}
@@ -47,7 +68,9 @@ struct StormHistory
             throw(DimensionMismatch("the five-minute series differ in length"))
         minute(origin) == 0 && second(origin) == 0 && millisecond(origin) == 0 ||
             throw(ArgumentError("the origin of a history must be a full hour"))
-        return new(origin, series..., Int(first_hour), valid_values(dst, VALID_RANGE[end]))
+        x, y, z, field, speed, density, temp, pressure, level = series
+        return new(origin, x, y, WindSeries(z), WindSeries(field), WindSeries(speed), density, temp,
+                   WindSeries(pressure), level, Int(first_hour), valid_values(dst, VALID_RANGE[end]))
     end
     "Replace hourly values, sharing the wind. Use copy_index=true before revising the minute index."
     StormHistory(h::StormHistory, dst::AbstractVector; copy_index::Bool=false) =
@@ -57,6 +80,13 @@ end
 
 "Number of five-minute bins of a history."
 bin_count(h::StormHistory) = length(h.bz)
+
+function check_history_shape(h::StormHistory)
+    length(h.bx) == length(h.by) == bin_count(h) == length(h.b) == length(h.v) ==
+        length(h.n) == length(h.t) == length(h.p) == length(h.index) ||
+        throw(DimensionMismatch("the five-minute series differ in length"))
+    return nothing
+end
 
 "Minutes from the origin of the history to `time`."
 minutes_after(h::StormHistory, time::DateTime) = Int(fld(Dates.value(time - h.origin), 60_000))
@@ -195,7 +225,7 @@ SpeedKeeper() = SpeedKeeper(NaN, SPEED_MEMORY_BINS, 0.0)
 end
 
 "Mean of `a` over the hour that ends with bin `j`, from the bins up to `known`; `NaN` with fewer than five values."
-@inline hour_mean(a::Vector{Float64}, j::Int, known::Int=j) = trailing_mean(a, STEPS_PER_HOUR, 0, 0.34, j, known)
+@inline hour_mean(a::AbstractVector{Float64}, j::Int, known::Int=j) = trailing_mean(a, STEPS_PER_HOUR, 0, 0.34, j, known)
 
 "The keeper as it stands at the end of bin `j`, from the plasma up to bin `plasma` and the field up to bin `field` of the last five days."
 function speed_keeper(h, j::Int, plasma::Int, field::Int=j)
@@ -206,7 +236,7 @@ function speed_keeper(h, j::Int, plasma::Int, field::Int=j)
 end
 
 "Most recent finite value of `a` at or before bin `j`, looking back at most `limit` bins, and its age."
-@inline function last_value(a::Vector{Float64}, j::Int, limit::Int)
+@inline function last_value(a::AbstractVector{Float64}, j::Int, limit::Int)
     @inbounds for age in 0:limit
         k = j - age
         k < 1 && break

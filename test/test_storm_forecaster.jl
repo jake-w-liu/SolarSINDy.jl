@@ -326,6 +326,56 @@ end
     @test SF.rolling_hour(h, issue) == s.dst[24*38] && isapprox(SF.rolling_hour(h, issue + 30), sum(s.index[j-5:j+6]) / 12 - 4; atol=0.05)
 end
 
+@testset "An issue cannot see the end of an outage in a later bin" begin
+    issue = 38 * 1440 + 3
+    last = issue ÷ 5
+    cutoff = SF.known_at(issue; wind_delay=0, index_delay=0, level_error=2.)
+    later = SF.known_at(issue + 1440; wind_delay=0, index_delay=0, level_error=2.)
+    models = (SF.equation_only_model(Q0), SF.load_storm_model(joinpath(@__DIR__, "..", "deploy", "storm_forecaster")))
+    for key in (:bz, :v)
+        s = sample_history()
+        s[key][last-89:last] .= NaN
+        s.dst[last÷12-5:last÷12] .= -80.
+        resumed = history(s)
+        s[key][last+1:end] .= NaN
+        silent = history(s)
+        for m in models
+            expected = SF.forecast(m, silent, issue; known=cutoff)
+            @test same(expected, SF.forecast(m, resumed, issue; known=cutoff))
+            @test same(expected, SF.forecast(m, silent, issue; known=later))
+            @test same(expected, SF.forecast(m, resumed, issue; known=later))
+        end
+    end
+end
+
+@testset "Reusing a wind run after an in-place revision" begin
+    s = sample_history()
+    issue = 38 * 1440
+    j = issue ÷ 5 - 60
+    m = SF.equation_only_model(Q0)
+    for key in (:bz, :b, :v, :p)
+        h = history(s)
+        cache = SF.WindRun(Q0, h)
+        shared = SF.StormHistory(h, h.dst; copy_index=true)
+        a = getfield(shared, key)
+        a[j] += 1
+        @test_throws ArgumentError SF.forecast(m, h, issue; wind_run=cache)
+        @test_throws ArgumentError SF.forecast(m, history(s), issue; wind_run=cache)
+        rebuilt = SF.WindRun(Q0, h)
+        @test same(SF.forecast(m, h, issue), SF.forecast(m, shared, issue; wind_run=rebuilt))
+        view(a, j-1:j) .= NaN
+        @test_throws ArgumentError SF.forecast(m, shared, issue; wind_run=rebuilt)
+    end
+    # A shortened column may otherwise reach an unchecked array access.
+    for key in (:bx, :by, :n, :t, :index)
+        h = history(s)
+        cache = SF.WindRun(Q0, h)
+        pop!(getfield(h, key))
+        @test_throws DimensionMismatch SF.forecast(m, h, issue; wind_run=cache)
+        @test_throws DimensionMismatch SF.WindRun(Q0, h)
+    end
+end
+
 @testset "wind cache matches the equation, clock and measurements" begin
     s = sample_history()
     h = history(s)

@@ -44,6 +44,8 @@ end
 const DRIVEN_TRAVEL_STEPS = 10                 # usual time from L1 to Earth
 const MEASURED_MEMORY_STEPS = 120.0
 
+wind_revisions(h::StormHistory) = (h.bz.revision, h.b.revision, h.v.revision, h.p.revision)
+
 """
     WindRun(equation, history)
 
@@ -59,8 +61,11 @@ struct WindRun
     decay::Float64
     driven::Vector{Float64}
     measured::Vector{Float64}
+    revisions::NTuple{4,UInt64}
 end
+WindRun(q, h, value, decay, driven, measured) = WindRun(q, h, value, decay, driven, measured, wind_revisions(h))
 function WindRun(q::StormEquation, h::StormHistory)
+    check_history_shape(h)
     driver, pressure = slow_wind(h); value = slow_values(q, driver, pressure)
     return WindRun(q, h, value, 1 - STEP_HOURS / q.slow_decay, driven_hours(q, h, driver, pressure, value)...)
 end
@@ -68,6 +73,9 @@ end
 "Check the four wind series used by the cached calculation. Dst and index editions may differ."
 function check_wind_run(run::WindRun, h::StormHistory, q::StormEquation)
     source = run.history
+    check_history_shape(h)
+    wind_revisions(source) == run.revisions ||
+        throw(ArgumentError("wind measurements changed in place, rebuild the wind run"))
     n = bin_count(h)
     run.equation == q || throw(ArgumentError("wind run uses a different storm equation"))
     source.origin == h.origin && length(run.value) == n &&
