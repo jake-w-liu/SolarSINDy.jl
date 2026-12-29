@@ -7,7 +7,7 @@ O'Brien and McPherron and of Burton et al. started from it, with the wind that i
 """
 import argparse
 import numpy as np
-from score import collect, Weeks, mark, STEPS, VIEW, validate_predictions
+from score import collect, Weeks, mark, STEPS, validate_predictions, validate_controls
 
 QUARTERS = {f'{a} to {b} min after the hour': (a, b)
             for a, b in ((5, 10), (15, 25), (30, 40), (45, 55))}
@@ -40,15 +40,35 @@ def main(first, last, runs, *, check=False):
     report(collect(runs, (first, last), other=True), check=check)
 
 
+def validate_outages(d):
+    """Reject metadata that would silently skip rows or split a cell incorrectly."""
+    validate_controls(d)
+    n = len(d['t'])
+    for key in ('kind', 'minute', 'arrived', 'field_age', 'plasma_age', 'index_age', 'dst_age'):
+        if (key not in d or np.shape(d[key]) != (n,) or not np.isfinite(d[key]).all()
+                or np.any(d[key] != np.floor(d[key]))):
+            raise OutageCheckError(f'invalid outage input {key}')
+        if key.endswith('_age') and np.any((d[key] < 0) | (d[key] > 5*288)):
+            raise OutageCheckError(f'invalid age in five-minute bins for {key}')
+    if not np.isin(d['kind'], (0, *NAMES)).all():
+        raise OutageCheckError('unknown outage kind')
+    if np.any(d['arrived'] > d['minute']):
+        raise OutageCheckError('data arrived after the issue')
+    if np.any(d['minute'] % 5) or np.any((d['kind'] == 0) & (d['minute'] % 60 == 0)):
+        raise OutageCheckError('expected five-minute issues outside the ordinary full-hour sample')
+
+
 def report(d, *, check=False):
     validate_predictions(d)
+    if check:
+        validate_outages(d)
     w = Weeks(d['t'])
     bad, low_coverage, small_losses = [], [], []
     small_count = 0
     large_losses = 0
     missing = {(name, h) for name in NAMES.values() for h in STEPS}
     quarter_errors, quarter_coverage, no_pairs = [], [], []
-    print('other rows;', ('archive', 'wind as received')[VIEW], len(d['t']), 'rows')
+    print('other rows;', ('archive', 'wind as received')[int(d['view'][0])], len(d['t']), 'rows')
     for name, g in groups(d):
         for cell, m in (('all', g), ('start <= -50', g & (d['level'] <= -50)), ('observed <= -100', None)):
             quarter = name in QUARTERS and cell == 'all'

@@ -339,6 +339,7 @@ class Calibration(unittest.TestCase):
         n = 1000
         t = np.arange(8760-500, 8760+500)
         d = dict(t=t, run=np.zeros(n, int), y=np.full((n,7), -60.),
+                 view=np.zeros(n, int), level=np.full(n, -55.),
                  new=np.full((n,8), -60.), core=np.zeros((n,7)),
                  q=np.tile(np.arange(-63.,-56.), (n,8,1)), prob=train.PROB,
                  ref=np.zeros((n,4,7)), last=np.zeros(n), tail=np.zeros(n))
@@ -365,6 +366,10 @@ class Calibration(unittest.TestCase):
               patch.object(score, 'warnings', return_value=[]) as warnings):
             Path(score.OLD+'.last_hour').write_text(str(t[-1]))
             check()
+            with self.assertRaisesRegex(ValueError, 'view differs'):
+                score.report(dict(d, view=np.ones(n)), ['norm'], check=True)
+            with self.assertRaisesRegex(ValueError, 'comparison input ref'):
+                score.report(dict(d, ref=np.full((n,4,7), np.nan)), ['norm'], check=True)
             d['new'][:,0] = 10.
             with self.assertRaisesRegex(score.FullHourCheckError, 'C2 failures [1-9]'):
                 check()
@@ -424,6 +429,24 @@ class Calibration(unittest.TestCase):
         d.update({k:np.ones(n) for k in ('arrived','field_age','plasma_age','index_age','dst_age')})
         with redirect_stdout(io.StringIO()):
             score_lost.report(d, check=True)
+            # A second late-wind issue loses only in its own age cell.
+            # An unknown kind, a missing age or a missing reference used to hide it.
+            z = {k:np.concatenate([v, v[40:41]]) for k, v in d.items()}
+            z['t'][-1] = n
+            z['minute'][-1] = 60*n
+            z['field_age'][-1] = 48
+            z['last'][[40, -1]] = 1.
+            z['new'][-1, 1] = 1.3
+            with self.assertRaisesRegex(score_lost.OutageCheckError, 'RMSE losses 1,'):
+                score_lost.report(z, check=True)
+            for name, value in (('kind', 8), ('field_age', np.nan), ('field_age', -1),
+                                ('index_age', .5), ('view', 0), ('minute', 77),
+                                ('arrived', 60*n+1), ('level', np.inf), ('ref', np.nan),
+                                ('core', np.inf), ('last', np.nan)):
+                broken = z[name].copy()
+                broken[-1] = value
+                with self.subTest(field=name, value=value), self.assertRaises(ValueError):
+                    score_lost.report(dict(z, **{name:broken}), check=True)
             d['new'][-1,1] = 1
             with self.assertRaisesRegex(score_lost.OutageCheckError, 'RMSE losses 1,'):
                 score_lost.report(d, check=True)

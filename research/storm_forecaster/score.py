@@ -314,6 +314,20 @@ def validate_predictions(d):
             or not (q[:, :, 1:] > q[:, :, :-1]).all()):
         raise ValueError("expected complete finite predictions and increasing quantiles")
 
+
+def validate_controls(d):
+    """A missing forecast must never remove a hard case from a strict comparison."""
+    n = len(d['t'])
+    for key, shape in (('last', (n,)), ('level', (n,)), ('core', (n, 7)),
+                       ('ref', (n, 4, 7)), ('view', (n,))):
+        if key not in d or np.shape(d[key]) != shape or not np.isfinite(d[key]).all():
+            raise ValueError(f'expected complete finite comparison input {key}')
+    if d['view'][0] not in (0, 1) or np.any(d['view'] != d['view'][0]):
+        raise ValueError('expected a single archive or received view')
+    if np.shape(d['y']) != (n, 7) or np.isinf(d['y']).any():
+        raise ValueError('expected seven observations or missing values per issue')
+
+
 def paired_years(t, ok, expected_years, h):
     """Check the intersection after all targets and references have been aligned."""
     years = calendar_year(t[ok])
@@ -325,6 +339,10 @@ def paired_years(t, ok, expected_years, h):
 
 def report(d, runs, *, window_probability=None, check=False, expected_years=None):
     validate_predictions(d)
+    if check:
+        validate_controls(d)
+        if d['view'][0] != VIEW:
+            raise ValueError('assessment view differs from the selected references')
     with open(OLD + '.last_hour') as stream:
         require_assessment(int(stream.read()))
     old = pd.read_pickle(OLD); t = d['t']; bad = []; grid = {}; now = archive_dst(t) + (shown_minus_archive(t) if VIEW == 1 else 0)
