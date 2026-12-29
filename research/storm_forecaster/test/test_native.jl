@@ -250,6 +250,48 @@ end
     @test_throws ErrorException R.older_forecasts(mktempdir(),2014:2014,t)
 end
 
+@testset "Annual baseline keys and forecasts" begin
+    mktempdir() do root
+        years = 2014:2015
+        t = [R.utc_hour("$(y)-01-01T00:00:00Z") for y in years]
+        function annual(; swapped=false, extra=nothing, first=false, value=-30.)
+            for run in ("A","C"), y in years
+                dir = mkpath(joinpath(root,run,"operational","superlearner_rolling"))
+                stamp = swapped ? sum(years)-y : y
+                open(joinpath(dir,"learn_year_$y.csv"),"w") do io
+                    println(io,join((:issue_time_utc,:model_step_hours,R.OLD_COLUMNS...),','))
+                    for h in R.LEADS
+                        special = run=="C" && y==2014 && h==2
+                        function record(x,suffix)
+                            # Vary the last selected column, using two UTC spellings.
+                            fields = (string(stamp,"-01-01T00:00:00",suffix),h,
+                                      -25,-40,-10,fill(-20,6)...,x)
+                            println(io,join(fields,','))
+                        end
+                        duplicate = special && !isnothing(extra)
+                        duplicate && first && record(extra,"Z")
+                        record(special ? value : -24.,".0")
+                        duplicate && !first && record(extra,"Z")
+                    end
+                end
+            end
+            R.older_forecasts(root,years,t)
+        end
+        original = annual()
+        @test original[end,2,2,:]==[-30.,-24.]
+        @test isequal(original,annual(extra=-30.))
+        @test isnan(annual(extra="",value="")[end,2,2,1])
+        @test_throws ErrorException annual(swapped=true)
+        for first in (true,false)
+            @test_throws ErrorException annual(;extra=-22.,first)
+            @test_throws ErrorException annual(;extra="",first)
+        end
+        for value in (Inf,-Inf)
+            @test_throws ErrorException annual(;value)
+        end
+    end
+end
+
 @testset "Paired storm and outage sensitivity" begin
     # Replicating a two-row week must keep both rows. The winning reference
     # changes when either week is removed.

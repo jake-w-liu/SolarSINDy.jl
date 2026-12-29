@@ -31,12 +31,22 @@ function older_forecasts(folder,years,t)
             h = row.model_step_hours
             h in LEADS || continue
             hour = utc_hour(row.issue_time_utc)
+            calyear(hour)==y || error("issue $(row.issue_time_utc) outside year $y in $file")
             j = get(index,hour,0)
             j == 0 && continue
             push!(present,h)
-            done[b,h,j] && continue
-            for k in eachindex(OLD_COLUMNS)
-                old[k,b,h,j] = coalesce(row[OLD_COLUMNS[k]],NaN)
+            # A repeated export may contain the same row twice. Its order
+            # must never decide the control or which forecast pairs survive.
+            for (k,column) in pairs(OLD_COLUMNS)
+                value = coalesce(row[column],NaN)
+                isinf(value) && error("infinite $column at $(row.issue_time_utc), lead $h in $file")
+                if done[b,h,j]
+                    prior = old[k,b,h,j]
+                    prior==value || (isnan(prior) && isnan(value)) ||
+                        error("conflicting $column at $(row.issue_time_utc), lead $h in $file")
+                else
+                    old[k,b,h,j] = value
+                end
             end
             done[b,h,j] = true
         end

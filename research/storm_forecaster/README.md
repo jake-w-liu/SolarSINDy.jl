@@ -166,6 +166,10 @@ The full-hour comparison reads the annual CSV files under
 `BASELINE_ROOT/A/operational/superlearner_rolling/learn_year_YYYY.csv` and the corresponding
 `C` directory. It does not require a pickle file or any preliminary conversion. Use a single run
 covering the requested years. The given split covers the 2014–2019 development comparison.
+Each scored lead must have an issue time in the year named by its file.
+For a requested UTC hour and lead, duplicate rows within a run must agree
+on all ten reference values, including which values are missing. Julia rejects
+infinite values and conflicting rows before pairing forecasts.
 
 ```sh
 julia --project="$F/native" "$F/storm.jl" full norm 2014 2019 1 default BASELINE_ROOT
