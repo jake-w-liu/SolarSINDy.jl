@@ -297,3 +297,32 @@ end
         @test readdir(dir)==["station"]
     end
 end
+
+include("check_relaxation.jl")
+@testset "Chronological plasma relaxation comparison" begin
+    # The minimizer for point 0, control 4 and target 1 is one quarter.
+    # Coincident forecasts get no weight and the fit stays on the segment.
+    a = zeros(7,4)
+    b = fill(4.,7,4)
+    y = ones(7,4)
+    y[2,:] .= -1
+    y[3,:] .= 5
+    b[4,:] .= 0
+    @test RelaxationCheck.fit_share(a,b,y)==[.25,0.,1.,0.,.25,.25,.25]
+    @test_throws ErrorException RelaxationCheck.fit_share(a,b,fill(NaN,7,4))
+    @test_throws ErrorException RelaxationCheck.fit_share(a,b[:,1:3],y)
+    @test_throws ErrorException RelaxationCheck.fit_share(zeros(7,0),zeros(7,0),zeros(7,0))
+    year_start(y) = 1440Dates.value(Date(y)-Date(1995))
+    t = year_start(2001)
+    train,valid = RelaxationCheck.periods([t-176*60-5,t-176*60,t-5,t,year_start(2004)],2001)
+    @test train==[1] && valid==[4]
+    @test_throws ErrorException RelaxationCheck.periods([t-5,t],2001)
+    clock = year_start.(1998:3:2013)
+    r = RelaxationCheck.compare(clock,zeros(7,6),fill(4.,7,6),ones(7,6);io=devnull)
+    @test r.hours==collect(1:7) && r.average==.25 && r.rows==6
+    r = RelaxationCheck.compare(clock,zeros(7,6),fill(4.,7,6),zeros(7,6);io=devnull)
+    @test isempty(r.hours) && r.average==0
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed" RelaxationCheck.check("absent","absent")
+    end
+end

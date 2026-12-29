@@ -149,8 +149,10 @@ station = S.load_station_model(path)
 f = S.forecast(model, history, issue; known=limits, station_model=station)
 ```
 
-Both wind feeds must have reached the five-day age limit. The index must be at most
-ten minutes old, with a positive station error estimate and complete inputs. Otherwise
+The field must be unavailable and the plasma must be unavailable or at least five
+days old. A field reading expires after two days. The service reports a missing
+stream as 7,200 minutes old. The index must be at most ten minutes old, with a
+positive station error estimate and complete inputs. Otherwise
 the fitted storm model keeps its original points. When the correction applies, it can
 also lower the forecast minimum. The intervals, odds and six later hourly forecasts
 are unchanged. The forecast identity records the selected station model. This option

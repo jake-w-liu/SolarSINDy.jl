@@ -310,8 +310,11 @@ floor of 0.001. For n examples spanning w distinct seven-day blocks, add n/√w 
 the sum of squared coefficients, including the intercept, to the squared error loss.
 Leave 168 hours after the final training target before the first permitted forecast.
 
-Apply the correction only when both wind ages reach the five-day cap and the index is at
-most ten minutes old. Missing inputs or a zero station error leave the forecast unchanged.
+Apply the correction only when the field is unavailable, the plasma is missing or
+at least five days old, and the index is at most ten minutes old. The field expires
+after two days. Both missing streams use the age marker of 7,200 minutes. The last
+usable plasma bin can also have an age of 7,200–7,204 minutes before it expires.
+Missing station inputs or a zero station error leave the forecast unchanged.
 The first point can lower the predicted minimum. All later hourly points, probability
 estimates and intervals retain their original values.
 
@@ -340,8 +343,9 @@ through five. The minimum can move down to match a lower hourly point. This rule
 leaves the other hours, intervals and odds unchanged. If both plasma options are
 enabled, the rapid-fall correction runs first.
 
-The development calculation imposed a 48-hour plasma delay on ordinary archive
-storm starts. In five chronological comparisons starting in 2001, 2004, 2007, 2010
+To reproduce the choice of hours and weight, use the matching model folder and run
+`julia --project="$F/native" "$F/test/check_relaxation.jl" norm "$MODEL_NORM"`.
+The calculation imposes a 48-hour plasma delay on ordinary archive storm starts. In five chronological comparisons starting in 2001, 2004, 2007, 2010
 and 2013, only hours two through five improved in every window. The mean fitted
 share for those hours over 8,687 earlier weak-driving starts was 0.1674. The base
 model used those years for training. These comparisons informed the rule and cannot

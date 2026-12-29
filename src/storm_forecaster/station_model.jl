@@ -59,7 +59,9 @@ end
 function station_point!(point, model::StationModel, instant, level, ages, x, cols=model.columns)
     instant >= model.available || throw(ArgumentError("station fit is unavailable at this issue"))
     field,plasma,index,_ = ages
-    field==plasma==5 * AGE_LIMIT_BINS && 0<=index<=10 || return false
+    # A missing stream is reported as 7200 minutes. The final usable
+    # plasma bin can be 7200–7204 minutes old between five-minute ticks.
+    field==5 * AGE_LIMIT_BINS && plasma>=5 * AGE_LIMIT_BINS && 0<=index<=10 || return false
     length(point)==TARGET_COUNT || throw(DimensionMismatch("expected seven hours and their minimum"))
     z = station_features(level,instant,x,cols)
     # With no station estimate, missing history or missing calendar inputs,

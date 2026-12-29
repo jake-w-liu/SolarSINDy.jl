@@ -1078,6 +1078,19 @@ end
             k = SF.known_at(t;wind_delay=field,plasma_delay=plasma,index_delay=index,level_error=err)
             @test SF.forecast(m,h,t;known=k,station_model=fit).hourly == SF.forecast(m,h,t;known=k).hourly
         end
+        # Hold the same plasma bin fixed across the last four partial minutes
+        # before it becomes missing. The field has already aged out at two days.
+        limits=SF.known_at(t;wind_delay=2885,plasma_delay=7200,index_delay=0,level_error=2.)
+        for dt in 0:6
+            g=SF.forecast(m,h,t+dt;known=limits,station_model=fit)
+            @test g.ages[1:2]==(7200,dt<5 ? 7200+dt : 7200)
+            @test g.hourly[1] ≈ 1.5*Float64(Float32(g.level))-30+4*minute(g.time)/60
+        end
+        for (field,plasma) in ((2880,7200),(2885,7195))
+            limits=SF.known_at(t;wind_delay=field,plasma_delay=plasma,index_delay=0,level_error=2.)
+            @test SF.forecast(m,h,t;known=limits,station_model=fit).hourly ==
+                  SF.forecast(m,h,t;known=limits).hourly
+        end
         # Information beyond the issue cutoffs is unavailable to both estimates.
         h.dst[known.hour+2:end] .= 100.
         h.index[known.index+1:end] .= -110.
