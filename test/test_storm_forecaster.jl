@@ -28,7 +28,7 @@ function still_open(folder)
     try; foreach(rm, readdir(folder; join=true)); return false; catch e; e isa Base.IOError || rethrow(); return true; end
 end
 content(x) = x
-content(x::Vector{SF.ErrorDistribution}) = [(d.scores, d.values, d.tail) for d in x]
+content(x::Vector{SF.ErrorDistribution}) = [(d.scores, d.values, d.tail, d.lower_slope) for d in x]
 same(a, b) = all(k -> isequal(content(getfield(a, k)), content(getfield(b, k))), fieldnames(SF.StormForecast))
 
 "The text file of a wind spread."
@@ -1034,6 +1034,63 @@ end
     f = shifted(-2500, issue); @test f.level == f.hourly[1] == SF.LOWEST_DST_NT && all(>=(SF.LOWEST_DST_NT), f.low)
     f = shifted(400, 60 * 24 * 30); @test f.level == SF.HIGHEST_DST_NT && all(<=(SF.HIGHEST_DST_NT), f.high)
     @test shifted(-9000, issue).level == shifted(3000, issue).level && -300 < shifted(3000, issue).level < -50
+end
+
+@testset "First-hour uncertainty when hourly Dst is late" begin
+    m = SF.load_storm_model(joinpath(@__DIR__, "..", "deploy", "storm_forecaster"))
+    issue = 18 * 1440
+    h = constant_history(s -> (s.dst[issue÷60-5] -= 6))
+    k = SF.known_at(issue; dst_delay_hours=5, index_delay=0)
+    a = SF.forecast(m, h, issue; known=k)
+    b = SF.forecast(m, h, issue; known=k, dst_lag=true)
+    @test b.identity == a.identity * "+dst-lag"
+    @test b.hourly == a.hourly && b.lowest == a.lowest && b.equation == a.equation
+    @test b.low[2:7] == a.low[2:7] && b.high[2:7] == a.high[2:7]
+    @test b.odds[:,2:7] == a.odds[:,2:7]
+    # Current offset 0 nT, six-hour mean 5 nT. Move 4/10 of the difference.
+    @test b.median[1] ≈ a.median[1] + 2
+    d, e = a.distributions[1], b.distributions[1]
+    @test e.scores == d.scores && e.tail == d.tail
+    @test e.values[1] == d.values[1] && d.lower_slope == e.lower_slope
+    @test b.odds == a.odds
+    @test all(p -> SF.quantile_of(e,p) == SF.quantile_of(d,p), (.0001,.001,.01))
+    for j in 2:length(d.scores)
+        z = d.scores[j]
+        @test e.values[j] ≈ b.median[1] + sign(z)*sqrt((d.values[j]-a.median[1])^2 + 5z^2)
+    end
+    @test b.low[1] ≈ SF.quantile_of(e,.05)
+    @test b.high[1] ≈ SF.quantile_of(e,.95)
+    @test b.low[end] <= minimum(b.low[1:7]) && b.high[end] <= minimum(b.high[1:7])
+    for (i,z) in pairs(SF.STORM_LEVELS_NT)
+        @test b.odds[i,1] == SF.probability_below(e,z)
+        @test b.odds[i,end] == SF.chance_of_lowest(b,z) >= b.odds[i,1]
+    end
+    for limits in (SF.known_at(issue), SF.known_at(issue; dst_delay_hours=6, index_delay=15),
+                   SF.known_at(issue; dst_delay_hours=6, level_error=2.))
+        f = SF.forecast(m, h, issue; known=limits)
+        g = SF.forecast(m, h, issue; known=limits, dst_lag=true)
+        @test f.low == g.low && f.high == g.high && f.odds == g.odds
+    end
+    @test SF.dst_lag_hours(0., (5,5,10,59)) == 0
+    @test SF.dst_lag_hours(0., (5,5,10,60)) == 1
+    @test SF.dst_lag_hours(0., (5,5,10,7199)) == 6
+    @test SF.dst_lag_hours(0., (5,5,11,60)) == 0
+    @test SF.dst_lag_hours(NaN, (5,5,10,60)) == 0
+    for x in (NaN,Inf,0.,-1.)
+        @test_throws ArgumentError SF.ErrorDistribution(d.scores,d.values,d.tail; lower_slope=x)
+    end
+    # No change for a storm at the first knot, or an adjustment that crosses it.
+    for cutoff in (-50.,-51.)
+        severe = SF.ErrorDistribution([-1.,0.,1.],[cutoff,-42.,-30.],.2)
+        @test SF.dst_lag_distribution(severe, 2, 5., 6.) === severe
+    end
+    @test SF.dst_lag_distribution(d, 6, 1e3, 0.) === d
+    @test SF.dst_lag_distribution(d, 6, NaN, 3.) === d
+    @test_throws ArgumentError SF.dst_lag_distribution(d, -1, 0., 0.)
+    fallback = SF.equation_only_model()
+    @test same(SF.forecast(fallback,h,issue; known=k), SF.forecast(fallback,h,issue; known=k,dst_lag=true))
+    h.dst[k.hour+2:end] .= 100.
+    @test same(b, SF.forecast(m,h,issue; known=k,dst_lag=true))
 end
 
 @testset "Burton relaxation under long plasma loss" begin

@@ -226,8 +226,36 @@ function plasma_recovery!(value, equation, level, sd, ages, change)
     return value
 end
 
+# The hourly Dst value anchors the minute index. With an older anchor, the
+# difference between the latest offset and its six-hour mean can persist.
+@inline function dst_lag_hours(sd, ages)
+    _, _, index, dst = ages
+    return iszero(sd) && 0 <= index <= 10 && dst >= 60 ? min(fld(dst, 60), 6) : 0
+end
+
+"First-hour calibration above the lowest fitted knot. Preserve every storm threshold."
+function dst_lag_distribution(d::ErrorDistribution, lag::Integer, offset, mean_offset)
+    0 <= lag <= 6 || throw(ArgumentError("invalid hourly Dst delay"))
+    lag == 0 && return d
+    v = d.values
+    v[1] > first(STORM_LEVELS_NT) || return d
+    # Match the single-precision inputs used by the historical replay.
+    a, b = Float64(Float32(offset)), Float64(Float32(mean_offset))
+    isfinite(a) && isfinite(b) || return d
+    drift = (b-a)*(lag-1)/10
+    middle = quantile_of(d, .5)
+    revised = copy(v)
+    for i in 2:length(v)
+        z = d.scores[i]
+        revised[i] = middle + drift + sign(z)*hypot(v[i]-middle, z*sqrt(lag))
+    end
+    # A correction that would cross the original lower tail is unsupported.
+    revised[2] > v[1] || return d
+    return ErrorDistribution(d.scores, revised, d.tail; lower_slope=d.lower_slope)
+end
+
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
@@ -244,6 +272,12 @@ share to the Burton equation at hours two to five in storms with weak driving, f
 field and index, and plasma older than 30 hours. This can also lower the expected
 minimum. The identity gains the suffix `+plasma-relaxation`.
 
+With `dst_lag=true`, the first-hour distribution of a fitted model can account
+for delayed hourly Dst when the minute index has zero reported error and is at
+most ten minutes old. Only quantiles above the lowest knot are recalibrated,
+and only if that knot is above −50 nT. Storm probabilities and point forecasts
+remain unchanged. The identity gains the suffix `+dst-lag`.
+
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. Only its point and, if lower, the minimum
 change. Probabilities and intervals retain their independently trained values.
@@ -251,14 +285,14 @@ Use a model available by the time of issue. A missing station input leaves the p
 """
 function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
-                  station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false)
+                  station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known); predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
-                           station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false)
+                           station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false)
     length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
@@ -290,18 +324,24 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     low = similar(value); middle = similar(value); high = similar(value); odds = zeros(length(STORM_LEVELS_NT), TARGET_COUNT); distributions = Vector{ErrorDistribution}(undef, TARGET_COUNT)
     uncertain = isfinite(s.storm.level) ? unlearned_level_error(s.known) : 0.0
     isempty(m.quantiles) && (uncertain = hypot(uncertain, old_level_error(s)))
+    ages = elapsed_minutes(s.issue, s.known)
+    use_lag = dst_lag && !isempty(m.quantiles)
     for k in 1:TARGET_COUNT
         size_nt = storm_size(k, s.level - present, run[k] - present, ws.runs.spread[k], ws.runs.spread[FORECAST_HOURS])
         tree_value = isnothing(fitted) ? value[k] : fitted[k]
         d = error_distribution(m, x, k, value[k], present, s.level, size_nt, Float64(widths[k]), tree_value)
-        d = distributions[k] = with_added_error(d, uncertain)
+        d = with_added_error(d, uncertain)
+        if k == 1 && use_lag && isfinite(s.storm.level)
+            lag = dst_lag_hours(s.known.level_error, ages)
+            d = dst_lag_distribution(d, lag, s.storm.offset, s.storm.mean_offset)
+        end
+        distributions[k] = d
         low[k] = clamp(quantile_of(d, 0.05), LOWEST_DST_NT, HIGHEST_DST_NT); middle[k] = clamp(quantile_of(d, 0.5), LOWEST_DST_NT, HIGHEST_DST_NT); high[k] = clamp(quantile_of(d, 0.95), LOWEST_DST_NT, HIGHEST_DST_NT)
         for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, k] = probability_below(d, limit); end
     end
     # The lowest hour of seven cannot be less likely to reach a level than any single hour. Its chance is therefore the largest of the eight, and its quantiles are the smallest.
     for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, end] = chance_of_lowest(distributions, limit); end
     low[end], middle[end], high[end] = minimum(low), minimum(middle), minimum(high)
-    ages = elapsed_minutes(s.issue, s.known)
     identity = m.identity
     if plasma_recovery && !isempty(m.corrections)
         identity *= "+plasma-recovery"
@@ -322,6 +362,7 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         station_point!(value,station_model,instant,s.level,ages,x)
         identity *= "+station-" * station_model.checksum[1:16]
     end
+    use_lag && (identity *= "+dst-lag")
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
 end
 

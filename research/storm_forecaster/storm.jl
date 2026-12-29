@@ -17,12 +17,15 @@ include("native/blocks.jl")
 include("native/sensitivity.jl")
 
 function replay_options(args)
-    station_model, plasma_relaxation = nothing, false
+    station_model, plasma_relaxation, dst_lag = nothing, false, false
     i = 1
     while i <= length(args)
         if args[i]=="--station" && i<length(args) && isnothing(station_model)
             station_model = SF.load_station_model(args[i+1])
             i += 2
+        elseif args[i]=="--dst-lag" && !dst_lag
+            dst_lag = true
+            i += 1
         elseif args[i]=="--plasma-relaxation" && !plasma_relaxation
             plasma_relaxation = true
             i += 1
@@ -30,7 +33,7 @@ function replay_options(args)
             error("unknown, incomplete or duplicate replay option $(args[i])")
         end
     end
-    return station_model, plasma_relaxation
+    return station_model, plasma_relaxation, dst_lag
 end
 
 function cli(args)
@@ -62,9 +65,10 @@ function cli(args)
         n = stage=="outages" ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full or assess")
-        station_model,plasma_relaxation = replay_options(args[n+1:end])
+        station_model,plasma_relaxation,dst_lag = replay_options(args[n+1:end])
         d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
-                   station_model,plasma_relaxation)
+                   station_model,plasma_relaxation,dst_lag)
+        dst_lag && println("Delayed Dst calibration enabled for ",length(d.lag_slopes)," issues")
         plasma_relaxation && println("Plasma relaxation enabled")
         isnothing(station_model) || println("Station model ",station_model.checksum)
         outage = stage=="full" || outage_check(d).passed
@@ -77,8 +81,8 @@ function cli(args)
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
             storm.jl station NAME NEW_FILE
-            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation]
+            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT

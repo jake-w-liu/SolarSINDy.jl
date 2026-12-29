@@ -34,18 +34,20 @@ function normal_probability(z::Float64)
 end
 
 """
-    ErrorDistribution(scores, values, tail)
+    ErrorDistribution(scores, values, tail; lower_slope=nothing)
 
 Distribution given by increasing `values` at the normal scores `scores`. Between the points the value is a
 linear function of the normal score. Beyond the outermost points the slope of the outermost interval is
 kept and grows by the factor `1 + tail * distance`, so that the tails are heavier than those of a normal
-distribution.
+distribution. An explicit `lower_slope` retains the original lower tail when
+calibrating the interior quantiles above the unchanged first knot.
 """
 struct ErrorDistribution
     scores::Vector{Float64}
     values::Vector{Float64}
     tail::Float64
-    function ErrorDistribution(scores, values, tail)
+    lower_slope::Float64
+    function ErrorDistribution(scores, values, tail; lower_slope=nothing)
         s = convert(Vector{Float64}, scores)
         v = convert(Vector{Float64}, values)
         t = Float64(tail)
@@ -59,7 +61,9 @@ struct ErrorDistribution
             0 < step < Inf && 0 < slope < Inf ||
                 throw(ArgumentError("distribution knots must increase with finite positive slopes"))
         end
-        return new(s, v, t)
+        left = isnothing(lower_slope) ? (v[2]-v[1])/(s[2]-s[1]) : Float64(lower_slope)
+        0 < left < Inf || throw(ArgumentError("invalid lower-tail slope"))
+        return new(s, v, t, left)
     end
 end
 
@@ -76,7 +80,7 @@ end
 function quantile_of(d::ErrorDistribution, p::Real)
     z = normal_quantile(Float64(p)); s = d.scores; v = d.values; n = length(s)
     if z <= s[1]
-        w = s[1] - z; return v[1] - (v[2] - v[1]) / (s[2] - s[1]) * w * (1 + d.tail * w)
+        w = s[1] - z; return v[1] - d.lower_slope * w * (1 + d.tail * w)
     elseif z >= s[n]
         w = z - s[n]; return v[n] + (v[n] - v[n-1]) / (s[n] - s[n-1]) * w * (1 + d.tail * w)
     end
@@ -94,7 +98,7 @@ function probability_below(d::ErrorDistribution, x::Real)
         return d.tail == 0 || !isfinite(r) ? r : r / (0.5 + sqrt(0.25 + d.tail * r))
     end
     if x <= v[1]
-        return normal_probability(s[1] - outer(v[1] - x, (v[2] - v[1]) / (s[2] - s[1])))
+        return normal_probability(s[1] - outer(v[1] - x, d.lower_slope))
     elseif x >= v[n]
         return normal_probability(s[n] + outer(x - v[n], (v[n] - v[n-1]) / (s[n] - s[n-1])))
     end

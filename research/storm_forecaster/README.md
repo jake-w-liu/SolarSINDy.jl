@@ -357,6 +357,43 @@ reference scored 12.601 nT. The one-, two- and seven-hour comparisons still
 failed. Repeating one storm at several delays does not supply independent events.
 Keep this correction off by default.
 
+### Range when hourly Dst is delayed
+
+Use `forecast(...; dst_lag=true)` in Julia. For a paired development comparison,
+repeat the following command without `--dst-lag`. The flag can also accompany
+`--station` and `--plasma-relaxation`. The `trial` and `adaptive` modes already
+adjust delayed Dst and reject a second calibration.
+
+```sh
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 recovery BASELINE_ROOT --dst-lag
+```
+
+The estimated offset between the minute index and hourly Dst grows less reliable
+as the hourly reading ages. Let L be the number of complete hours late, capped
+at six. For L ≥ 1, the first-hour median moves a fraction (L−1)/10 of the way
+from the current offset to the six-hour average. At normal score z, a distance
+r from the median becomes sqrt(r² + Lz²) nT, on the same side of the new median.
+This uses the same offset and additional variance as the earlier offline trial.
+It requires a minute index at most ten minutes old with zero reported error.
+
+The lowest fitted knot and its extrapolation retain their original values.
+The correction runs only when this knot is above −50 nT and the second adjusted
+knot stays above the first. The storm probabilities, hourly point estimates and
+expected minimum therefore stay fixed. The equation-only fallback is unchanged.
+Use `replay_distribution(d,h,i)` for the complete distribution. The seven
+reported quantiles alone do not specify its preserved lower slope.
+
+To compare 90% interval scores on every eligible 2014–2019 issue, run
+`julia --project="$F/native" "$F/test/check_dst_lag.jl" norm`. This also checks
+that the points and storm probabilities agree exactly, and resamples whole
+weeks for the paired change in score. These are development comparisons.
+
+Of 3,773 eligible archive forecasts, 3,207 changed. The central 90% interval
+contained 3,388 observations, up from 3,221. Its mean width rose from 11.44
+to 12.77 nT and its mean interval score fell from 16.84 to 16.37 nT. The
+95% interval for the paired score change was −0.70 to −0.25 nT. This check
+leaves the point forecast comparisons open. The option is off by default.
+
 ### Check full hours
 
 The `full` and `assess` commands exit nonzero on any of the following

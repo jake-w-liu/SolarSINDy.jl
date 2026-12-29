@@ -70,6 +70,12 @@ function WindRun(q::StormEquation, h::StormHistory)
     return WindRun(q, h, value, 1 - STEP_HOURS / q.slow_decay, driven_hours(q, h, driver, pressure, value)...)
 end
 
+@inline function check_wind_column(a::WindSeries, b::WindSeries, key::Symbol)
+    a === b || isequal(a, b) ||
+        throw(ArgumentError("wind run has incompatible $key measurements"))
+    return nothing
+end
+
 "Check the four wind series used by the cached calculation. Dst and index editions may differ."
 function check_wind_run(run::WindRun, h::StormHistory, q::StormEquation)
     source = run.history
@@ -83,11 +89,11 @@ function check_wind_run(run::WindRun, h::StormHistory, q::StormEquation)
         throw(ArgumentError("wind run uses a different time axis or has incomplete arrays"))
     # Repeated forecasts normally share these arrays. Also accept exact
     # copies, including missing measurements in the same bins.
-    for key in (:bz, :b, :v, :p)
-        a, b = getfield(source, key), getfield(h, key)
-        length(b) == n && (a === b || isequal(a, b)) ||
-            throw(ArgumentError("wind run has incompatible $key measurements"))
-    end
+    # Use fixed fields so the check does not allocate a boxed history for each lookup.
+    check_wind_column(source.bz, h.bz, :bz)
+    check_wind_column(source.b, h.b, :b)
+    check_wind_column(source.v, h.v, :v)
+    check_wind_column(source.p, h.p, :p)
     return nothing
 end
 

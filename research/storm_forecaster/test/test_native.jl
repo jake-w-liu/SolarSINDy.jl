@@ -250,6 +250,41 @@ end
     @test length(groups["hourly Dst late"])==2
 end
 
+include("check_dst_lag.jl")
+@testset "Delayed Dst quantiles retain the lower tail in replay" begin
+    stats, score = DstLagCheck.interval([1.,1.,1.],[3.,3.,3.],[0.,2.,4.])
+    @test stats.hits==1 && stats.width==2 && score==[22.,2.,22.]
+    @test_throws ErrorException DstLagCheck.interval([3.],[2.],[4.])
+    @test_throws ErrorException DstLagCheck.interval([1.],[2.],[NaN])
+    @test_throws ErrorException DstLagCheck.week_interval([0,1],[1.,1.])
+    check = DstLagCheck.week_interval([0,1,10080],[-2.,-2.,-2.])
+    @test check.weeks==2 && check.change == -2 && check.interval==[-2.,-2.]
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed" DstLagCheck.check("absent")
+    end
+    v = [-28.,-22.,-18.,-16.,-14.,-11.,-9.]
+    raw = R.SF.ErrorDistribution(R.ZSCORE,v,.2)
+    lag = (5,0.,5.)
+    adjusted = R.SF.dst_lag_distribution(raw,lag...)
+    @test adjusted.values[4] ≈ -14.
+    @test adjusted.values[2] ≈ -14. - sqrt(36+5*R.ZSCORE[2]^2)
+    @test adjusted.values[6] ≈ -14. + sqrt(25+5*R.ZSCORE[6]^2)
+    d = (;full=[1],issue=[60],view=0,tail=.2,nominal=reshape(v,7,1,1),gap=fill(.001,1,1),
+         q=reshape(adjusted.values,7,1,1),error_sd=[0.],lag_inputs=Dict(1=>lag),
+         lag_slopes=Dict(1=>raw.lower_slope))
+    f = R.replay_distribution(d,1,1)
+    @test f.values==adjusted.values
+    for level in R.SF.STORM_LEVELS_NT
+        @test R.SF.probability_below(f,level)==R.SF.probability_below(raw,level)
+    end
+    lo,hi,width = R.interval_replay(d,1)
+    @test width==[1.] && lo[1]≈f.values[2] && hi[1]≈f.values[6]
+    # An older replay without either optional record keeps its ordinary interval.
+    old = (;full=d.full,issue=d.issue,view=0,tail=.2,nominal=d.nominal,gap=d.gap,q=d.nominal,error_sd=[0.])
+    @test R.interval_replay(old,1)==([v[2]],[v[6]],[1.])
+    @test R.replay_distribution(old,1,1).lower_slope == raw.lower_slope
+end
+
 @testset "Wind-independent station fit and artifact" begin
     # Two equal weeks, with constant 3 nT change and an intercept only.
     x = zeros(30,15)
@@ -273,16 +308,23 @@ end
         withenv("STORM_ALLOW_POST2019"=>"1") do
             @test_throws "sealed" R.fit_station("absent")
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;plasma_relaxation=true)
+            @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;dst_lag=true)
             for mode in R.MODES
                 @test_throws "sealed assessment" R.replay("absent",2014,2019,1,mode;station_model=m)
             end
         end
         @test_throws ErrorException R.write_station(m,file)
-        @test R.replay_options(String[])==(nothing,false)
-        @test R.replay_options(["--plasma-relaxation"])==(nothing,true)
-        @test R.replay_options(["--station",file])==(m,false)
+        @test R.replay_options(String[])==(nothing,false,false)
+        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false)
+        @test R.replay_options(["--station",file])==(m,false,false)
+        @test R.replay_options(["--dst-lag"])==(nothing,false,true)
+        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true)
+        @test_throws ErrorException R.replay_options(["--dst-lag","--dst-lag"])
+        for mode in (:adaptive,:trial)
+            @test_throws "already adjust" R.replay("absent",2014,2019,0,mode;dst_lag=true)
+        end
         for args in (["--station",file,"--plasma-relaxation"],["--plasma-relaxation","--station",file])
-            @test R.replay_options(args)==(m,true)
+            @test R.replay_options(args)==(m,true,false)
         end
         for args in (["--station"],["--extra"],["--station",file,"--station",file],
                      ["--plasma-relaxation","--plasma-relaxation"])

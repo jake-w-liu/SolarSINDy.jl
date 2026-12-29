@@ -8,9 +8,10 @@ const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","h
 # hours. It cannot supply an uninterrupted history of forecast residuals.
 clock_history(spec, enabled) = enabled && !held(spec)
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
-    (mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation) && allow_post2019() &&
+    dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
+    (mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
@@ -90,13 +91,34 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
                               level[j],ages[j],@view(x[:,i]),cols)
         end
     end
+    # Preserve the original extrapolation of the lowest knot for every
+    # adjusted column. Rebuilding the tail from the new 5% value changes odds.
+    lag_slopes = Dict{Int,Float64}()
+    lag_inputs = Dict{Int,Tuple{Int,Float64,Float64}}()
+    if dst_lag
+        for i in eachindex(r)
+            lag = SF.dst_lag_hours(error_sd[i],ages[i])
+            lag == 0 && continue
+            raw = SF.ErrorDistribution(ZSCORE,q[:,1,i],z["tail"])
+            lag_inputs[i] = (lag,sensors[4][i],sensors[5][i])
+            updated = SF.dst_lag_distribution(raw,lag_inputs[i]...)
+            updated === raw && continue
+            q[:,1,i] = updated.values
+            lag_slopes[i] = updated.lower_slope
+        end
+    end
     offsets = Dict(t=>i for (i,t) in pairs(z["replay_rows"]))
     ord = [offsets[r[j]-1] for j in full]
     nominal = permutedims(z["nominal_nt"][ord,:,:],(3,2,1))
     gap = permutedims(z["gap_nt"][ord,:])
     (; dir, s, r, issue, kind, view, arrived, level, last_level, refs, equation, point, y, q,
        full, ages, error_sd, driver, speed=input("v_60b"), pressure=input("p_max180"), nominal,
-       gap, tail=Float64(z["tail"]), mode, years=firstyear:lastyear)
+       gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, mode, years=firstyear:lastyear)
+end
+
+function replay_distribution(d,h,i)
+    left = h==1 && hasproperty(d,:lag_slopes) ? get(d.lag_slopes,i,nothing) : nothing
+    return SF.ErrorDistribution(ZSCORE,d.q[:,h,i],d.tail; lower_slope=left)
 end
 
 function interval_replay(d,h;step=.01)
@@ -125,8 +147,16 @@ function interval_replay(d,h;step=.01)
         sd = d.error_sd[i]
         extra = isnan(sd) ? 0. : max(sd^2-SF.LEVEL_ERROR_LEARNED_NT^2,0.)
         w = sqrt(1+extra*(2normal_z(.95)/(y[6]-y[2]))^2)
-        lo[j] = clamp(y[4]+w*(y[2]-y[4]),-2000.,100.)
-        hi[j] = clamp(y[4]+w*(y[6]-y[4]),-2000.,100.)
+        if h==1 && hasproperty(d,:lag_inputs) && haskey(d.lag_inputs,i)
+            # Recalibrate after applying this issue's range controller. The
+            # current width can change eligibility at the lowest knot.
+            raw = SF.ErrorDistribution(ZSCORE,y,d.tail)
+            revised = SF.dst_lag_distribution(raw,d.lag_inputs[i]...)
+            lo[j],hi[j] = clamp(revised.values[2],-2000.,100.),clamp(revised.values[6],-2000.,100.)
+        else
+            lo[j] = clamp(y[4]+w*(y[2]-y[4]),-2000.,100.)
+            hi[j] = clamp(y[4]+w*(y[6]-y[4]),-2000.,100.)
+        end
         lo[j] <= hi[j] || error("invalid corrected interval")
     end
     return lo,hi,width

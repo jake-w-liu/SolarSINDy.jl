@@ -167,6 +167,20 @@ level must be at or below −50 nT, the driving below 2 mV/m and the plasma more
 minutes old. The forecast minimum can fall with the corrected points. The odds and
 intervals remain unchanged. This experimental option is off by default.
 
+### Delayed hourly Dst
+
+The experimental option `dst_lag=true` recalibrates the first hour's distribution
+when the hourly index is at least an hour late. It requires a usable minute index
+no more than ten minutes old with zero reported level error, as in the archive.
+Keep the actual standard error for station estimates.
+
+The calibration leaves the lowest fitted quantile and its extrapolation unchanged.
+It skips the issue if that quantile is at or below −50 nT or the adjustment would
+cross it. This keeps all four storm probabilities and the point forecasts fixed.
+The central interval, median and the corresponding ranges for the lowest hour can
+change. The option is off by default. A fitted model records `+dst-lag` in the
+forecast identity when the option is enabled.
+
 ### API reference
 
 ```@docs

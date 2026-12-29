@@ -173,7 +173,7 @@ function warning_weights(io,d,now)
     weights = (0.,.25,.5,2/3,.75,1.)
     p = zeros(length(t),length(weights))
     for (j,i) in pairs(d.full)
-        dist = [SF.ErrorDistribution(ZSCORE,d.q[:,k,i],d.tail) for k in 1:8]
+        dist = [replay_distribution(d,k,i) for k in 1:8]
         for (k,weight) in pairs(weights)
             p[j,k] = StormTrial.chance(dist,d.refs[:,4,i],limit;weight)
         end

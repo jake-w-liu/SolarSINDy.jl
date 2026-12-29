@@ -214,7 +214,7 @@ function odds_checks(io,d,c,h,y,pick,odds)
     brier = zeros(4,3)
     for (j,r) in pairs(pick)
         i = d.full[r]
-        dist = SF.ErrorDistribution(ZSCORE,d.q[:,h,i],d.tail)
+        dist = replay_distribution(d,h,i)
         target = y[j]
         f = d.refs[h,2,i]
         obs = get(errors,error_class(f,d.last_level[i]),errors[-1])
@@ -255,7 +255,7 @@ end
 function storm_odds(d)
     odds = zeros(8,length(d.full),3)
     for (j,i) in pairs(d.full)
-        distributions = [SF.ErrorDistribution(ZSCORE,d.q[:,h,i],d.tail) for h in 1:8]
+        distributions = [replay_distribution(d,h,i) for h in 1:8]
         for (l,x) in pairs(THRESHOLDS)
             for h in 1:7
                 odds[h,j,l] = SF.probability_below(distributions[h],x)
