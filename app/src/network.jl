@@ -168,7 +168,12 @@ function usgs_network(; stations::Vector{String} = NET_STATIONS,
     isfinite(wait_timeout) && wait_timeout >= 0 ||
         throw(ArgumentError("wait_timeout must be finite and nonnegative"))
     codes = unique(_checked_station.(stations))
-    key = Tuple(codes)
+    return _network_request(Tuple(codes), codes, brief_fn, reference, wait_timeout)
+end
+
+# The number of distinct station codes is known only after validation.
+# Specialize the lock and refresh paths on the resulting concrete key type.
+function _network_request(key::Tuple, codes, brief_fn::F, reference, wait_timeout) where F
     # Cache and in-flight bookkeeping are brief lock sections. Each station tuple owns at most one
     # refresh task; potentially blocking upstream work then enters the shared execution slot.
     cached_entry = lock(_NET_LOCK) do
@@ -209,3 +214,8 @@ function usgs_network(; stations::Vector{String} = NET_STATIONS,
     end
     return outcome.value
 end
+
+# Compile the dashboard's default request without touching the cache,
+# starting a worker or making a request to USGS.
+precompile(_network_request, (typeof(Tuple(unique(NET_STATIONS))), Vector{String},
+                              typeof(_station_brief), Nothing, Float64))

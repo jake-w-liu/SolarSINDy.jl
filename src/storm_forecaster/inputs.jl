@@ -106,9 +106,11 @@ function rolling_hour(h::StormHistory, minute::Integer; newest_index::Integer=le
     return isfinite(d2) ? (isfinite(d1) ? (1 - part) * d1 + part * d2 : NaN) : d1
 end
 
+const TRAVEL_SPEED_BINS = 36
+
 "Speed used for the travel time from L1 to the bow shock, and the travel time in minutes."
 function travel_time(w::WindWindow)
-    v = trailing_mean(w.v, 6); isfinite(v) || (v = trailing_mean(w.v, 36)); isfinite(v) || (v = w.speed[end])
+    v = trailing_mean(w.v, 6); isfinite(v) || (v = trailing_mean(w.v, TRAVEL_SPEED_BINS)); isfinite(v) || (v = w.speed[end])
     return (L1_DISTANCE_RE - BOW_SHOCK_DISTANCE_RE) * EARTH_RADIUS_KM / v / 60
 end
 

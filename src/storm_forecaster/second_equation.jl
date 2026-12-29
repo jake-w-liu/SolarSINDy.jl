@@ -49,11 +49,15 @@ end
            any(k -> point[k] < -50., 1:FORECAST_HOURS)
 end
 
-function mix_crossing!(point, reference)
+function mix_crossing!(point, reference, ages=nothing)
     length(point)==FORECAST_HOURS+1 && length(reference)>=FORECAST_HOURS ||
         throw(DimensionMismatch("expected seven hours and their minimum"))
     all(isfinite,point) && all(isfinite,reference) || throw(ArgumentError("nonfinite storm forecast"))
+    # The speed window ends at the newest field measurement. A complete
+    # gap removes the second-hour benefit in the joint-delay experiments.
+    speed_gap = !isnothing(ages) && ages[2] - ages[1] >= STEP_MINUTES * TRAVEL_SPEED_BINS
     for k in 1:FORECAST_HOURS
+        k == 2 && speed_gap && continue
         share = clamp((-50-point[k])/100, 0., .5)
         point[k] = clamp(point[k] + share*(reference[k]-point[k]), LOWEST_DST_NT, HIGHEST_DST_NT)
         point[end] = min(point[end],point[k])

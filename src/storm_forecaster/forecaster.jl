@@ -285,8 +285,9 @@ seven using recent pressure during strong driving and a fresh station estimate.
 With a `station_model` it also blends the first hour when the field is more than
 seven hours late and the station level exceeds −50 nT. With a fresh zero-error
 index and late hourly Dst, a predicted crossing of −50 nT can instead give the
-second equation a share at that lead. This experimental option leaves ranges
-and probabilities unchanged.
+second equation a share at that lead. Hour two keeps its original point if
+plasma trails the field by at least three hours. This experimental option
+leaves ranges and probabilities unchanged.
 
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. Only its point and, if lower, the minimum
@@ -373,7 +374,7 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         # independent historical reference. Keep the original second run.
         driving = [isfinite(e) ? e : QUIET_FIELD_MV_M for e in ws.hours]
         reference = run_second!(similar(ws.second), ws.window, s.now, s.level; driving)
-        mix_crossing!(value,reference)
+        mix_crossing!(value,reference,ages)
     elseif response && isfinite(s.storm.level) &&
            station_driving(s.level, s.now.driver, s.known.level_error, ages)
         weight = station_pressure_weight(ws.window)

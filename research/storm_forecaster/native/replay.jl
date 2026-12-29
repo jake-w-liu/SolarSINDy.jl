@@ -90,7 +90,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     if station_response
         for j in eachindex(r)
             if SF.predicted_crossing(@view(point[:,j]),level[j],error_sd[j],ages[j])
-                SF.mix_crossing!(@view(point[:,j]),@view(refs[:,2,j]))
+                SF.mix_crossing!(@view(point[:,j]),@view(refs[:,2,j]),ages[j])
                 continue
             end
             SF.station_driving(level[j],driver[j],error_sd[j],ages[j]) || continue

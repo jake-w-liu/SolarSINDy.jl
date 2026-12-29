@@ -444,7 +444,22 @@ Dst at least an hour late. If the start is above −50 nT and a lead point
 forecasts a storm below −50 nT, give the O’Brien equation with predicted
 driving one percentage point of weight for each nT below that threshold,
 up to 50%. Use the same relaxing pressure as the reference equation.
-Only 29 archive issues changed. For a four-hour delay, six-hour RMSE on
+Keep the original two-hour point when the newest plasma observation trails
+the newest field measurement by at least 180 minutes. The three-hour speed
+window then contains no measurement. The gap is measured between the two
+observations, so it stays the same between five-minute updates.
+
+In a development simulation, hourly Dst was delayed three hours and plasma
+six or 24 hours. The starts had a minute index at or below −20 nT or a field
+magnitude of at least 10 nT in the preceding hour. Removing the blend at
+hour two reduced RMSE by 0.023 and
+0.016 nT respectively on 310 and 353 forecast crossings in 2014–2019.
+The 95% intervals from resampling weeks included zero. Removing the blend
+at all leads raised the pooled error at hours three through seven.
+The simulation omitted the windows of the storms reaching −200 nT.
+
+On the original 2014–2019 archive comparison the exception changed no point.
+The crossing rule still affected 29 issues. For a four-hour delay, six-hour RMSE on
 636 issues fell from 9.448 to 8.328 nT. Several years showed higher errors
 among the few changed forecasts. All three longer plasma outage losses
 remained. To repeat the archive assessment use

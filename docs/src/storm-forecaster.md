@@ -173,7 +173,9 @@ ten minutes old. With a positive station error it uses two point corrections.
 With a zero-error index and hourly Dst at least an hour late, the option can
 also adjust a predicted storm onset. When the starting level is above −50 nT
 and an hourly point falls below −50 nT, the second equation with predicted
-driving gets up to half the weight at that lead.
+driving gets up to half the weight at that lead. Hour two keeps its original
+forecast when plasma measurements trail field measurements by at least three
+hours, leaving the entire speed window empty.
 
 These rules can lower the predicted minimum. They leave the uncertainty
 intervals and storm probabilities unchanged. The option defaults to false. When enabled,

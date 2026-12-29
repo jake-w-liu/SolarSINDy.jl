@@ -1180,6 +1180,17 @@ end
     @test !SF.predicted_crossing([fill(-40.,7); -90.],-20.,0.,(5,5,5,60))
     mixed = SF.mix_crossing!(copy(pts),fill(-150.,7))
     @test mixed ≈ [-20.,-50.,-69.,-93.75,-114.,-125.,-135.,-135.]
+    for minute in 0:4
+        for gap in (175,180,185,1115)
+            field = 5 + minute
+            ages = (field,field+gap,field,180+minute)
+            old = [-60.,-75.,-60.,-60.,-60.,-60.,-60.,-75.]
+            out = SF.mix_crossing!(copy(old),fill(-150.,7),ages)
+            @test out[2] ≈ (gap>=180 ? -75. : -93.75)
+            @test out[end] == minimum(out[1:7])
+            @test all(==(-69.),out[[1,3,4,5,6,7]])
+        end
+    end
     @test_throws DimensionMismatch SF.mix_crossing!(copy(pts),zeros(6))
     @test_throws ArgumentError SF.mix_crossing!(copy(pts),fill(NaN,7))
     w = SF.WindWindow()
@@ -1207,6 +1218,16 @@ end
     @test a.level > -50 && minimum(a.hourly) < -50
     @test a.hourly != b.hourly && a.odds==b.odds && a.low==b.low && a.high==b.high
     @test b.lowest==min(a.lowest,minimum(b.hourly))
+    for delay in (180,185,360,1120)
+        cutoff = SF.known_at(t; dst_delay_hours=4, index_delay=0, plasma_delay=delay)
+        raw = SF.forecast(m,h,t; known=cutoff)
+        opt = SF.forecast(m,h,t; known=cutoff,station_response=true)
+        @test raw.hourly[2] < -50
+        @test (raw.hourly[2] == opt.hourly[2]) == (delay>=185)
+        @test raw.hourly[3:7] != opt.hourly[3:7]
+        @test raw.odds==opt.odds && raw.low==opt.low && raw.high==opt.high
+        @test opt.lowest==min(raw.lowest,minimum(opt.hourly))
+    end
     h.dst[k.hour+2:end] .= -210.
     h.bz[k.field+1:end] .= 80.
     h.v[k.plasma+1:end] .= 4000.
