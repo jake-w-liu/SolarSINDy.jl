@@ -734,6 +734,10 @@ end
     @test recover((0, 1440, 0, 0); change=NaN) == point
     @test recover((0, 1440, 0, 0); sd=0.) == point
     @test recover((0, 1440, 0, 0); level=-149.99) == point
+    @test recover((0, 1440, 0, 0); level=-149.9999999, change=-39.9999999) ==
+          [-190.; fill(-170., 6); -200.]
+    @test recover((0, 1440, 0, 0); level=nextfloat(-150f0)) == point
+    @test recover((0, 1440, 0, 0); change=nextfloat(-40f0)) == point
     @test_throws DimensionMismatch SF.plasma_recovery!(point, equation[2:end], -180., 4., (0, 200, 0, 0), -50.)
     issue = 10 * 1440
     h = constant_history() do x
@@ -757,6 +761,13 @@ end
         h.v[known.plasma+1:end] .= 2000.
         repeat = SF.forecast(m, h, issue; known, plasma_recovery=true)
         @test repeat.hourly == g.hourly && repeat.odds == g.odds
+        # Rounding the independent start column must not move this
+        # forecast to a different branch from the live call.
+        h.dst[known.hour+1] = -149.9999999
+        edge = SF.forecast(m, h, issue; known)
+        live = SF.forecast(m, h, issue; known, plasma_recovery=true)
+        @test edge.level > -150 && Float32(edge.level) == -150
+        @test live.hourly ≈ edge.hourly + (edge.equation - edge.hourly)/4
         fallback = SF.equation_only_model()
         raw = SF.forecast(fallback, h, issue; known)
         opt = SF.forecast(fallback, h, issue; known, plasma_recovery=true)

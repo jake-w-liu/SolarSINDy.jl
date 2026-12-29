@@ -120,7 +120,7 @@ function paired_storms(folder; record=nothing, adaptive=false, plasma_recovery=f
                 control[:, j] .+= (trial[1:7] .- truth).^2
                 before = copy(trial)
                 SF.plasma_recovery!(trial, f.equation, start.level, start.error, start.ages, ws.inputs.values[change])
-                if start.level <= -150
+                if Float32(start.level) <= -150
                     # Recompute the production API from the raw history. On the
                     # active branch no other trial point rule applies.
                     issued = SF.forecast(m, data, r.issue; known=r.known, wind_run=run_fit,

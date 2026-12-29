@@ -207,7 +207,10 @@ function plasma_recovery!(value, equation, level, sd, ages, change)
     length(value) == TARGET_COUNT && length(equation) == FORECAST_HOURS ||
         throw(DimensionMismatch("expected eight targets and seven equation values"))
     field, plasma, index, _ = ages
-    isfinite(level) && level <= -150 && isfinite(change) && change <= -40 &&
+    # The training table stores level.f32 and the dst_change_1 input at
+    # single precision. Branch on exactly those values, even at a tie.
+    depth, fall = Float32(level), Float32(change)
+    isfinite(depth) && depth <= -150 && isfinite(fall) && fall <= -40 &&
         0 <= field <= 10 && 0 <= index <= 10 && 180 < plasma <= 5AGE_LIMIT_BINS &&
         isfinite(sd) && sd > 0 || return value
     all(isfinite, equation) && all(isfinite, value) || throw(ArgumentError("nonfinite recovery forecast"))
@@ -272,9 +275,9 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     if plasma_recovery && !isempty(m.corrections)
         identity *= "+plasma-recovery"
         if isfinite(s.storm.level)
-            # Same two cutoffs and Float32 feature as dst_change_1 in the fit.
+            # Use the same two cutoffs as dst_change_1 in the fit.
             change = current_dst(h, s.issue, s.known, s.level) - issue_hour(h, s.issue, s.known, 1)
-            plasma_recovery!(value, equation, s.level, s.known.level_error, ages, Float32(change))
+            plasma_recovery!(value, equation, s.level, s.known.level_error, ages, change)
         end
     end
     return StormForecast(h.origin + Minute(s.issue), identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)

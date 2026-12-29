@@ -233,6 +233,8 @@ julia --project=. --check-bounds=yes "$F/test/check_outages.jl" "$MODEL_NORM" --
 Require a start at or below −150 nT, a trailing one-hour fall of at least 40 nT,
 an estimated start with positive standard error, and field and minute index ages of at
 most ten minutes each. The two hourly values use the same data cutoffs as the fitted inputs.
+Compare the start and the change at the single precision used by the training tables.
+The forecast values retain their original precision.
 For plasma delay in excess of three hours, move each point toward the fitted storm
 equation only when the equation predicts a less negative value. The fraction increases
 linearly from zero at three hours to `s²/(s²+16)` after one day, where `s` is the

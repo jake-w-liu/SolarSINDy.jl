@@ -26,6 +26,24 @@ def inputs(n):
 
 
 class Trial(unittest.TestCase):
+    def test_recovery_thresholds_use_stored_precision(self):
+        d = inputs(4)
+        d['new'][:] = -190.
+        d['core'] = np.full((4, 7), -150.)
+        d['plasma_age'][:] = 288
+        d['level_error'][:] = 4.
+        # The first two values round to the threshold in the table.
+        # The nearest Float32 on the weaker side must still switch it off.
+        d['level'][:] = [-149.9999999, -150., np.nextafter(np.float32(-150), np.float32(0)), -150.]
+        d['dst_change_1'] = np.array([-40., -39.9999999, -40.,
+                                      np.nextafter(np.float32(-40), np.float32(0))])
+        bias = np.zeros((4, 7))
+        live, _ = trial.adjusted(d, bias, plasma_recovery=True)
+        stored = dict(d, level=d['level'].astype(np.float32), dst_change_1=d['dst_change_1'].astype(np.float32))
+        replay, _ = trial.adjusted(stored, bias, plasma_recovery=True)
+        np.testing.assert_array_equal(live, replay)
+        np.testing.assert_array_equal(live[:, 0], [-170., -170., -190., -190.])
+
     def test_plasma_recovery_bounds_age_severity_and_direction(self):
         d = inputs(16)
         d['level'][:] = -150

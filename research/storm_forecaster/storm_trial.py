@@ -122,7 +122,11 @@ def _plasma_recovery(d, point):
     field, plasma, index = d['field_age'], d['plasma_age'], d['index_age']
     if np.shape(change) != (len(point),) or np.shape(d['core']) != (len(point), 7):
         raise ValueError("expected a trailing Dst change and seven equation forecasts per issue")
-    active = (np.isfinite(level) & (level <= -150) & np.isfinite(change) & (change <= -40)
+    # Compare at the precision of level.f32 and inputs.f32 even when
+    # evaluating a higher-precision history outside the stored replay.
+    with np.errstate(over='ignore'):
+        depth, fall = level.astype(np.float32), change.astype(np.float32)
+    active = (np.isfinite(depth) & (depth <= -150) & np.isfinite(fall) & (fall <= -40)
               & np.isfinite(sd) & (sd > 0) & (field >= 0) & (field <= 2)
               & (index >= 0) & (index <= 2) & (plasma > 36) & (plasma <= 5*288))
     core = d['core'][active]
