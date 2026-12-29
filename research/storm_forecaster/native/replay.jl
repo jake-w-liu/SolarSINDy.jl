@@ -17,6 +17,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
+    verify_replay_files(dir)
     s = masks_for(dir)
     history = clock_history(s.spec, use_clock)
     z = read_ranges(dir,s)

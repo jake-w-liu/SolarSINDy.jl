@@ -68,6 +68,76 @@ end
     end
 end
 
+@testset "Offline assessment checks the training record" begin
+    mktempdir() do root
+        dir = mkdir(joinpath(root,"relocated"))
+        tab = mkdir(joinpath(root,"table"))
+        withenv("STORM_TABLE"=>tab) do
+            inputs = Dict{String,String}()
+            for name in ("split.json","issues.i64","kinds.i8","views.i8","arrived.i64",
+                         "known_hours.i64","targets.f32")
+                path = joinpath(name=="split.json" ? dir : tab, name)
+                write(path, name=="split.json" ?
+                      """{"train":[720,43608],"test":[43824,49368]}""" : name)
+                inputs["C:\\old\\"*name] = R.digest(path)
+            end
+            steps = map(R.STAGES) do (stage,files)
+                for name in split(files)
+                    write(joinpath(dir,name),name)
+                end
+                Dict("stage"=>stage, "outputs"=>R.stage_files(dir,files))
+            end
+            record = joinpath(dir,".julia-completed.json")
+            old = joinpath(dir,".completed.json")
+            save(file,seq) = write(file,R.JSON.json(Dict("inputs"=>Dict("files"=>inputs),"steps"=>seq)))
+            @test_throws "training record" R.verify_replay_files(dir)
+            save(record,steps)
+            @test isnothing(R.verify_replay_files(dir))
+            lockdir = mkdir(joinpath(dir,".chain.lock"))
+            @test_throws "lock" R.verify_replay_files(dir)
+            rm(lockdir)
+            write(record*".tmp","")
+            @test_throws "incomplete" R.verify_replay_files(dir)
+            rm(record*".tmp")
+            file = joinpath(dir,"final.f32")
+            write(file,Float32[1.,2.,3.])
+            @test_throws "final.f32" R.replay(dir,1999,1999,0,:default)
+            write(file,"final.f32")
+            for (base,name) in ((dir,"final.f32"),(dir,"references.f32"),(dir,"range.npz"),
+                                (tab,"targets.f32"),(tab,"issues.i64"),(dir,"split.json"))
+                path = joinpath(base,name)
+                bytes = read(path)
+                try
+                    write(path, name=="split.json" ? replace(String(copy(bytes)),"720"=>"721") : reverse(bytes))
+                    @test_throws ErrorException R.verify_replay_files(dir)
+                finally
+                    write(path,bytes)
+                end
+            end
+            save(record,steps[1:6])
+            @test isnothing(R.verify_replay_files(dir,"main"))
+            @test_throws "incomplete" R.verify_replay_files(dir)
+            save(record,reverse(steps))
+            @test_throws "stage order" R.verify_replay_files(dir)
+            save(record,steps)
+            save(old,Dict(s["stage"]=>s["outputs"] for s in steps))
+            @test_throws "training record" R.verify_replay_files(dir)
+            rm(record)
+            @test isnothing(R.verify_replay_files(dir))
+            write(file,"final.f33")
+            @test_throws "final.f32" R.verify_replay_files(dir)
+            write(file,"final.f32")
+            inputs["elsewhere/targets.f32"] = repeat("a",64)
+            save(old,Dict(s["stage"]=>s["outputs"] for s in steps))
+            @test_throws "targets.f32" R.verify_replay_files(dir)
+            delete!(inputs,"elsewhere/targets.f32")
+            delete!(inputs,"C:\\old\\issues.i64")
+            save(old,Dict(s["stage"]=>s["outputs"] for s in steps))
+            @test_throws "issues.i64" R.verify_replay_files(dir)
+        end
+    end
+end
+
 @testset "Strict outage and quarter comparisons" begin
     n = 48
     kind = [zeros(Int,40); 1:7; 1]

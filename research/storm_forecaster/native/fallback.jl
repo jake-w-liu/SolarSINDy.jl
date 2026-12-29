@@ -137,6 +137,7 @@ end
 function fallback_check(dir;io=stdout)
     spec = specification(dir)
     require_assessment(max(spec["train"][2]+HORIZON,spec["test"][2]))
+    verify_replay_files(dir,"share")
     s = masks_for(dir)
     train = fallback_rows(dir,s,s.train)
     fit = fallback_fit(train)

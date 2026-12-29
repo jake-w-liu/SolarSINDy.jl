@@ -16,6 +16,7 @@ end
 
 function fit_station(dir)
     allow_post2019() && error("station development requires a sealed later assessment")
+    verify_replay_files(dir,"main")
     s = masks_for(dir)
     held(s.spec) && error("station fit requires a chronological training split")
     names,inputs = features(dir,"",s.n)

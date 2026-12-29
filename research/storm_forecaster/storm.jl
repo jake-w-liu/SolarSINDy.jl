@@ -57,7 +57,9 @@ function cli(args)
     elseif length(args)==2 && args[1] in ("targets","wind")
         subprocess("build_table.jl",args[1],abspath(args[2]))
     elseif length(args)==3 && args[1]=="verify"
-        subprocess("check_package.jl",checked_run(args[2]),abspath(args[3]))
+        dir = checked_run(args[2])
+        verify_replay_files(dir)
+        subprocess("check_package.jl",dir,abspath(args[3]))
     elseif length(args)==4 && args[1]=="sensitivity"
         sensitivity(checked_run(args[2]),Symbol(args[3]),abspath(args[4]))
     elseif length(args)==3 && args[1]=="exclusion"

@@ -152,6 +152,16 @@ The page on the storm forecaster in the manual states the conditions of use of t
 
 ## Evaluation
 
+Keep the training record with the run. Julia checks the split, row metadata,
+targets and saved stage outputs against their SHA-256 digests before replay
+or model verification. A station fit checks through the main feature table,
+and fallback calibration checks through the second equation weights. Keep
+exactly one record, `.julia-completed.json` or the historical `.completed.json`.
+The checks use local files and also work after moving a run across operating
+systems. They do not require the original trainer. If a check fails, preserve
+the run and restore the matching files or rebuild in a new folder. The record
+must come from a trusted source and the inputs must remain fixed during use.
+
 The full-hour comparison reads the annual CSV files under
 `BASELINE_ROOT/A/operational/superlearner_rolling/learn_year_YYYY.csv` and the corresponding
 `C` directory. It does not require a pickle file or any preliminary conversion. Use a single run

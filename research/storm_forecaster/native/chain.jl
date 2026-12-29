@@ -57,6 +57,48 @@ function checked_run(name)
     return dir
 end
 
+# A replay can move to another machine and does not require the trainer,
+# source checkout or shared library. Check the local files it consumes,
+# never open paths supplied by a training record.
+function verify_replay_files(dir, through="references")
+    specification(dir)  # Respect the date boundary before reading forecasts.
+    lock = joinpath(dir,".chain.lock")
+    (ispath(lock) || islink(lock)) && error("training lock present in $dir")
+    records = [joinpath(dir,f) for f in (".julia-completed.json",".completed.json")]
+    any(p -> ispath(p*".tmp") || islink(p*".tmp"),records) && error("incomplete training record")
+    active = filter(p -> ispath(p) || islink(p),records)
+    length(active)==1 && isfile(only(active)) && !islink(only(active)) ||
+        error("expected exactly one training record in $dir")
+    record = only(active)
+    saved = JSON.parsefile(record;dicttype=Dict{String,Any})
+    inputs = saved["inputs"]["files"]
+    for name in ("split.json","issues.i64","kinds.i8","views.i8","arrived.i64","known_hours.i64","targets.f32")
+        matches = [v for (k,v) in inputs if last(split(k,('/','\\')))==name]
+        path = joinpath(name=="split.json" ? dir : table(),name)
+        length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
+            error("missing, ambiguous or changed training input $name")
+    end
+    steps = saved["steps"]
+    for (i,(stage,files)) in pairs(STAGES)
+        if record==first(records)
+            steps isa AbstractVector && length(steps)>=i || error("incomplete training at $stage")
+            steps[i]["stage"]==stage || error("wrong training stage order at $stage")
+            expected = steps[i]["outputs"]
+        else
+            # Historical runs recorded each output map under the stage name.
+            steps isa AbstractDict && haskey(steps,stage) || error("incomplete training at $stage")
+            expected = steps[stage]
+        end
+        actual = stage_files(dir,files)
+        for (file,hash) in actual
+            get(expected,file,nothing)==hash || error("unverified $stage outputs: $file")
+        end
+        length(actual)==length(expected) || error("unexpected $stage outputs in training record")
+        stage==through && return nothing
+    end
+    error("unknown training stage $through")
+end
+
 function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), package=nothing)
     stop in ("","spread","mean") || error("STOP_AFTER must be empty, spread or mean")
     dir = checked_run(name)
