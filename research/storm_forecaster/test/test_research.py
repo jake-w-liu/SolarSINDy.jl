@@ -439,6 +439,16 @@ class Calibration(unittest.TestCase):
             z['new'][-1, 1] = 1.3
             with self.assertRaisesRegex(score_lost.OutageCheckError, 'RMSE losses 1,'):
                 score_lost.report(z, check=True)
+            for row, field in ((-1, 'field_age'), (41, 'plasma_age'),
+                               (45, 'index_age'), (45, 'dst_age')):
+                age = z[field].copy()
+                age[row] = 0.
+                with self.subTest(field=field), self.assertRaisesRegex(score_lost.OutageCheckError, 'zero age'):
+                    score_lost.report(dict(z, **{field:age}), check=True)
+            # A fresh reading on a different feed must not be rejected.
+            unrelated = d['dst_age'].copy()
+            unrelated[40] = 0.
+            score_lost.report(dict(d, dst_age=unrelated), check=True)
             for name, value in (('kind', 8), ('field_age', np.nan), ('field_age', -1),
                                 ('index_age', .5), ('view', 0), ('minute', 77),
                                 ('arrived', 60*n+1), ('level', np.inf), ('ref', np.nan),

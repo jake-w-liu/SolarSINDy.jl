@@ -52,6 +52,12 @@ def validate_outages(d):
             raise OutageCheckError(f'invalid age in five-minute bins for {key}')
     if not np.isin(d['kind'], (0, *NAMES)).all():
         raise OutageCheckError('unknown outage kind')
+    # Age bins are open at zero. A row marked as delayed with a current
+    # reading would count in the parent group but disappear by age.
+    for kind, age in ((1, d['field_age']), (2, d['plasma_age']),
+                      (6, np.minimum(d['index_age'], d['dst_age']))):
+        if np.any((d['kind'] == kind) & (age == 0)):
+            raise OutageCheckError(f'zero age for {NAMES[kind]}')
     if np.any(d['arrived'] > d['minute']):
         raise OutageCheckError('data arrived after the issue')
     if np.any(d['minute'] % 5) or np.any((d['kind'] == 0) & (d['minute'] % 60 == 0)):
