@@ -199,6 +199,25 @@ error, a starting level above −100 and at most −50 nT, and a first-hour fore
 above −100 nT. The correction can lower the predicted minimum. Other hourly
 points, ranges and odds remain unchanged. This experiment is off by default.
 
+### Second hour when the plasma feed is old
+
+To fit both hours, append `--activity` to the Julia `ground` command.
+A two-hour file requires `plasma_relaxation=true` in the forecast.
+
+```julia
+ground = S.load_ground_model(path)
+f = S.forecast(model, history, issue; known=limits, ground_model=ground,
+               plasma_relaxation=true)
+```
+
+The second hour uses the same timing and measurement quality checks. It
+can change for starting levels at or below −50 nT. Above −100 nT it
+requires a second-hour forecast at least as high as the starting level.
+The change depends on variability in the previous day of ground readings.
+The fit discounts changes that depend heavily on a single week. A change
+that would cross a storm threshold at either hour is discarded. The model
+leaves ranges and probabilities unchanged. This option is experimental.
+
 ### Weak driving during a long plasma outage
 
 With `plasma_relaxation=true`, a fitted model gives the Burton equation with relaxing

@@ -385,6 +385,79 @@ end
     @test R.replay_distribution(old,1,1).lower_slope == raw.lower_slope
 end
 
+@testset "Archive columns with overlapping real-time file names" begin
+    mktempdir() do dir
+        inputs = Dict{String,String}()
+        for name in ["history.bin"; ["$i.f64" for i in 1:10]]
+            path = joinpath(dir,name)
+            write(path,"archive "*name)
+            inputs["C:\\original\\store\\"*name] = R.digest(path)
+        end
+        wrong = joinpath(dir,"other")
+        write(wrong,"real-time")
+        inputs["/another/store/1.f64"] = R.digest(wrong)
+        @test isnothing(R.verify_archive_inputs(inputs,dir,true))
+        write(joinpath(dir,"1.f64"),read(wrong))
+        @test isnothing(R.verify_archive_inputs(inputs,dir,false))
+        @test_throws "ground input 1.f64" R.verify_archive_inputs(inputs,dir,true)
+        inputs["/another/store/history.bin"] = R.digest(joinpath(dir,"history.bin"))
+        @test_throws "ground input history.bin" R.verify_archive_inputs(inputs,dir,true)
+    end
+end
+
+@testset "Second-hour fit and uncertainty from leaving out weeks" begin
+    rng = Xoshiro(375)
+    n = 108
+    x = rand(rng,n,7)
+    y = x*randn(rng,7)+randn(rng,n)
+    issues = repeat(1:18,inner=6).*10080 .+ collect(1:n)
+    m = R.fit_activity(x,y,issues)
+    # An augmented least squares system, independent of the normal
+    # equations, followed by a direct jackknife on the prediction.
+    function predict(idx,blocks)
+        z = x[idx,:]
+        scale = sqrt.(R.mean(abs2,z;dims=1))
+        w = 1 ./ hypot.(1.,R.mean(z[:,[1,2,4,5]];dims=2))
+        penalty = sqrt(sum(abs2,w)/sqrt(blocks))
+        a = [z .* w; R.diagm(penalty .* vec(scale))]
+        b = a \ [y[idx] .* vec(w);zeros(7)]
+        return x[3,:]'*b
+    end
+    full = predict(1:n,18)
+    predictions = [predict(findall(!=(week),issues .÷ 10080),17) for week in 1:18]
+    se = sqrt(17*R.var(predictions;corrected=false))
+    @test R.dot(collect(m.coefficients),x[3,:]) ≈ full
+    @test R.SF.activity_change(m,x[3,:]) ≈ sign(full)*max(0.,abs(full)-1.96se) atol=1e-11
+    @test_throws ErrorException R.fit_activity(x,y,ones(Int,n))
+    @test_throws ErrorException R.fit_activity(x,fill(Inf,n),issues)
+    @test_throws ErrorException R.fit_activity(x[:,1:6],y,issues)
+    @test_throws ErrorException R.fit_activity(x,y[1:end-1],issues)
+    mktempdir() do dir
+        file = joinpath(dir,"ground2")
+        g = R.SF.GroundModel(DateTime(2014),n,ones(26),m)
+        @test R.write_ground(g,file)==file
+        @test R.SF.load_ground_model(file)==g
+        @test R.replay_options(["--ground",file,"--plasma-relaxation"])==(nothing,true,false,false,g)
+        content = readlines(file)
+        @test first(content)=="DstGround2"
+        @test_throws "plasma relaxation" R.replay("absent",2014,2019,0,:default;ground_model=g)
+        for k in (5,6,7)
+            bad = copy(content)
+            bad[k] = "0"
+            write(file,join(bad,'\n')*"\n")
+            @test_throws Union{ArgumentError,DimensionMismatch} R.SF.load_ground_model(file)
+        end
+        withenv("STORM_ALLOW_POST2019"=>"1") do
+            @test_throws "sealed" R.fit_ground(dir;activity=true)
+        end
+    end
+    a = R.SF.TreeEnsemble("roots",Int32.(-(1:10)),Int32[],Float32[],Bool[],Bool[],
+                          Int32[],Int32[],Float32.(1:10),0.)
+    @test R.SF.evaluate(R.held_forest(a,1,2),Float32[1])==5*(3+4)
+    @test_throws ErrorException R.held_forest(a,1,3)
+    @test_throws ErrorException R.held_forest(a,5,2)
+end
+
 @testset "First-hour ground residual model" begin
     # A one-column regression with two contributing weeks. Standardising
     # the constant column gives a closed form including the ridge penalty.

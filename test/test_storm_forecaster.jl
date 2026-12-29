@@ -1241,6 +1241,92 @@ end
     end
 end
 
+@testset "Second-hour activity through the most recent ground sample" begin
+    # A ramp of 0.25 nT every five minutes has the same RMS at every window.
+    data = collect(1.:500.) ./ 4
+    x = SF.ground_activity(data,400,-70.,-65.)
+    @test collect(x[1:6]) ≈ [fill(1/12,3);fill(.25,3)]
+    @test x[7] ≈ (1/6-1)*(-70expm1(-1/6)-5)
+    data[401:end] .= -1000.
+    @test x==SF.ground_activity(data,400,-70.,-65.)
+    data[399] = NaN
+    @test x==SF.ground_activity(data,400,-70.,-65.)
+    @test SF.ground_activity(data,1,-70.,-65.)[1:6]==ntuple(_->0.,6)
+    @test_throws ArgumentError SF.ground_activity(data,501,-70.,-65.)
+    upper = [i==j ? .001 : 0. for j in 1:7 for i in 1:j]
+    b = [12.;zeros(6)]
+    fit = SF.GroundActivity(b,upper)
+    @test SF.activity_change(fit,x) ≈ 1-1.96*.001sqrt(sum(abs2,x))
+    @test SF.activity_change(SF.GroundActivity(-b,upper),x) ≈ -SF.activity_change(fit,x)
+    @test SF.activity_change(SF.GroundActivity(zeros(7),upper),x)==0
+    @test_throws ArgumentError SF.GroundActivity(b,zeros(28))
+    @test_throws ArgumentError SF.GroundActivity(fill(Inf,7),upper)
+    @test_throws DimensionMismatch SF.GroundActivity(b,upper[1:end-1])
+    t = 18*1440 + 30
+    k = SF.known_at(t;plasma_delay=2160)
+    h = constant_history() do c
+        c.index .= -70.
+        c.dst .= -70.
+        c.index[k.index] = -64.
+    end
+    m = SF.GroundModel(h.origin+Minute(t),200,zeros(26),fit)
+    ages = (5,2160,5,30)
+    p = fill(-65.,8)
+    @test_throws ArgumentError SF.ground_point!(p,m,h,t,-67.,0.,ages)
+    @test SF.ground_point!(p,m,h,t,-67.,0.,ages;plasma_relaxation=true)
+    @test -65 < p[2] < -50 && p[[1,3,4,5,6,7,8]]==fill(-65.,7)
+    for sign in (-1.,1.)
+        # A change of 6 nT in the newest two samples. Only the one-hour
+        # version may move this point across the −50 nT threshold.
+        beta = zeros(26)
+        beta[21] = sign
+        legacy = SF.GroundModel(m.available,200,beta)
+        guarded = SF.GroundModel(m.available,200,beta,fit)
+        a = fill(-50.0 - 3sign,8)
+        c = copy(a)
+        @test SF.ground_point!(a,legacy,h,t,-67.,0.,ages)
+        @test a[1]==-50+3sign
+        SF.ground_point!(c,guarded,h,t,-67.,0.,ages;plasma_relaxation=true)
+        @test c[1]==-50-3sign
+        @test c[8]<=minimum(c[1:7])
+    end
+    for limit in SF.STORM_LEVELS_NT
+        v = fill(limit-.1,8)
+        @test !SF.activity_point!(v,fit,h,k.index,limit-1)
+        @test v==fill(limit-.1,8)
+    end
+    @test !SF.activity_point!(fill(-75.,8),fit,h,k.index,-60.)
+    # This proposed change is nearly 7 nT. It would erase the −100 nT
+    # crossing from −105, whereas −110 remains below the threshold.
+    @test 6 < SF.activity_change(fit,SF.ground_activity(h.index,k.index,-100.,-105.)) < 7
+    @test !SF.activity_point!(fill(-105.,8),fit,h,k.index,-100.)
+    @test SF.activity_point!(fill(-110.,8),fit,h,k.index,-100.)
+    neg = fill(-65.,8)
+    @test SF.activity_point!(neg,SF.GroundActivity(-b,upper),h,k.index,-70.)
+    @test neg[2]==neg[end]<-65
+    for a in ((11,2160,5,30),(5,1800,5,30),(5,2160,11,30),(5,2160,5,60))
+        @test !SF.ground_point!(copy(p),m,h,t,-67.,0.,a;plasma_relaxation=true)
+    end
+    mktempdir() do dir
+        small_model(dir)
+        model = SF.load_storm_model(dir)
+        opts = (;known=k,plasma_relaxation=true)
+        @test_throws ArgumentError SF.forecast(model,h,t;known=k,ground_model=m)
+        normal = SF.forecast(model,h,t;opts...)
+        corrected = SF.forecast(model,h,t;opts...,ground_model=m)
+        @test corrected.hourly[[1,3,4,5,6,7]]==normal.hourly[[1,3,4,5,6,7]]
+        @test all(l->(corrected.hourly[1]<=l)==(normal.hourly[1]<=l),SF.STORM_LEVELS_NT)
+        @test corrected.identity==normal.identity*"+ground-"*m.checksum[1:16]
+        @test corrected.odds==normal.odds && corrected.median==normal.median
+        @test corrected.low==normal.low && corrected.high==normal.high
+        @test all(l->(corrected.hourly[2]<=l)==(normal.hourly[2]<=l),SF.STORM_LEVELS_NT)
+        h.index[k.index+1:end] .= -500.
+        h.dst[k.hour+2:end] .= 99.
+        h.v[k.plasma+1:end] .= 1010.
+        @test same(corrected,SF.forecast(model,h,t;opts...,ground_model=m))
+    end
+end
+
 @testset "Pressure at the start of a crossing with old wind" begin
     # Quiet driving leaves only exponential decay of the pressure-corrected
     # index. The newest hour averages 5 nPa, the last half hour 9 nPa when

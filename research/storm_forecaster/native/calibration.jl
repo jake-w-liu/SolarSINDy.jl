@@ -120,7 +120,7 @@ function slope_fit(samples)
     return slope
 end
 
-function opinion(dir)
+function opinion_fits(dir)
     s = masks_for(dir)
     names, X = features(dir,"",s.n)
     depth = Float64.(column(dir,"level.f32",Float32,s.n)) .- X[feature(names,"zero_level"),:]
@@ -154,6 +154,11 @@ function opinion(dir)
     end
     global_fit = fit(-1)
     parts = fit.(0:FOLDS-1)
+    return s,depth,own,second,global_fit,parts
+end
+
+function opinion(dir)
+    s,depth,own,second,global_fit,parts = opinion_fits(dir)
     write(joinpath(dir, "second_opinion.txt"), @sprintf("%.4f,-100,0.8,%.1f", global_fit.slope, global_fit.known))
     out = copy(own)
     for i in 1:s.n

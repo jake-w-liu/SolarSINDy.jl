@@ -14,9 +14,9 @@ function ground_ridge(x,residual,issues)
     return ((z'*z + (n/sqrt(weeks))*I) \ (z'*residual)) ./ scales
 end
 
-function fit_ground(dir)
+function fit_ground(dir; activity=false)
     allow_post2019() && error("ground development requires a sealed later assessment")
-    verify_replay_files(dir,"share";ground=true)
+    verify_replay_files(dir,"share";ground=true,activity)
     s = masks_for(dir)
     held(s.spec) && error("ground fit requires a chronological training split")
     names,x = features(dir,"",s.n)
@@ -42,13 +42,14 @@ function fit_ground(dir)
     available <= EPOCH + Minute(minimum(s.issue[s.test])) || error("ground training overlaps evaluation")
     residual = Float64.(y[1,rows]) .- point[1,rows]
     beta = ground_ridge(permutedims(stack(samples)),residual,s.issue[rows])
-    return SF.GroundModel(available,length(rows),beta)
+    second = activity ? activity_training(dir,h,s,rows,level,point,y) : nothing
+    return SF.GroundModel(available,length(rows),beta,second)
 end
 
 function write_ground(model,path)
     !ispath(path) && !islink(path) || error("use a new ground model path")
     mktemp(dirname(abspath(path))) do tmp,io
-        write(io,SF.ground_record(model.available,model.rows,model.coefficients),model.checksum,"\n")
+        write(io,SF.ground_record(model.available,model.rows,model.coefficients,model.activity),model.checksum,"\n")
         close(io)
         SF.load_ground_model(tmp).checksum==model.checksum || error("invalid new ground model")
         mv(tmp,path)

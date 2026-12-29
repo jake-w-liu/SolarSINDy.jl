@@ -11,6 +11,7 @@ include("native/calibration.jl")
 include("native/ranges.jl")
 include("native/chain.jl")
 include("native/station.jl")
+include("native/activity.jl")
 include("native/ground.jl")
 include("native/replay.jl")
 include("native/full_hours.jl")
@@ -51,8 +52,8 @@ function cli(args)
         chain(args[2],(parse(Int,args[3]),parse(Int,args[4])))
     elseif length(args)==2 && args[1]=="fallback"
         fallback_check(checked_run(args[2]))
-    elseif length(args)==3 && args[1]=="ground"
-        model = fit_ground(checked_run(args[2]))
+    elseif (length(args)==3 || (length(args)==4 && args[4]=="--activity")) && args[1]=="ground"
+        model = fit_ground(checked_run(args[2]);activity=length(args)==4)
         write_ground(model,abspath(args[3]))
         println("Fitted ",model.rows," ground rows. First eligible issue ",model.available," UTC")
     elseif length(args)==3 && args[1]=="station"
@@ -105,7 +106,7 @@ function cli(args)
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
             storm.jl station NAME NEW_FILE
-            storm.jl ground NAME NEW_FILE
+            storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE]

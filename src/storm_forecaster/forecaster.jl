@@ -293,8 +293,11 @@ With a `ground_model`, the first-hour point can use recent index changes and
 hourly Dst offsets when plasma is over 30 hours old. This experimental fit
 requires a current hourly Dst, field and zero-error index at most ten minutes
 old, a level in (−100, −50] nT and an initial first-hour point above −100 nT.
-It preserves the other hourly points, ranges and probabilities. Use the fit
-only from its first eligible UTC issue.
+Files trained with `--activity` also require `plasma_relaxation=true`. The
+second hour then uses recent ground variability at levels of −50 nT or lower.
+This two-hour option preserves the storm threshold classifications at both hours. Neither
+fit changes the ranges or probabilities. Use the fit only from its first
+eligible UTC issue.
 
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. Only its point and, if lower, the minimum
@@ -406,7 +409,7 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         identity *= "+station-" * station_model.checksum[1:16]
     end
     if !isnothing(ground_model) && !isempty(m.corrections)
-        ground_point!(value,ground_model,h,s.issue,s.level,s.known.level_error,ages)
+        ground_point!(value,ground_model,h,s.issue,s.level,s.known.level_error,ages;plasma_relaxation)
         identity *= "+ground-" * ground_model.checksum[1:16]
     end
     use_lag && (identity *= "+dst-lag")

@@ -16,6 +16,8 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     ground = !isnothing(ground_model)
     ground && !(view==0 && mode in (:default,:recovery)) &&
         error("use the ground fit only with archive default or recovery")
+    ground && !isnothing(ground_model.activity) && !plasma_relaxation &&
+        error("second-hour ground model requires plasma relaxation")
     (ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
@@ -115,7 +117,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     if ground
         h = stored_history()
         for j in eachindex(r)
-            SF.ground_point!(@view(point[:,j]),ground_model,h,issue[j],level[j],error_sd[j],ages[j])
+            SF.ground_point!(@view(point[:,j]),ground_model,h,issue[j],level[j],error_sd[j],ages[j];plasma_relaxation)
         end
     end
     # Preserve the original extrapolation of the lowest knot for every

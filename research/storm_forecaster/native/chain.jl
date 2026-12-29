@@ -60,7 +60,24 @@ end
 # A replay can move to another machine and does not require the trainer,
 # source checkout or shared library. Check the local files it consumes,
 # never open paths supplied by a training record.
-function verify_replay_files(dir, through="references"; ground=false)
+function verify_archive_inputs(inputs,store,activity)
+    # Archive and real-time wind use identical basenames. Match the parent
+    # of the unique archive marker, even when replaying on another OS.
+    keys_here = [split(k,('/','\\')) for k in keys(inputs) if endswith(k,"history.bin")]
+    filter!(p -> last(p)=="history.bin",keys_here)
+    length(keys_here)==1 || error("missing or ambiguous ground input history.bin")
+    parent = only(keys_here)[1:end-1]
+    sources = activity ? ["history.bin"; ["$i.f64" for i in 1:10]] : ["history.bin","9.f64","10.f64"]
+    for name in sources
+        matches = [v for (k,v) in inputs if split(k,('/','\\'))==[parent;name]]
+        path = joinpath(store,name)
+        length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
+            error("missing, ambiguous or changed ground input $name")
+    end
+    return nothing
+end
+
+function verify_replay_files(dir, through="references"; ground=false, activity=false)
     specification(dir)  # Respect the date boundary before reading forecasts.
     lock = joinpath(dir,".chain.lock")
     (ispath(lock) || islink(lock)) && error("training lock present in $dir")
@@ -78,14 +95,9 @@ function verify_replay_files(dir, through="references"; ground=false)
         length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
             error("missing, ambiguous or changed training input $name")
     end
-    if ground
-        # This option also consumes the original index bins and hourly Dst.
-        for name in ("history.bin","9.f64","10.f64")
-            matches = [v for (k,v) in inputs if last(split(k,('/','\\')))==name]
-            path = joinpath(STORE,name)
-            length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
-                error("missing, ambiguous or changed ground input $name")
-        end
+    if ground || activity
+        # The second-hour experiment also replays wind with a plasma gap.
+        verify_archive_inputs(inputs,STORE,activity)
     end
     steps = saved["steps"]
     for (i,(stage,files)) in pairs(STAGES)

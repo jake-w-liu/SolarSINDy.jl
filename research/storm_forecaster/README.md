@@ -417,6 +417,41 @@ reference reached 6.603 nT. The choice of storm levels was informed by
 these years. The second and seventh hours still missed the reference and
 the strict outage assessment still failed.
 
+### Second-hour ground activity during the same outage
+
+For a file covering both hours, keep the complete archive with the run.
+The trainer verifies the wind columns, rebuilds the trees for each
+held-out fold, checks its ordinary second-hour points against the saved
+forecasts, then repeats the forecasts with two days of plasma removed.
+
+```bash
+julia --project="$F/native" "$F/storm.jl" ground norm "$STORM_HOME/ground2.txt" --activity
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 recovery BASELINE_ROOT --station-response --dst-lag --plasma-relaxation --ground "$STORM_HOME/ground2.txt"
+```
+
+This file requires `plasma_relaxation=true` with the Julia forecast API.
+The second-hour fit uses the root mean square of five-minute and hourly
+index changes over the previous one, six and 24 hours. A seventh term
+compares the forecast with a 12-hour exponential recovery at the current
+activity level. A weighted ridge fit predicts the residual. Julia reduces
+its magnitude by 1.96 times the standard error estimated by leaving out
+one week at a time, stopping at zero. The fit file stores a triangular
+factor of the resulting covariance matrix.
+
+The field, index, Dst and plasma age requirements are the same as for
+hour one. The second hour requires a starting level at or below −50 nT.
+For starts above −100 nT a predicted fall is left unchanged. The fit
+rejects any change in either hour’s classification at −50, −100, −200
+or −300 nT. The separate minimum can move lower. Ranges and storm odds
+remain unchanged.
+
+On the 34 development starts the two-hour file gave a first-hour RMSE of
+6.496 nT. It changed 26 second-hour points. Second-hour RMSE
+fell from 9.615 to 9.456 nT. A 95% interval for the change from 10,000
+weekly resamples was [−0.426, 0.032] nT. The best control reached 8.111 nT.
+The years used to select the rule enter this comparison. Both hours are
+experimental and the strict outage assessment still fails.
+
 ### Test weak driving during a long plasma outage
 
 Use `--plasma-relaxation` with `assess`, `full` or `outages`. It works alone and with
