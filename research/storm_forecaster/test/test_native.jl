@@ -54,6 +54,11 @@ end
             @test_throws ErrorException R.masks_for(d)
             write(joinpath(d,"arrived.i64"),t .+ 1)
             @test_throws ErrorException R.metadata(d)
+            write(joinpath(d,"arrived.i64"),t .- 1)
+            @test_throws ErrorException R.metadata(d)
+            write(joinpath(d,"arrived.i64"),t)
+            write(joinpath(d,"known_hours.i64"),t.÷60)
+            @test_throws ErrorException R.metadata(d)
         end
         withenv("HOLD_SCORES"=>"1") do
             @test_throws ErrorException R.replay(d,2014,2019,1,:default)
@@ -69,10 +74,20 @@ end
     issue = 60 .* (1:n) .+ [repeat([5,15,30,45];inner=10);zeros(Int,8)]
     q = repeat(reshape(-3.:3.,7,1,1),1,8,n)
     q[:,:,1:10:40] .+= 3
-    d = (;view=1,mode=:default,issue,kind,arrived=issue,ages=fill((5,5,5,5),n),
+    arrived = copy(issue)
+    arrived[45] -= 60  # kind 5 has a delayed page and a fresh station estimate
+    d = (;view=1,mode=:default,issue,kind,arrived,ages=fill((5,5,5,5),n),
          level=zeros(n),point=zeros(8,n),last_level=ones(n),refs=ones(7,4,n),y=zeros(7,n),q)
     check() = R.outage_check(d;io=devnull)
     @test check().passed
+    @test_throws ErrorException R.outage_check(merge(d,(;arrived=issue));io=devnull)
+    for (field,index,value) in ((d.point,8,Inf),(d.refs,2,Inf),(d.q,3,-100.),(d.level,1,NaN),(d.y,5,Inf))
+        saved=field[index]
+        field[index]=value
+        @test_throws ErrorException check()
+        field[index]=saved
+    end
+    @test_throws ErrorException R.outage_check(merge(d,(;kind=kind[1:end-1]));io=devnull)
     d.ages[end]=(240,5,5,5)
     d.point[2,end]=1.3
     @test check().small_lost==1
@@ -201,5 +216,73 @@ end
     withenv("STORM_ALLOW_POST2019"=>"1") do
         @test_throws "sealed assessment" R.sensitivity("absent",:trial,"absent")
         @test_throws "sealed assessment" R.exclusion_errors("absent",:clock)
+    end
+end
+
+@testset "Raw predictions and diagnostic inputs fail before censoring" begin
+    mktempdir() do dir
+        points = fill(-12f0,8,3)
+        points[3,1] = -2050
+        points[2,2] = 120
+        points[:,3] .= NaN32  # Rows beyond the study are not populated.
+        put() = write(joinpath(dir,"final.f32"),points)
+        put()
+        a = R.point_array(dir,3)
+        @test a[3,1]==a[8,1]==-2000
+        @test a[2,2]==100
+        @test all(isnan,a[:,3])
+        for bad in (Inf32,-Inf32)
+            points[3,1] = bad
+            put()
+            @test_throws ErrorException R.point_array(dir,3)
+        end
+    end
+    groups = Dict{String,Vector{Int}}()
+    add(v,arrived,ages) = R.groups_for!(groups,5,600,arrived,ages,v,7)
+    # Received station estimates can be current while the Dst page is late.
+    add(1,540,(5,5,5,0))
+    add(0,600,(5,5,5,65))
+    @test groups["hourly Dst late 60 min"]==[7,7]
+    for args in ((1,600,(5,5,5,0)),(1,595,(5,5,5,60)),(0,600,(5,5,5,55)),
+                 (1,605,(5,5,5,60)),(0,600,(5,5,5,7205)))
+        @test_throws ErrorException add(args...)
+    end
+    @test length(groups["hourly Dst late"])==2
+end
+
+@testset "Wind-independent station fit and artifact" begin
+    # Two equal weeks, with constant 3 nT change and an intercept only.
+    x = zeros(30,15)
+    x[:,1] .= 1
+    y = fill(3.,30)
+    t = [collect(1:15); (7*24*60) .+ collect(1:15)]
+    b = R.station_ridge(x,y,t)
+    @test b[1] ≈ 3/(1+1/sqrt(2))
+    @test all(iszero,b[2:end])
+    @test R.station_ridge(x,-y,t) ≈ -b
+    @test R.station_ridge(x,zeros(30),t) == zeros(15)
+    @test_throws ErrorException R.station_ridge(x,y,1:30)
+    @test_throws ErrorException R.station_ridge(x,y[1:29],t)
+    @test_throws ErrorException R.station_ridge(x,fill(Inf,30),t)
+    @test_throws ErrorException R.station_ridge(x[:,1:12],y,t)
+    mktempdir() do dir
+        file = joinpath(dir,"station")
+        m = R.SF.StationModel(DateTime(2014),30,b)
+        @test R.write_station(m,file)==file
+        @test R.SF.load_station_model(file)==m
+        withenv("STORM_ALLOW_POST2019"=>"1") do
+            @test_throws "sealed" R.fit_station("absent")
+            for mode in R.MODES
+                @test_throws "sealed assessment" R.replay("absent",2014,2019,1,mode;station_model=m)
+            end
+        end
+        @test_throws ErrorException R.write_station(m,file)
+        text=read(file,String)
+        for bad in (replace(text,"DstStation1"=>"DstStation2"),replace(text,"2014"=>"2012"),
+                    replace(text,"dst_change_1"=>"unknown"),text*"extra\n","",repeat("1",4097))
+            write(file,bad)
+            @test_throws ArgumentError R.SF.load_station_model(file)
+        end
+        @test readdir(dir)==["station"]
     end
 end

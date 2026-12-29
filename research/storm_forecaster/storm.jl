@@ -10,6 +10,7 @@ include("native/regression.jl")
 include("native/calibration.jl")
 include("native/ranges.jl")
 include("native/chain.jl")
+include("native/station.jl")
 include("native/replay.jl")
 include("native/full_hours.jl")
 include("native/blocks.jl")
@@ -18,6 +19,10 @@ include("native/sensitivity.jl")
 function cli(args)
     if length(args)==4 && args[1]=="train"
         chain(args[2],(parse(Int,args[3]),parse(Int,args[4])))
+    elseif length(args)==3 && args[1]=="station"
+        model = fit_station(checked_run(args[2]))
+        write_station(model,abspath(args[3]))
+        println("Fitted ",model.rows," station rows. First eligible issue ",model.available," UTC")
     elseif length(args)==4 && args[1]=="package"
         dir = checked_run(args[2])
         bounds = Tuple(specification(dir)["train"])
@@ -35,10 +40,16 @@ function cli(args)
         outage = outage_check(d).passed
         full = full_check(d,abspath(args[3])).passed
         return outage && full
-    elseif length(args) in (6,7) && args[1] in ("outages","full","assess")
+    elseif length(args) in (6,7,8,9) && args[1] in ("outages","full","assess")
         stage = args[1]
+        station_model = nothing
+        if length(args)>=8 && args[end-1]=="--station"
+            station_model = SF.load_station_model(args[end])
+            args = args[1:end-2]
+        end
         length(args) == (stage=="outages" ? 6 : 7) || error("provide the baseline CSV root for full or assess")
-        d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]))
+        d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);station_model)
+        isnothing(station_model) || println("Station model ",station_model.checksum)
         outage = stage=="full" || outage_check(d).passed
         full = stage=="outages" || full_check(d,abspath(args[7])).passed
         return outage && full
@@ -48,8 +59,9 @@ function cli(args)
             storm.jl train NAME FIRST_HOUR LAST_HOUR
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
-            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT
+            storm.jl station NAME NEW_FILE
+            storm.jl outages NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT

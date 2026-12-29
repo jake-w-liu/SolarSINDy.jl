@@ -66,8 +66,9 @@ function metadata(dir, bounds=nothing)
     arrived = column(table(), "arrived.i64", Int64, n)
     known = column(table(), "known_hours.i64", Int64, n)
     all(k -> 0 <= k <= 7, kind) && all(v -> v in (0, 1), view) || error("invalid kind or view")
-    all(i -> 0 <= arrived[i] <= issue[i], eachindex(issue)) || error("invalid arrival minute")
+    all(i -> 0 <= arrived[i] <= issue[i] && arrived[i]%5==0, eachindex(issue)) || error("invalid arrival minute")
     anchor = fld.(issue, 60) .- 1
+    all(i -> known[i] <= anchor[i], eachindex(issue)) || error("hourly reading after issue")
     final = last_target_hour.(issue)
     years = calyear.(anchor)
     valid = map(eachindex(issue)) do i

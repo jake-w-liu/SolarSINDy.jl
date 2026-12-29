@@ -227,7 +227,7 @@ function plasma_recovery!(value, equation, level, sd, ages, change)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
@@ -237,16 +237,23 @@ Reuse a `wind_run` only with its original equation, time axis and unchanged wind
 Rebuild the run after any in-place changes to those arrays.
 With `plasma_recovery=true`, a fitted model applies an experimental point correction for
 stale plasma during a rapid storm fall. Its identity gains the suffix `+plasma-recovery`.
-The ranges, odds, expected minimum and equation-only fallback are unchanged.
+The plasma adjustment leaves ranges, odds, expected minimum and equation-only fallback unchanged.
+
+With an optional `station_model`, a complete wind outage and a fresh station estimate
+allow a separate first-hour point forecast. Only its point and, if lower, the minimum
+change. Probabilities and intervals retain their independently trained values.
+Use a model available by the time of issue. A missing station input leaves the points unchanged.
 """
 function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
-                  wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false)
+                  wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
+                  station_model::Union{Nothing,StationModel}=nothing)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known); predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
-function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false)
+function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
+                           station_model::Union{Nothing,StationModel}=nothing)
     length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
@@ -299,7 +306,12 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             plasma_recovery!(value, equation, s.level, s.known.level_error, ages, change)
         end
     end
-    return StormForecast(h.origin + Minute(s.issue), identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
+    instant = h.origin + Minute(s.issue)
+    if !isnothing(station_model) && !isempty(m.corrections)
+        station_point!(value,station_model,instant,s.level,ages,x)
+        identity *= "+station-" * station_model.checksum[1:16]
+    end
+    return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
 end
 
 # errors of the equation alone with relaxing wind in units of storm_size (training years, research/fallback_errors.py)

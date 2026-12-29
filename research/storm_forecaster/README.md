@@ -284,6 +284,44 @@ two distinct issues changed. With additional plasma delays of 0, 1, 3, 8, 16, 24
 Some individual first-hour errors increased. Multiple delays or leads from one storm
 are dependent observations. Both strict outage checks still fail.
 
+### Forecast the first hour when both wind feeds are missing
+
+The optional station model predicts the change from the current station estimate
+to the first hourly Dst value. Fit it from a chronological run, using a new file.
+Keep the post-2019 evaluation sealed.
+
+```bash
+julia --project="$F/native" "$F/storm.jl" station norm "$STORM_HOME/station.txt"
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 1 trial BASELINE_ROOT --station "$STORM_HOME/station.txt"
+julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 trial BASELINE_ROOT --station "$STORM_HOME/station.txt"
+```
+
+The same option works with `outages` and `full`. In Julia, pass
+`station_model=load_station_model(path)` to `forecast` with a fitted storm model.
+The file records the input order, coefficients, first eligible issue, sample count and
+checksum. The forecast identity includes the first 16 hexadecimal digits of the checksum.
+Use the same file for assessment and forecasting.
+
+Fit on ordinary training rows with as-received index data, positive station error
+estimates and complete station inputs. The predictors use the current level, changes in
+the index and Dst, index variability, offset, uncertainty and UTC time. They exclude wind
+and forecasts trained on the target. Scale each column by its root mean square with a
+floor of 0.001. For n examples spanning w distinct seven-day blocks, add n/√w times
+the sum of squared coefficients, including the intercept, to the squared error loss.
+Leave 168 hours after the final training target before the first permitted forecast.
+
+Apply the correction only when both wind ages reach the five-day cap and the index is at
+most ten minutes old. Missing inputs or a zero station error leave the forecast unchanged.
+The first point can lower the predicted minimum. All later hourly points, probability
+estimates and intervals retain their original values.
+
+In the 2014–2019 development replay, 2,460 of 2,461 qualifying issues had complete
+inputs. Across all 2,461, first-hour RMSE fell from 3.498 to 3.410 nT against the
+uncorrected trial. Among 51 starts at or below −50 nT it fell from 8.734 to 7.937 nT.
+Those starts covered only 29 weeks. The weekly resampling interval for the latter
+difference includes zero. The archive view was unchanged. Both strict outage checks
+still fail, so this remains a development option.
+
 ### Check full hours
 
 The `full` and `assess` commands exit nonzero on any of the following

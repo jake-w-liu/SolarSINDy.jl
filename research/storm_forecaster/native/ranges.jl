@@ -2,7 +2,11 @@ const RFOLDS = 3
 const QUANTILE_SETTINGS = "$COMMON objective=quantile learning_rate=0.07 num_leaves=16 min_data_in_leaf=250 feature_fraction=0.3 bagging_fraction=0.6 lambda_l2=5"
 
 function point_array(dir,n)
-    point = clamp.(Float64.(matrix(dir,"final",8,n)), -2000.,100.)
+    stored = matrix(dir,"final",8,n)
+    # A NaN can mark an unused row. Infinity must never turn into a
+    # plausible finite point at either physical bound.
+    any(isinf,stored) && error("infinite stored point forecast")
+    point = clamp.(Float64.(stored), -2000.,100.)
     for i in 1:n
         point[8,i] = minimum(@view point[:,i])
     end

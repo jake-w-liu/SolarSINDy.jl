@@ -986,6 +986,55 @@ end
     @test shifted(-9000, issue).level == shifted(3000, issue).level && -300 < shifted(3000, issue).level < -50
 end
 
+@testset "Station model for the first hour without either wind feed" begin
+    mktempdir() do dir
+        small_model(dir)
+        m = SF.load_storm_model(dir)
+        h = history(sample_history())
+        t = 60*24*37+15
+        instant = h.origin + Minute(t)
+        b = zeros(15)
+        b[1], b[2], b[11] = -30, .5, 4
+        fit = SF.StationModel(instant,200,b)
+        @test_throws DimensionMismatch SF.StationModel(instant,200,b[1:14])
+        @test_throws ArgumentError SF.StationModel(instant,200,fill(NaN,15))
+        @test_throws ArgumentError SF.StationModel(instant,2,b)
+        known = SF.known_at(t;wind_delay=25*1440,level_error=2.)
+        normal = SF.forecast(m,h,t;known)
+        f = SF.forecast(m,h,t;known,station_model=fit)
+        @test f.ages[1]==f.ages[2]==7200
+        @test f.hourly[1] ≈ 1.5*Float64(Float32(f.level))-29
+        @test f.hourly[2:7] == normal.hourly[2:7]
+        @test f.lowest == min(normal.lowest,f.hourly[1])
+        @test f.odds==normal.odds && f.low==normal.low && f.high==normal.high && f.median==normal.median
+        @test f.identity==normal.identity*"+station-"*fit.checksum[1:16]
+        later = SF.StationModel(instant+Minute(1),200,b)
+        @test_throws ArgumentError SF.forecast(m,h,t;known,station_model=later)
+        # Station model needs both missing feeds, a fresh index and positive uncertainty.
+        for (field,plasma,index,err) in ((0,7200,5,2.),(7200,5,5,2.),(7200,7200,15,2.),(7200,7200,5,0.))
+            k = SF.known_at(t;wind_delay=field,plasma_delay=plasma,index_delay=index,level_error=err)
+            @test SF.forecast(m,h,t;known=k,station_model=fit).hourly == SF.forecast(m,h,t;known=k).hourly
+        end
+        # Information beyond the issue cutoffs is unavailable to both estimates.
+        h.dst[known.hour+2:end] .= 100.
+        h.index[known.index+1:end] .= -110.
+        h.bz[known.field+1:end] .= 40.
+        h.v[known.plasma+1:end] .= 2000.
+        @test same(SF.forecast(m,h,t;known,station_model=fit),f)
+        fallback = SF.equation_only_model()
+        @test same(SF.forecast(fallback,h,t;known),SF.forecast(fallback,h,t;known,station_model=fit))
+        a = ones(13)
+        a[5] = NaN
+        points = fill(-15.,8)
+        @test !SF.station_point!(points,fit,instant,-60.,(7200,7200,10,0),a,Tuple(1:13))
+        @test points == fill(-15.,8)
+        a[5] = 1
+        @test SF.station_point!(points,fit,instant,-60.,(7200,7200,10,0),a,Tuple(1:13))
+        @test points[1] == points[end] == -119.
+        @test points[2:7]==fill(-15.,6)
+    end
+end
+
 include("test_stored_storm.jl")
 @testset "training versus Julia on a stored storm" begin
     check_storm_fixture(SF, joinpath(@__DIR__, "reference", "storm_forecaster"),

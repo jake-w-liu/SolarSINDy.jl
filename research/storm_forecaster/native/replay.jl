@@ -8,9 +8,10 @@ const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","h
 # hours. It cannot supply an uninterrupted history of forecast residuals.
 clock_history(spec, enabled) = enabled && !held(spec)
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
-    mode in (:clock,:adaptive,:trial) && allow_post2019() && error("development trials require a sealed assessment")
+    (mode in (:clock,:adaptive,:trial) || !isnothing(station_model)) && allow_post2019() &&
+        error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
     s = masks_for(dir)
@@ -75,6 +76,13 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true)
             end
         end
     end
+    if !isnothing(station_model)
+        cols = SF.station_columns(names)
+        for (j,i) in pairs(r)
+            SF.station_point!(@view(point[:,j]),station_model,EPOCH+Minute(issue[j]),
+                              level[j],ages[j],@view(x[:,i]),cols)
+        end
+    end
     offsets = Dict(t=>i for (i,t) in pairs(z["replay_rows"]))
     ord = [offsets[r[j]-1] for j in full]
     nominal = permutedims(z["nominal_nt"][ord,:,:],(3,2,1))
@@ -118,6 +126,10 @@ function interval_replay(d,h;step=.01)
 end
 
 function groups_for!(groups, k, issue, arrived, ages, view, i)
+    view in (0,1) && k in 0:7 && 0<=arrived<=issue && issue%5==arrived%5==0 ||
+        error("invalid view, outage type or arrival")
+    length(ages)==4 && all(t->0<=t<=5 * SF.AGE_LIMIT_BINS && t%5==0,ages) ||
+        error("invalid outage sensor age")
     add(name) = push!(get!(Vector{Int},groups,name),i)
     f,p,ix,dst = ages
     if k == 0
@@ -128,6 +140,15 @@ function groups_for!(groups, k, issue, arrived, ages, view, i)
         return
     end
     name = LOSS_NAMES[k]
+    # The station estimate and the public Dst page have different clocks.
+    # A current estimate is legitimate even when the page is hours late.
+    delay = view==1 ? issue-arrived : 60fld(dst,60)
+    if k == 5
+        delay > 0 && delay%60==0 || error("expected an hourly Dst delay")
+    elseif k in (1,2,6)
+        age = k==1 ? f : k==2 ? p : min(ix,dst)
+        0 < age <= (k==6 ? 1440 : 12000) || error("age outside the scored groups for $name")
+    end
     add(name)
     function age_group(label,t,edges)
         0 < t <= last(edges) || error("age outside the scored groups for $label")
@@ -137,7 +158,6 @@ function groups_for!(groups, k, issue, arrived, ages, view, i)
     if k in (1,2)
         age_group(name,k==1 ? f : p,(90,210,480,960,1800,12000))
     elseif k == 5
-        delay = view==1 ? issue-arrived : 60fld(dst,60)
         add("$name $delay min")
     elseif k == 6
         label = min(f,p)>5 ? "all data silent" : "storm level silent"
@@ -174,6 +194,15 @@ function comparison_rows(d, indices, h, cell)
 end
 
 function outage_check(d; io=stdout)
+    nrows = length(d.issue)
+    all(x->length(x)==nrows,(d.kind,d.ages,d.arrived,d.level,d.last_level)) &&
+        size(d.point)==(8,nrows) && size(d.y)==(7,nrows) && size(d.refs)==(7,4,nrows) &&
+        size(d.q)==(7,8,nrows) || error("misaligned outage rows")
+    all(x->all(isfinite,x),(d.level,d.last_level,d.refs,d.point,d.q)) &&
+        !any(isinf,d.y) || error("invalid outage predictions, controls or targets")
+    for j in 1:nrows, h in 1:8, k in 1:6
+        d.q[k,h,j]<d.q[k+1,h,j] || error("unordered outage quantiles")
+    end
     stability = Dict(:single=>0,:reverses=>0,:persists=>0)
     groups = outage_groups(d)
     small = large = small_lost = large_lost = coverage = missing = quarters = 0
