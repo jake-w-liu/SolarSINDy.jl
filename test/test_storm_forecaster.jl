@@ -1569,6 +1569,54 @@ end
     @test same(SF.forecast(fallback,h,t;known=k),SF.forecast(fallback,h,t;known=k,station_response=true))
 end
 
+@testset "Station carry during a complete wind outage" begin
+    t = DateTime(2016)
+    beta = zeros(15)
+    beta[1] = -4
+    model = SF.StationModel(t,30,beta;carry=true)
+    original = SF.StationModel(t,30,beta)
+    @test model.checksum!=original.checksum && model.carry && !original.carry
+    cols = Tuple(1:13)
+    # With level −60 the station gives −64. Preserving the original +2 nT
+    # change gives −62 and moving halfway to the station gives −61.
+    function predict(;fit=model,level=-60.,ages=(7200,7200,10,0),sd=2.,first=-60.,second=-58.,partial=false)
+        x = ones(13)
+        x[11] = sd
+        point = [first,second,-58.,-56.,-54.,-52.,-50.,min(first,second,-58.)]
+        used = SF.station_point!(point,fit,t,level,ages,x,cols;partial)
+        return used,point
+    end
+    used,base = predict(fit=original)
+    @test used && base[1:2]==[-64.,-58.]
+    for age in (7200,7201,7204), partial in (true,false)
+        used,p = predict(ages=(7200,age,5,0),partial=partial)
+        @test used && p[1:2]==[-64.,-61.5] && p[3:8]==base[3:8]
+    end
+    @test predict(second=-74.)[2][2]==-73.5
+    @test predict(first=-51.,second=-80.)[2][end]==-82.5
+    @test predict(level=-50.)[2][2]==-54.
+    @test predict(level=nextfloat(-50f0))[2][2]==-58.
+    for cut in SF.STORM_LEVELS_NT
+        # A move to or across a threshold would change an alert.
+        @test predict(first=cut-1,second=cut+1,level=min(-60.,cut-6))[2][2]==cut+1
+        @test SF.changes_storm_class(cut+1,cut)
+    end
+    @test predict(first=-97.,second=-97.,level=-97.)[2][2]==-97.
+    @test predict(first=-60.,second=-99.,level=-110.)[2][2]==-99.
+    @test predict(first=-60.,second=-100.)[2][2]==-100.
+    for ages in ((7200,7199,5,0),(7200,7200,11,0),(2880,7200,5,0))
+        @test !predict(;ages)[1]
+    end
+    @test predict(ages=(7200,5,5,0),level=-40.,partial=true)[2][2]==-58.
+    for st in (model,original)
+        @test predict(fit=st,sd=18.541033f0)[1]
+        for sd in (0.,NaN,Inf,nextfloat(18.541033f0),50_000.)
+            used,p = predict(fit=st,sd=sd)
+            @test !used && p[1:2]==[-60.,-58.] && p[end]==-60.
+        end
+    end
+end
+
 @testset "Station model for the first hour without either wind feed" begin
     mktempdir() do dir
         small_model(dir)
@@ -1591,6 +1639,33 @@ end
         @test f.lowest == min(normal.lowest,f.hourly[1])
         @test f.odds==normal.odds && f.low==normal.low && f.high==normal.high && f.median==normal.median
         @test f.identity==normal.identity*"+station-"*fit.checksum[1:16]
+        carry = SF.StationModel(instant,200,b;carry=true)
+        for sd in (nextfloat(18.541033f0),50_000.)
+            k = SF.known_at(t;wind_delay=25*1440,level_error=sd)
+            baseline = SF.forecast(m,h,t;known=k)
+            for model in (fit,carry)
+                g = SF.forecast(m,h,t;known=k,station_model=model)
+                @test g.hourly == baseline.hourly && g.lowest == baseline.lowest
+                @test g.odds == baseline.odds && g.low == baseline.low && g.high == baseline.high
+            end
+        end
+        storm = constant_history(;origin=h.origin,days=40) do x
+            x.dst .= -80.
+            x.index .= -86.
+        end
+        before = SF.forecast(m,storm,t;known)
+        tuned = SF.StationModel(instant,200,[-3.;zeros(14)];carry=true)
+        after = SF.forecast(m,storm,t;known,station_model=tuned)
+        @test after.hourly[1] == -83.
+        @test after.hourly[2] ≈ 0.75*(before.hourly[2]-83.) - 0.5*before.hourly[1]
+        @test after.hourly[2] != before.hourly[2]
+        @test after.hourly[3:7] == before.hourly[3:7]
+        @test after.lowest == min(before.lowest,after.hourly[1],after.hourly[2])
+        @test after.odds==before.odds && after.low==before.low && after.high==before.high
+        @test after.identity == before.identity*"+station-"*tuned.checksum[1:16]
+        storm.dst[known.hour+2:end] .= 100.
+        storm.index[known.index+1:end] .= -110.
+        @test same(after,SF.forecast(m,storm,t;known,station_model=tuned))
         later = SF.StationModel(instant+Minute(1),200,b)
         @test_throws ArgumentError SF.forecast(m,h,t;known,station_model=later)
         # Station model needs both missing feeds, a fresh index and positive uncertainty.

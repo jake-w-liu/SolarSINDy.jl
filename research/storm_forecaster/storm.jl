@@ -56,8 +56,8 @@ function cli(args)
         model = fit_ground(checked_run(args[2]);activity=length(args)==4)
         write_ground(model,abspath(args[3]))
         println("Fitted ",model.rows," ground rows. First eligible issue ",model.available," UTC")
-    elseif length(args)==3 && args[1]=="station"
-        model = fit_station(checked_run(args[2]))
+    elseif (length(args)==3 || (length(args)==4 && args[4]=="--carry")) && args[1]=="station"
+        model = fit_station(checked_run(args[2]);carry=length(args)==4)
         write_station(model,abspath(args[3]))
         println("Fitted ",model.rows," station rows. First eligible issue ",model.available," UTC")
     elseif length(args)==4 && args[1]=="package"
@@ -106,7 +106,7 @@ function cli(args)
             storm.jl train NAME FIRST_HOUR LAST_HOUR
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
-            storm.jl station NAME NEW_FILE
+            storm.jl station NAME NEW_FILE [--carry]
             storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]

@@ -645,6 +645,24 @@ end
         end
         @test readdir(dir)==["station"]
     end
+    mktempdir() do dir
+        v1 = R.SF.StationModel(DateTime(2014),30,b)
+        v2 = R.SF.StationModel(DateTime(2014),30,b;carry=true)
+        path = R.write_station(v2,joinpath(dir,"carry"))
+        @test R.SF.load_station_model(path)==v2
+        @test R.replay_options(["--station",path])[1]==v2
+        @test v1.checksum != v2.checksum && v2.carry && !v1.carry
+        @test readline(path)=="DstStation2"
+        text = read(path,String)
+        for tag in ("DstStation1","DstStation3")
+            write(path,replace(text,"DstStation2"=>tag))
+            @test_throws ArgumentError R.SF.load_station_model(path)
+        end
+        withenv("STORM_ALLOW_POST2019"=>"1") do
+            @test_throws "sealed" R.fit_station("absent";carry=true)
+            @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;station_model=v2)
+        end
+    end
 end
 
 include("check_relaxation.jl")

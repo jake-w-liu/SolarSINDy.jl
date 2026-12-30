@@ -14,7 +14,7 @@ function station_ridge(x,change,issues)
     return ((z'*z + penalty*I) \ (z'*change)) ./ scales
 end
 
-function fit_station(dir)
+function fit_station(dir; carry::Bool=false)
     allow_post2019() && error("station development requires a sealed later assessment")
     verify_replay_files(dir,"main")
     s = masks_for(dir)
@@ -30,7 +30,7 @@ function fit_station(dir)
     for i in findall(s.train)
         s.view[i]==1 && s.kind[i]==0 && 0<=inputs[age,i]<=2 && isfinite(y[1,i]) || continue
         z = SF.station_features(level[i],EPOCH+Minute(s.issue[i]),@view(inputs[:,i]),cols)
-        all(isfinite,z) && z[10]>0 || continue
+        all(isfinite,z) && SF.supported_station_error(z[10]) || continue
         push!(rows,i)
         push!(samples,z)
     end
@@ -41,13 +41,13 @@ function fit_station(dir)
     available <= EPOCH + Minute(minimum(s.issue[s.test])) || error("station training overlaps evaluation")
     change = Float64.(y[1,rows]) .- level[rows]
     slopes = station_ridge(permutedims(stack(samples)),change,s.issue[rows])
-    return SF.StationModel(available,length(rows),slopes)
+    return SF.StationModel(available,length(rows),slopes;carry)
 end
 
 function write_station(model,path)
     !ispath(path) && !islink(path) || error("use a new station model path")
     mktemp(dirname(abspath(path))) do tmp,io
-        write(io,SF.station_record(model.available,model.rows,model.coefficients),model.checksum,"\n")
+        write(io,SF.station_record(model.available,model.rows,model.coefficients,model.carry),model.checksum,"\n")
         close(io)
         SF.load_station_model(tmp).checksum==model.checksum || error("invalid new station model")
         mv(tmp,path)

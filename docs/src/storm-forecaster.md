@@ -137,7 +137,7 @@ warning naming the absent files and uses only the built-in equations. Check `f.i
 complete folder and reload to resume trained forecasts. A malformed checksum list or a checksum
 mismatch in a present file still stops loading.
 
-### First hour during a wind outage
+### Station forecasts during a wind outage
 
 The optional station model uses only ground measurements and time of day to predict
 the change in Dst over the first hour. The Julia trainer in
@@ -152,11 +152,19 @@ f = S.forecast(model, history, issue; known=limits, station_model=station)
 For the station model alone the field must be unavailable and the plasma unavailable or at least five
 days old. A field reading expires after two days. The service reports a missing
 stream as 7,200 minutes old. The index must be at most ten minutes old, with a
-positive station error estimate and complete inputs. Otherwise
-the fitted storm model keeps its original points. When the correction applies, it can
-also lower the forecast minimum. The intervals, odds and six later hourly forecasts
-are unchanged. The forecast identity records the selected station model. This option
-is experimental and disabled by default.
+positive station error estimate and complete inputs. An error above 18.541033 nT
+at single precision exceeds the training range and disables the station regression.
+The reported uncertainty still contributes to the intervals.
+
+The default station file changes only the first hour. A file trained with
+`storm.jl station NAME NEW_FILE --carry` can also change hour two for starts at
+or below −50 nT. It averages two estimates. One adds the first-hour correction
+to the second point and the other moves that point halfway toward the station
+estimate. The second point stays unchanged if the adjustment would cross a
+storm threshold or change whether it is reached. Either hour can lower the
+forecast minimum. Hours three to seven, intervals and odds stay unchanged.
+The forecast identity records the selected model. Both options are experimental
+and disabled by default.
 
 ### Station estimates with a delayed field or strong driving
 

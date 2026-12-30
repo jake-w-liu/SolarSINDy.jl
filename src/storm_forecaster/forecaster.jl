@@ -302,9 +302,11 @@ fit changes the ranges or probabilities. Use the fit only from its first
 eligible UTC issue.
 
 With an optional `station_model`, a complete wind outage and a fresh station estimate
-allow a separate first-hour point forecast. Only its point and, if lower, the minimum
-change. Probabilities and intervals retain their independently trained values.
-Use a model available by the time of issue. A missing station input leaves the points unchanged.
+allow a separate first-hour point forecast. The optional `--carry` fit also updates
+the second hour for starts at or below −50 nT if its storm classification stays the same.
+Either point can lower the predicted minimum. Probabilities and intervals retain their
+independently trained values. Use a model available by the time of issue. Missing inputs
+or station errors outside (0, 18.541033] nT at training precision disable the regression.
 """
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,

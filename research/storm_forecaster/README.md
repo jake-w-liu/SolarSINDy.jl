@@ -358,7 +358,7 @@ two distinct issues changed. With additional plasma delays of 0, 1, 3, 8, 16, 24
 Some individual first-hour errors increased. Multiple delays or leads from one storm
 are dependent observations. Both strict outage checks still fail.
 
-### Forecast the first hour when both wind feeds are missing
+### Station forecasts when both wind feeds are missing
 
 The optional station model predicts the change from the current station estimate
 to the first hourly Dst value. Fit it from a chronological run, using a new file.
@@ -388,9 +388,26 @@ The station model alone applies when the field is unavailable, the plasma is mis
 at least five days old, and the index is at most ten minutes old. The field expires
 after two days. Both missing streams use the age marker of 7,200 minutes. The last
 usable plasma bin can also have an age of 7,200–7,204 minutes before it expires.
-Missing station inputs or a zero station error leave the forecast unchanged.
-The first point can lower the predicted minimum. All later hourly points, probability
-estimates and intervals retain their original values.
+The regression requires complete inputs and a positive station error no larger
+than 18.541033 nT at single precision, the maximum in the 2012–2013 training
+sample. Larger errors can drive the linear fit to a physical limit. The service
+skips that fit and still uses the reported uncertainty for its intervals.
+The first point can lower the predicted minimum.
+
+To also test a second-hour adjustment, write a separate version 2 file.
+
+```bash
+julia --project="$F/native" "$F/storm.jl" station norm "$STORM_HOME/station-carry.txt" --carry
+```
+
+Use this file with `--station` in replay or with `station_model` in Julia. Its checksum
+includes the version. With both wind feeds lost and a level at or below −50 nT,
+let A and B be the original first two points and C the first station prediction.
+Average B + (C − A), which retains the predicted change, and (B + C)/2, which
+moves halfway toward C. Keep B if replacing it would change which of the four
+storm thresholds it reaches. The second point can also lower the minimum.
+Neither version changes hours three to seven, probabilities or intervals.
+Without `--carry` the file and second point retain their original form.
 
 In the 2014–2019 development replay, 2,460 of 2,461 qualifying issues had complete
 inputs. Across all 2,461, first-hour RMSE fell from 3.498 to 3.410 nT against the
