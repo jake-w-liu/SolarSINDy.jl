@@ -2,6 +2,36 @@ using Test, Random, Dates, Libdl
 include(joinpath(@__DIR__,"..","storm.jl"))
 const R = StormResearch
 
+@testset "Persistence uses ten days ending at issue and respects the receipt cutoff" begin
+    S = R.SF
+    n = 20*288
+    t = 18*1440 + 55
+    dst = fill(NaN,n÷12)
+    h = S.StormHistory(DateTime(2015),fill(1.,n),fill(-2.,n),fill(5.,n),fill(6.,n),
+        fill(400.,n),fill(5.,n),fill(1e5,n),fill(1.,n),fill(NaN,n),0,dst)
+    ws = S.Workspace()
+    wind = S.WindRun(S.DEFAULT_EQUATION,h)
+    function control(cutoff)
+        k = S.known_at(t;index_delay=12*1440,dst_delay_hours=cutoff)
+        refs, last = zeros(7,4,1), zeros(1)
+        R.reference_row!(refs,last,1,ws,h,S.DEFAULT_EQUATION,wind,t,k,fill(NaN,7,1))
+        return only(last),refs
+    end
+    for age in (119,120,121,144,239,240)
+        fill!(h.dst,NaN)
+        j = fld(t,60)-age
+        h.dst[j] = -68.
+        expected = age < 240 ? -68. : -11.
+        # Withholding later reports and leaving them blank must agree.
+        blank = control(0)
+        @test blank[1] == expected
+        h.dst[j+1:end] .= -250.
+        @test control(age) == blank
+        @test control(age+1)[1] == -11.
+        @test control(age-1)[1] == -250.
+    end
+end
+
 @testset "Published sampling streams and percentile edges" begin
     @test R.uniforms(1,3) == [.5118216247002567,.9504636963259353,.14415961271963373]
     @test R.uniforms(2,2) == [.2616121342493164,.2984911434141233]

@@ -653,6 +653,14 @@ An invalid forecast or unordered quantiles stop both scorers even in ordinary re
 Strict checks also require finite reference forecasts, start levels and a single data view.
 The outage check rejects unrecognized loss codes, invalid ages and arrivals after issue.
 Missing observations may still prevent pairing.
+
+For persistence, use the latest usable ground level. If it is unavailable, scan
+the 240 completed hours before issue for the newest Dst received by the cutoff.
+The service stops reporting Dst age after five days. This limit does not shorten
+the ten-day comparison window. With no reading in that window, the reference
+starts at −11 nT. The two comparison equations carry an old value for at most
+24 hours. Regenerate the reference files after changing the input history.
+
 The current development trial fails the outage check. This option checks only outages and quarter hours.
 
 ### Learn weights from earlier storms

@@ -64,17 +64,26 @@ const CARRY_LIMIT_STEPS = 288
 "Steps between the middle of clock hour `hour` and the issue."
 steps_since(hour::Integer, issue::Integer) = max(fld(issue - 60hour - 30, 5), 1)
 
+# The hourly mean is centered half an hour before its reporting time.
+# Use the same source selection for the point and its error.
+function level_source(issue::Integer, known::KnownUntil, storm::StormLevel, has_dst::Bool)
+    index_steps = isfinite(storm.level) ? fld(issue, 5) - known.index : typemax(Int)
+    index_steps <= FRESH_INDEX_STEPS && return :index, 0
+    dst_steps = has_dst ? steps_since(known.hour, issue) : typemax(Int)
+    index_steps <= min(dst_steps, CARRY_LIMIT_STEPS) && return :index, index_steps
+    return dst_steps <= CARRY_LIMIT_STEPS ? (:dst, dst_steps) : (:wind, CARRY_LIMIT_STEPS)
+end
+
 """
 Newest measured level [nT] and the number of steps since then, from the minute-scale index on the Dst scale or the last hourly
 Dst, whichever is newer. `(NaN, CARRY_LIMIT_STEPS)` when both are older than one day. An index of the last ten minutes counts
 as present.
 """
 function newest_level(h::StormHistory, issue::Integer, known::KnownUntil, storm::StormLevel)
-    index_steps = isfinite(storm.level) ? fld(issue, 5) - known.index : typemax(Int)
-    index_steps <= FRESH_INDEX_STEPS && return storm.level, 0
-    dst = hourly_dst(h, known.hour); dst_steps = isfinite(dst) ? steps_since(known.hour, issue) : typemax(Int)
-    index_steps <= min(dst_steps, CARRY_LIMIT_STEPS) && return storm.level, index_steps
-    return dst_steps <= CARRY_LIMIT_STEPS ? (dst, dst_steps) : (NaN, CARRY_LIMIT_STEPS)
+    dst = hourly_dst(h, known.hour)
+    source, steps = level_source(issue, known, storm, isfinite(dst))
+    level = source === :index ? storm.level : source === :dst ? dst : NaN
+    return level, steps
 end
 
 """

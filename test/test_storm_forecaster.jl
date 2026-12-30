@@ -1157,6 +1157,34 @@ end
     @test SF.forecast(trained,h,t;known=limit,wind_run=wr).level ≈ 2. atol=1e-10
 end
 
+@testset "The uncertainty uses the same 24-hour cutoff as the initial level" begin
+    t = 18*1440
+    m = SF.equation_only_model(Q0)
+    h = constant_history()
+    run = SF.WindRun(Q0,h)
+    ws = SF.Workspace()
+    for lag in (23,24,25), dt in (0,30,34,35,55), wind in (5,1500)
+        issue = t+dt
+        k = SF.known_at(issue;wind_delay=wind,index_delay=10*1440,dst_delay_hours=lag)
+        state = SF.prepare!(ws,h,Q0,run,issue,k;fitted_inputs=false)
+        measured, _ = SF.newest_level(h,issue,state.known,state.storm)
+        haslevel = 60lag + 30 + dt < 1445
+        @test isfinite(measured) == haslevel
+        expected = haslevel ? SF.old_level_error(lag+fld(dt,5)/12,min(lag+fld(dt,5)/12,wind/60)) : 8.
+        @test SF.old_level_error(state) ≈ expected
+    end
+    # The provided uncertainty belongs to the minute index. It cannot
+    # widen equation-only intervals if Dst or wind supplied the start.
+    for (delay,lag) in ((180,0),(3000,48))
+        k = SF.known_at(t;index_delay=delay,dst_delay_hours=lag)
+        state = SF.prepare!(ws,h,Q0,run,t,k;fitted_inputs=false)
+        @test isfinite(state.storm.level)
+        reference = SF.forecast(m,h,t;known=k,wind_run=run)
+        noisy = SF.KnownUntil(k.field,k.plasma,k.index,k.hour,100.)
+        @test same(reference,SF.forecast(m,h,t;known=noisy,wind_run=run))
+    end
+end
+
 @testset "ranges from an old start value" begin
     # Without the trees the ranges grow with the age of the storm level, and with the hours in which neither the level nor the wind was known.
     @test SF.old_level_error(0, 0) == 0 && SF.old_level_error(1e6, 0) ≈ 4.2 && SF.old_level_error(3.0log(4), 0) ≈ 4.2sqrt(0.75) && SF.old_level_error(3.0log(4), 2) ≈ sqrt(4.2^2 * 0.75 + 3.2^2)

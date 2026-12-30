@@ -21,15 +21,25 @@ function step_equation(kind, x, e, dt)
 end
 pressure_term(kind, p) = kind == 1 ? 7.26 * sqrt(p) - 11.0 : 0.20 * sqrt(6241.5 * p) - 20.0
 
-"Newest measured level for persistence; the last hourly Dst of the last ten days when nothing newer exists."
-function last_level(h, issue, known, storm)
-    level, steps = SF.newest_level(h, issue, known, storm); isfinite(level) && return level, steps
-    for t in fld(issue, 60)-1:-1:fld(issue, 60)-24*12; t <= known.hour || continue; d = SF.hourly_dst(h, t); isfinite(d) && return d, SF.CARRY_LIMIT_STEPS; end
-    return -11.0, SF.CARRY_LIMIT_STEPS                   # the mean level
+"Use the newest measured level, then the last Dst in the 240 completed hours preceding issue."
+function last_level(h, issue, known, storm, hour_limit)
+    level, steps = SF.newest_level(h, issue, known, storm)
+    isfinite(level) && return level, steps
+    # The service reports NO_HOUR after five days. The persistence control
+    # has a longer window and must still obey the original receipt cutoff.
+    hour = fld(issue, 60)
+    for t in min(hour - 1, hour_limit):-1:hour - 24*10
+        d = SF.hourly_dst(h, t)
+        isfinite(d) && return d, SF.CARRY_LIMIT_STEPS
+    end
+    return -11.0, SF.CARRY_LIMIT_STEPS
 end
 
 function reference_row!(R, L, i, ws, h, q, wind_run, issue, limits, W)
-    state = SF.prepare!(ws, h, q, wind_run, issue, limits); w = ws.window; now = state.now; level, age = last_level(h, issue, state.known, state.storm); L[i] = level
+    state = SF.prepare!(ws, h, q, wind_run, issue, limits)
+    w = ws.window; now = state.now
+    level, age = last_level(h, issue, state.known, state.storm, state.limits.hour)
+    L[i] = level
     hours = [isfinite(W[k, i]) ? Float64(W[k, i]) : SF.QUIET_FIELD_MV_M for k in 1:7]
     for (c, (kind, wind)) in enumerate(((1, :relaxing), (1, :predicted), (2, :relaxing), (2, :predicted)))
         before = min(now.first_step - age - 1, SF.WINDOW_BINS); p0 = before >= 1 ? SF.trailing_mean(w.pressure, 6, 0, 0.34, before) : NaN

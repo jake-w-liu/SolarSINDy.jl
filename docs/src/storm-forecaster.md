@@ -140,6 +140,11 @@ issue. Their weights decay with age from issue, even as the reported age of
 the last Dst reading reaches the five-day cutoff. These values never initialize
 the storm itself. Fitted models retain their training conventions for both steps.
 
+For the equation-only intervals the one-day limit uses the midpoint of the
+hourly Dst measurement, as it does for the starting level. When neither index
+qualifies, the model adds 8 nT of uncertainty in quadrature. The reported
+error of the minute index contributes only if that index supplied the start.
+
 By default, loading fails if any of the seven model files is missing. To keep issuing forecasts during
 a missing-file outage, call `S.load_storm_model(folder; on_missing=:equation)`. This option logs a
 warning naming the absent files and uses only the built-in equations. Check `f.identity` for

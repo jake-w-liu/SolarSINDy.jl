@@ -181,9 +181,13 @@ end
 const OLD_LEVEL_NT, OLD_LEVEL_HOURS, UNSEEN_WIND_NT, NO_LEVEL_NT = 4.2, 3.0, 1.6, 8.0
 "The same for a start value that is `hours` hours old, when the wind of `unseen` of these hours is not known either. Only the ranges without trees need it, the trained ones see the ages of the data."
 old_level_error(hours::Real, unseen::Real) = hypot(OLD_LEVEL_NT * sqrt(1 - exp(-hours / OLD_LEVEL_HOURS)), UNSEEN_WIND_NT * unseen)
-function old_level_error(s::IssueState)
-    field, _, index, dst = data_ages(s.issue, s.known); isfinite(s.storm.level) || (index = AGE_LIMIT_BINS); steps = min(index, dst)
-    steps <= CARRY_LIMIT_STEPS || return NO_LEVEL_NT          # no level of the last day: the wind alone gave the start value
+# newest_known has already discarded missing hourly values. The age model
+# was fitted with report times, but eligibility uses the center of the hour.
+start_source(s::IssueState) = first(level_source(s.issue, s.known, s.storm, s.known.hour != NO_HOUR))
+function old_level_error(s::IssueState, source::Symbol=start_source(s))
+    source === :wind && return NO_LEVEL_NT
+    field, _, index, dst = data_ages(s.issue, s.known)
+    steps = isfinite(s.storm.level) ? min(index, dst) : dst
     return old_level_error(steps / 12, min(steps, field) / 12)
 end
 
@@ -350,8 +354,13 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     clamp!(value, LOWEST_DST_NT, HIGHEST_DST_NT)
     value[end] = min(value[end], minimum(view(value, 1:FORECAST_HOURS)))
     low = similar(value); middle = similar(value); high = similar(value); odds = zeros(length(STORM_LEVELS_NT), TARGET_COUNT); distributions = Vector{ErrorDistribution}(undef, TARGET_COUNT)
-    uncertain = isfinite(s.storm.level) ? unlearned_level_error(s.known) : 0.0
-    isempty(m.quantiles) && (uncertain = hypot(uncertain, old_level_error(s)))
+    if isempty(m.quantiles)
+        source = start_source(s)
+        station = source === :index ? unlearned_level_error(s.known) : 0.0
+        uncertain = hypot(station, old_level_error(s, source))
+    else
+        uncertain = isfinite(s.storm.level) ? unlearned_level_error(s.known) : 0.0
+    end
     ages = elapsed_minutes(s.issue, s.known)
     use_lag = dst_lag && !isempty(m.quantiles)
     for k in 1:TARGET_COUNT
