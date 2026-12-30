@@ -24,6 +24,7 @@ include("core_runs.jl")
 include("zero_level.jl")
 include("second_equation.jl")
 include("issue_state.jl")
+include("outage_speed.jl")
 include("trees.jl")
 include("distribution.jl")
 include("station_model.jl")
@@ -50,6 +51,7 @@ if Base.generating_output()
 end
 
 export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast
+export forecast_outage_speed
 export StationModel, load_station_model, GroundModel, load_ground_model
 export load_storm_model, equation_only_model, forecast, STORM_LEVELS_NT, RangeControl, range_widths, learn!
 

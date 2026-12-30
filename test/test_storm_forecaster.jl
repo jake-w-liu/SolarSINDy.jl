@@ -1044,6 +1044,63 @@ end
     end
 end
 
+@testset "Seven hourly wind speeds when plasma has stopped" begin
+    t = 32*1440
+    stop = t÷5 - 27*288
+    h = constant_history(days=36)
+    h.v[stop-71:stop+84] .= 500.
+    window = SF.WindWindow()
+    k = SF.known_at(t;plasma_delay=48*60)
+    predict() = SF.forecast_outage_speed(h,t;known=k,window)
+    a = predict()
+    @test a.issue == h.origin + Minute(t)
+    @test a.field_age == 5 && a.plasma_age == 2880
+    # Constant weak field and a last speed of 400 km/s. The six speeds
+    # end one five-minute bin before issue and decay at two different rates.
+    base = sum(420 - 20exp(-j/720) - 26*(1-exp(-j/144)) for j in 570:575)/6
+    @test a.baseline ≈ base
+    @test all(x -> x ≈ .75base + .25*500, a.hourly)
+    @test all(==(:rotation),a.source)
+    h.v[k.plasma+1:end] .= 1800.
+    h.b[k.field+1:end] .= 110.
+    h.bz[k.field+1:end] .= -100.
+    @test predict() == a
+    h.v[k.plasma+1:end] .= NaN
+    @test SF.forecast_outage_speed(h,t) == a
+    # Exactly 44 out of 72 readings meet the 60% requirement.
+    h.v[stop-59:stop+12] .= NaN
+    h.v[stop-59:stop-17] .= 500.
+    @test predict().source[1] === :insufficient_history
+    h.v[stop-16] = 500.
+    @test predict().source[1] === :rotation
+    # An unavailable rotation, or a blend crossing the speed threshold,
+    # leaves the baseline unchanged. Check both crossing directions.
+    hidden = SF.known_at(t;plasma_delay=28*1440)
+    blind = SF.forecast_outage_speed(h,t;known=hidden)
+    @test isnothing(blind.plasma_age)
+    @test all(==(:insufficient_history),blind.source)
+    @test all(==(blind.baseline),blind.hourly)
+    h.v[stop-71:stop+84] .= 1600.
+    high = predict()
+    @test high.baseline < 600 && all(==(:threshold),high.source)
+    @test all(==(high.baseline),high.hourly)
+    h.v[k.plasma] = 900.
+    h.v[stop-71:stop+84] .= 250.
+    low = predict()
+    @test low.baseline >= 600 && all(==(:threshold),low.source)
+    @test all(==(low.baseline),low.hourly)
+    h.v[k.plasma+1] = 400.
+    @test isnothing(SF.forecast_outage_speed(h,t))
+    @test isnothing(SF.forecast_outage_speed(h,t;known=SF.known_at(t;wind_delay=15,plasma_delay=2880)))
+    h.b[k.field-11:k.field] .= NaN
+    @test isnothing(predict())
+    @test_throws ArgumentError SF.forecast_outage_speed(h,t+1)
+    @test_throws ArgumentError SF.forecast_outage_speed(h,-5)
+    short = constant_history()
+    f = SF.forecast_outage_speed(short,18*1440;known=SF.known_at(18*1440;plasma_delay=96*60))
+    @test all(==(:insufficient_history),f.source)
+end
+
 @testset "Wind-only initialization when both ground indices are missing" begin
     t = 18*1440
     q = Q0

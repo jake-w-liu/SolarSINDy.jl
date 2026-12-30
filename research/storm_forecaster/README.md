@@ -642,6 +642,36 @@ The two checks cover the selected data view and period. They do not authorize de
   or more pairs. Check for complete, ordered intervals and a lower mean interval score than
   both stored mixtures on the paired hours.
 
+### Solar-wind speed during a long plasma outage
+
+Run the comparison on the existing archive and real-time wind stores.
+
+```sh
+julia --startup-file=no --project="$F/native" "$F/test/check_outage_speed.jl"
+```
+
+At 00 and 12 UTC, hide the last 48, 96 or 168 hours of plasma. Compare
+`forecast_outage_speed` with holding its current half-hour speed estimate
+fixed. Both estimates use the same magnetic field. Require at least nine
+observations per target hour and pair all seven hours. The report counts
+issues without adequate magnetic data separately from incomplete targets.
+The 95% intervals resample paired 35-day blocks 10,000 times.
+
+Development RMSE in km/s for 2014–2019 is pooled across the seven leads.
+Each delay uses 4,188 issues as received and 3,154 in the archive.
+
+| Missing plasma | Held estimate, received | Rotation blend, received | Held estimate, archive | Rotation blend, archive |
+|---|---:|---:|---:|---:|
+| 48 h | 73.06 | 68.36 | 73.94 | 69.27 |
+| 96 h | 81.60 | 74.35 | 83.40 | 76.25 |
+| 168 h | 85.75 | 77.42 | 87.14 | 78.96 |
+
+The blend reduced speed error at each lead in each view, including
+the earlier comparisons through 2013. It preserves the original 600 km/s
+class and therefore cannot recover missed crossings. Feeding a speed
+adjustment into the Dst model gave mixed results. This comparison is
+separate from the strict Dst outage check.
+
 ### Check outage performance
 
 The `outages` and `assess` commands exit nonzero on a failed comparison after

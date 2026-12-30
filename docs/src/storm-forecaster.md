@@ -267,6 +267,34 @@ The central interval, median and the corresponding ranges for the lowest hour ca
 change. The option is off by default. A fitted model records `+dst-lag` in the
 forecast identity when the option is enabled.
 
+### Wind speed during a long plasma outage
+
+`forecast_outage_speed` gives seven hourly mean speeds at L1. It runs
+separately from the Dst forecast. It requires a magnetic field no more than
+ten minutes old, enough recent total-field measurements and a plasma gap
+of at least 48 hours. Supply the same history and data cutoffs as for Dst.
+
+```julia
+S = SolarSINDy.StormForecaster
+k = S.known_at(t; plasma_delay=48*60)  # simulate a two-day plasma outage
+wind = S.forecast_outage_speed(h,t; known=k)
+if !isnothing(wind)
+    @show wind.hourly wind.source
+end
+```
+
+The baseline holds the current speed estimate constant. Each hour gets
+one quarter of its estimate from the preceding solar rotation when at
+least 44 of the 72 five-minute speeds in its six-hour window are available.
+The window ends 27 days before the target hour ends. The original receipt
+cutoff applies even to those older measurements. To preserve the baseline
+classification at 600 km/s, the forecast retains the baseline whenever
+the blend would cross that threshold. See the per-hour source flags.
+
+This experimental comparison covers simulated plasma gaps. It gives
+no independent alert at 600 km/s. The wind-speed estimate has not been
+validated as a replacement input to the storm equations.
+
 ### API reference
 
 ```@docs
@@ -283,6 +311,7 @@ SolarSINDy.StormForecaster.GroundModel
 SolarSINDy.StormForecaster.load_ground_model
 SolarSINDy.StormForecaster.equation_only_model
 SolarSINDy.StormForecaster.forecast
+SolarSINDy.StormForecaster.forecast_outage_speed
 SolarSINDy.StormForecaster.StormForecast
 SolarSINDy.StormForecaster.STORM_LEVELS_NT
 SolarSINDy.StormForecaster.chance_of_lowest
