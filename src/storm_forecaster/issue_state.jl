@@ -81,8 +81,8 @@ end
 Start value [nT] for the time of issue. An older level is carried forward by the equation with the wind that has arrived since.
 Without any level of the last day the wind of the last day alone gives the start value.
 """
-function start_level(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, limits::KnownUntil, now::PresentWind, zero::ZeroLevel, issue::Int, known::KnownUntil, storm::StormLevel; fitted_inputs::Bool=false)
-    level, steps = newest_level(h, issue, known, storm); steps == 0 && return level
+function start_level(ws::Workspace, q::StormEquation, wind_run::WindRun, limits::KnownUntil, now::PresentWind, zero::ZeroLevel, issue::Int, level::Float64, steps::Integer; fitted_inputs::Bool=false)
+    steps == 0 && return level
     if !isfinite(level)
         # Existing trees and their replay tables were trained with the pressure
         # at issue. Keep their input convention isolated from the physical fallback.
@@ -110,11 +110,12 @@ function prepare!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::Wi
                         clamp(limits.index, 0, latest), min(limits.hour, fld(issue, 60) - 1), limits.level_error)
     known = newest_known(h, limits, issue); fill_window!(ws.window, h, known)
     now = PresentWind(ws.window, known, Int(issue)); storm = storm_level(h, known)
-    # A ground reading can be too old to initialize a storm and still
-    # inform the quiet baseline. Age those samples relative to the issue.
-    anchor = !fitted_inputs && known.hour == NO_HOUR ? fld(issue,60)-1 : known.hour
+    measured, steps = newest_level(h, issue, known, storm)
+    # Without a usable start, age the quiet baseline from issue throughout
+    # the outage. The five-day reporting cutoff must not reset the window.
+    anchor = !fitted_inputs && !isfinite(measured) ? fld(issue, 60) - 1 : known.hour
     zero = zero_level!(ws.moments, h, wind_run, limits, anchor)
-    level = start_level(ws, h, q, wind_run, limits, now, zero, Int(issue), known, storm; fitted_inputs)
+    level = start_level(ws, q, wind_run, limits, now, zero, Int(issue), measured, steps; fitted_inputs)
     clock = ClockInputs(h.origin + Minute(issue))
     ws.wind_inputs.count = 0
     size = wind_inputs!(ws.wind_inputs, ws.window, clock)

@@ -1110,6 +1110,24 @@ end
     end
     fit = SF.equation_only_model(Q0)
     wr = SF.WindRun(Q0,h)
+    # The five-day reporting cutoff must not reset the clock of the fit.
+    # Once the forecast runs on wind alone, the window always ends at issue.
+    for age in (24,48,118,119,120,121), offset in (0,59)
+        instant = t + offset
+        k = SF.known_at(instant;index_delay=10*1440,dst_delay_hours=age)
+        state = SF.prepare!(SF.Workspace(),h,Q0,wr,instant,k;fitted_inputs=false)
+        @test (state.known.hour == SF.NO_HOUR) == (age >= 120)
+        expected = SF.zero_level!(zeros(5,6),h,wr,k,t÷60-1)
+        @test state.zero == expected
+        point = SF.forecast(fit,h,instant;known=k,wind_run=wr)
+        @test point.level ≈ 2 + SF.zero_at(expected,instant) atol=1e-10
+        earlier = SF.StormHistory(h,copy(h.dst))
+        earlier.dst[1:4*24] .= -240.
+        @test same(point,SF.forecast(fit,earlier,instant;known=k,wind_run=wr))
+        # The trained path must reproduce the clock used by the saved tables.
+        trained_state = SF.prepare!(SF.Workspace(),h,Q0,wr,instant,k)
+        @test trained_state.zero == SF.zero_level!(zeros(5,6),h,wr,k,trained_state.known.hour)
+    end
     limit = SF.known_at(t;index_delay=10*1440,dst_delay_hours=240)
     s = SF.prepare!(SF.Workspace(),h,Q0,wr,t,limit;fitted_inputs=false)
     @test s.known.hour == SF.NO_HOUR && s.zero.hours > 0

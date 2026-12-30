@@ -134,10 +134,11 @@ If neither ground index supplies a level from the last day, the equation-only
 forecast runs the preceding 24 hours of wind. It starts with zero fast current,
 the slow current from the earlier wind and the pressure at the start of that
 window. This keeps a change in pressure alone from creating a decaying storm.
-When Dst has been missing for five days or more, older hourly values can still
-inform the quiet baseline. Only values already received within the two weeks
-before issue count. Their weights decay with age. They never initialize the
-storm itself. Fitted models retain their training conventions for both steps.
+Older hourly values can still inform the quiet baseline. Throughout a wind-only
+start, the fit uses observations already received within the two weeks before
+issue. Their weights decay with age from issue, even as the reported age of
+the last Dst reading reaches the five-day cutoff. These values never initialize
+the storm itself. Fitted models retain their training conventions for both steps.
 
 By default, loading fails if any of the seven model files is missing. To keep issuing forecasts during
 a missing-file outage, call `S.load_storm_model(folder; on_missing=:equation)`. This option logs a
