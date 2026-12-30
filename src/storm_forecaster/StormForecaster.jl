@@ -48,6 +48,12 @@ if Base.generating_output()
                     NamedTuple{(:known,:window,:extended_memory),Tuple{KnownUntil,WindWindow,Bool}})
         precompile(Core.kwcall, (options, typeof(forecast_outage_speed), StormHistory, Int))
     end
+    precompile(forecast_if_current, (StormModel, StormHistory, Int))
+    for options in (NamedTuple{(:known,),Tuple{KnownUntil}},
+                    NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}},
+                    NamedTuple{(:known,:wind_run,:workspace,:index_gap),Tuple{KnownUntil,WindRun,Workspace,Bool}})
+        precompile(Core.kwcall, (options, typeof(forecast_if_current), StormModel, StormHistory, Int))
+    end
     let args = (typeof(forecast), StormModel, StormHistory, Int)
         precompile(forecast, (StormModel, StormHistory, Int))
         for options in (NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}},
@@ -60,7 +66,7 @@ if Base.generating_output()
 end
 
 export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast
-export forecast_outage_speed
+export forecast_if_current, forecast_outage_speed
 export StationModel, load_station_model, GroundModel, load_ground_model
 export load_storm_model, equation_only_model, forecast, STORM_LEVELS_NT, RangeControl, range_widths, learn!
 

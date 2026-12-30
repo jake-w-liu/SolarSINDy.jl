@@ -194,6 +194,33 @@ in every outage and between-hour comparison. It returns a failing exit status fo
 loss, a failed coverage check or a missing required comparison at any of the seven hours.
 Keep its totals separate from the study totals printed by `outages` and `assess`.
 
+### Test a gap in the minute index
+
+Add `--index-gap` to a development replay in `default` or `recovery` mode.
+For a paired comparison, run the following from the same environment.
+Use the chronological fit and then the fit that excludes storms reaching
+−200 nT. Replace `ext200` with the local name of that fit.
+
+```sh
+julia --project="$F/native" "$F/test/check_index_gap.jl" norm
+julia --project="$F/native" "$F/test/check_index_gap.jl" ext200
+```
+
+The Julia check compares hour six with and without the option, including
+all unchanged forecasts. It reports the best reference and resamples
+paired weeks 5,000 times. For forecasts starting at or below −50 nT in
+the received view, the chronological comparison improved from 22.420 to
+22.204 nT over 51 forecasts. The separate storm exclusion test worsened
+from 50.811 to 50.825 nT over 22 forecasts. Both results come from
+development data. Keep the option off for a sealed evaluation.
+
+The correction uses the differences between point forecasts and the
+equation at hours five through seven. To reproduce the eligibility limits
+and threshold checks, see `index_gap_point!` in `src/storm_forecaster/forecaster.jl`.
+The full outage check still scores all scheduled forecasts, including
+those for which the live function `forecast_if_current` would return
+`nothing`.
+
 ### Check the first forecast after loading
 
 Run this check in a fresh Julia process with the package environment

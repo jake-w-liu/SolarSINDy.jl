@@ -127,6 +127,17 @@ julia> size(f.odds)                                  # -50, -100, -200, -300 nT 
 (4, 8)
 ```
 
+For live use, call `S.forecast_if_current(model, h, t; known=k)`. This
+requires a magnetic-field measurement (Bz), an hourly Dst observation or
+a minute index on the Dst scale within the last six hours. The limit
+includes exactly 360 minutes. Supply the actual receipt cutoffs in `k`.
+A recent plasma reading alone is insufficient. If the result is `nothing`,
+show that the forecast is unavailable. Never turn that result into a
+quiet reading or a zero probability.
+
+The lower-level `forecast` function still computes estimates for longer
+gaps so that tests can measure errors across the entire outage record.
+
 The trained model is loaded with `S.load_storm_model("deploy/storm_forecaster")`. The equation alone needs no files. The trained ranges know how old the data are. The equation alone has a simpler rule: its ranges
 grow with the age of the storm level, and with the hours for which the wind is missing as well.
 
@@ -151,6 +162,29 @@ warning naming the absent files and uses only the built-in equations. Check `f.i
 `"storm-equation"` and keep these forecasts separate when evaluating the trained model. Restore the
 complete folder and reload to resume trained forecasts. A malformed checksum list or a checksum
 mismatch in a present file still stops loading.
+
+### Sixth hour without a minute index
+
+To test the fitted Dst forecast when the minute index is missing, pass
+`index_gap=true` to `forecast_if_current` or `forecast`. The option is
+off by default. It requires a storm level of −50 nT or lower, a minute
+index age of at least five days, an hourly Dst reading 65 to under 125
+minutes old and newer measurements of both the field and the plasma.
+
+At each hour let the correction be the point forecast minus the equation
+forecast. The new sixth-hour estimate adds a weighted mean of the
+corrections at hours five, six and seven to the equation at hour six.
+The weights are ¼, ½ and ¼. This keeps the equation's response to a
+sudden change in the wind. If the result would cross a storm threshold,
+the original point stays in place. The seven-hour minimum can fall.
+The other hourly points, ranges and warning probabilities stay fixed.
+
+This is a development option. For 51 storm starts with the minute index
+removed from the 2014–2019 received data, the sixth-hour root mean square
+error fell from 22.420 to 22.204 nT. The best reference scored 22.345 nT.
+For the eight forecasts with an observed sixth-hour Dst at or below
+−100 nT, the revised error of 49.188 nT still exceeded the reference
+error of 46.664 nT. The two groups can overlap.
 
 ### Station forecasts during a wind outage
 
@@ -321,6 +355,7 @@ SolarSINDy.StormForecaster.GroundModel
 SolarSINDy.StormForecaster.load_ground_model
 SolarSINDy.StormForecaster.equation_only_model
 SolarSINDy.StormForecaster.forecast
+SolarSINDy.StormForecaster.forecast_if_current
 SolarSINDy.StormForecaster.forecast_outage_speed
 SolarSINDy.StormForecaster.StormForecast
 SolarSINDy.StormForecaster.STORM_LEVELS_NT

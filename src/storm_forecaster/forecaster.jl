@@ -260,8 +260,27 @@ function dst_lag_distribution(d::ErrorDistribution, lag::Integer, offset, mean_o
     return ErrorDistribution(d.scores, revised, d.tail; lower_slope=d.lower_slope)
 end
 
+# A missing minute index leaves the last completed Dst measurement as
+# the start. The received hourly series becomes final 125 minutes after
+# the start of an hour, or 65 minutes after its end.
+function index_gap_point!(point, equation, level, ages)
+    field, plasma, index, dst = ages
+    index >= STEP_MINUTES * AGE_LIMIT_BINS && 65 <= dst < 125 &&
+        max(field,plasma) < dst && Float32(level) <= -50f0 || return false
+    # Smooth the correction only. Keep the sixth hour's physical response
+    # even when it bends sharply between the two neighbouring forecasts.
+    residual(h) = point[h] - equation[h]
+    candidate = point[6] + (residual(5) - 2 * residual(6) + residual(7)) / 4
+    isfinite(candidate) || return false
+    candidate = clamp(candidate, LOWEST_DST_NT, HIGHEST_DST_NT)
+    (candidate == point[6] || changes_storm_class(point[6],candidate)) && return false
+    point[6] = candidate
+    point[8] = min(point[8],candidate)
+    return true
+end
+
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
@@ -305,6 +324,15 @@ This two-hour option preserves the storm threshold classifications at both hours
 fit changes the ranges or probabilities. Use the fit only from its first
 eligible UTC issue.
 
+With `index_gap=true`, a fitted model can smooth its sixth-hour point
+correction during a minute-index outage. This requires a starting level at
+or below −50 nT, no minute index in five days, an hourly Dst age of at
+least 65 and less than 125 minutes, and newer field and plasma readings.
+The correction at hour six takes weights 1/4, 1/2 and 1/4 on the differences
+between points and the storm equation at hours five to seven. It never
+crosses a storm threshold. The expected minimum may fall. Intervals and
+probabilities stay fixed. This is an experimental development option.
+
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. The optional `--carry` fit also updates
 the second hour for starts at or below −50 nT if its storm classification stays the same.
@@ -315,16 +343,48 @@ or station errors outside (0, 18.541033] nT at training precision disable the re
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing)
+                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known; fitted_inputs=!isempty(m.corrections))
     predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response, ground_model)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response, ground_model, index_gap)
+end
+
+const CURRENT_LIMIT_MINUTES = 6 * 60
+
+"""
+    forecast_if_current(model, history, issue; known=known_at(issue), kwargs...)
+
+Return a [`StormForecast`](@ref) only if at least one usable observation is
+at most six hours old. Otherwise return `nothing`, meaning that no forecast
+should be issued. Missing data and a quiet forecast have different meanings.
+
+Use the end of the newest available Bz bin, the end of the last reported
+Dst hour, or the newest minute index bin if the index can be placed on the
+Dst scale. Plasma alone cannot supply a storm level. As in [`forecast`](@ref),
+`issue` is in minutes from the history origin and `known` limits receipts.
+All remaining keywords go to `forecast` when a forecast can be issued.
+"""
+function forecast_if_current(m::StormModel, h::StormHistory, issue::Integer;
+                             known::KnownUntil=known_at(issue), kwargs...)
+    0 <= issue <= typemax(Int) || throw(ArgumentError("issue must be a nonnegative minute"))
+    check_history_shape(h)
+    t = Int(issue)
+    k = newest_known(h, known, t)
+    earliest = t - CURRENT_LIMIT_MINUTES
+    # The missing-bin marker is zero, which might itself lie in the last six hours.
+    usable = (k.field != NO_DATA && STEP_MINUTES * k.field >= earliest) ||
+             (k.hour != NO_HOUR && 60 * (k.hour + 1) >= earliest) ||
+             (k.index != NO_DATA && STEP_MINUTES * k.index >= earliest &&
+              isfinite(storm_level(h,k).level))
+    usable || return nothing
+    # The quiet-level fit also needs older observations inside the original limits.
+    return forecast(m, h, t; known, kwargs...)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing)
+                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false)
     length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
@@ -428,6 +488,10 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     end
     use_lag && (identity *= "+dst-lag")
     response && (identity *= "+station-response")
+    if index_gap && !isempty(m.corrections)
+        index_gap_point!(value,equation,s.level,ages)
+        identity *= "+index-gap"
+    end
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
 end
 

@@ -326,6 +326,96 @@ end
     @test SF.rolling_hour(h, issue) == s.dst[24*38] && isapprox(SF.rolling_hour(h, issue + 30), sum(s.index[j-5:j+6]) / 12 - 4; atol=0.05)
 end
 
+@testset "Sixth-hour correction without a recent minute index" begin
+    # Corrections at hours 5, 6 and 7 are -6, +2 and -2 nT, respectively.
+    # A 1:2:1 weighted mean gives -1 nT. Keep the pressure-driven bend
+    # of the equation at hour six.
+    p = [-65.,-66.,-67.,-68.,-70.,-78.,-74.,-79.]
+    eq = [-66.,-67.,-68.,-69.,-64.,-80.,-72.]
+    ages = (5,5,7200,65)
+    f(a;level=-50.,base=p,run=eq) = begin
+        v = copy(base)
+        applied = SF.index_gap_point!(v,run,level,a)
+        applied, v
+    end
+    expected = [-65.,-66.,-67.,-68.,-70.,-81.,-74.,-81.]
+    @test f(ages) == (true,expected)
+    @test f((123,5,7200,124)) == (true,expected)
+    @test f(ages;level=nextfloat(-50f0)) == (false,p)
+    for a in ((5,5,7199,65),(5,5,7200,64),(5,5,7200,125),
+              (65,5,7200,65),(5,65,7200,65),(5,5,7200,7200))
+        @test f(a) == (false,p)
+    end
+    @test f(ages;run=p[1:7].+2) == (false,p) # a constant correction stays fixed
+    @test f(ages;run=[eq[1:6]; NaN]) == (false,p)
+    for limit in SF.STORM_LEVELS_NT, side in (-1,1)
+        x = fill(limit+side,8)
+        curve = copy(x[1:7])
+        curve[5] += 8side
+        @test f(ages;base=x,run=curve) == (false,x)
+    end
+    deeper = [p[1:7];-93.]
+    @test f(ages;base=deeper) == (true,[expected[1:7];-93.])
+end
+
+@testset "Issuing forecasts within six hours of a usable observation" begin
+    n = 288 * 20
+    t = 5n
+    hour = n ÷ 12 - 1
+    columns = [fill(x,n) for x in (1.,2.,-12.,13.,720.,4.,1e5,2.7,-115.)]
+    h = SF.StormHistory(DateTime(2013),columns...,0,fill(-110.,hour+1))
+    none = SF.KnownUntil(0,0,0,SF.NO_HOUR)
+    for m in (SF.equation_only_model(), SF.load_storm_model(joinpath(@__DIR__, "..", "deploy", "storm_forecaster")))
+        wind_run = SF.WindRun(m.equation,h)
+        workspace = SF.Workspace()
+        issue(at,k) = SF.forecast_if_current(m,h,at;known=k,wind_run,workspace)
+        @test isnothing(issue(0,none)) # bin zero means no observation
+        @test isnothing(issue(t,none))
+        @test isnothing(issue(t,SF.KnownUntil(0,n,0,SF.NO_HOUR))) # plasma alone
+        @test isnothing(issue(t,SF.KnownUntil(0,0,n,SF.NO_HOUR))) # no offset to Dst
+        @test isnothing(issue(t,SF.KnownUntil(n-73,n,n-73,hour-7)))
+        # Each of Bz, Dst and an index on the Dst scale suffices on its own.
+        for k in (SF.KnownUntil(n-72,0,0,SF.NO_HOUR),
+                  SF.KnownUntil(0,0,0,hour-6),
+                  SF.KnownUntil(0,0,n-72,hour-7))
+            @test same(issue(t,k),SF.forecast(m,h,t;known=k,wind_run))
+            @test isnothing(issue(t+1,k))
+        end
+        @test same(SF.forecast_if_current(m,h,t;wind_run,plasma_recovery=true),
+                   SF.forecast(m,h,t;wind_run,plasma_recovery=true))
+        # Hourly Dst ended 65 minutes ago. Without a minute index only
+        # the fitted forecast should smooth its sixth-hour correction.
+        gap = SF.KnownUntil(n,n,0,hour-1)
+        a = issue(t+5,gap)
+        b = SF.forecast_if_current(m,h,t+5;known=gap,wind_run,workspace,index_gap=true)
+        @test a.ages == b.ages == (5,5,7200,65)
+        if isempty(m.corrections)
+            @test same(a,b)
+        else
+            r = a.hourly .- a.equation
+            @test b.hourly[6] ≈ a.equation[6] + (r[5]+2r[6]+r[7])/4
+            @test b.hourly[6] != a.hourly[6]
+            @test b.identity == a.identity * "+index-gap"
+            @test b.hourly[[1:5;7]] == a.hourly[[1:5;7]]
+            @test b.lowest == min(a.lowest,b.hourly[6])
+            @test a.equation == b.equation && a.odds == b.odds
+            @test a.low == b.low && a.median == b.median && a.high == b.high
+            @test content(a.distributions) == content(b.distributions)
+        end
+        @test_throws ArgumentError SF.forecast_if_current(m,h,-5)
+        @test_throws ArgumentError SF.forecast_if_current(m,h,t;wind_run,widths=zeros(8))
+    end
+    # Missing values and physical rejections take precedence over receipt timestamps.
+    h.bz[n-72:end] .= NaN
+    h.index[n-72:end] .= Inf
+    h.dst[end-6:end] .= NaN
+    m = SF.equation_only_model()
+    @test isnothing(SF.forecast_if_current(m,h,t))
+    h.bz[n-72] = -5.
+    @test !isnothing(SF.forecast_if_current(m,h,t))
+    @test isnothing(SF.forecast_if_current(m,h,t+1))
+end
+
 @testset "An issue cannot see the end of an outage in a later bin" begin
     issue = 38 * 1440 + 3
     last = issue ÷ 5

@@ -8,17 +8,19 @@ const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","h
 # hours. It cannot supply an uninterrupted history of forecast residuals.
 clock_history(spec, enabled) = enabled && !held(spec)
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
         error("use station response only with default or recovery")
+    index_gap && !(mode in (:default,:recovery)) &&
+        error("use the minute-index correction only with default or recovery")
     ground = !isnothing(ground_model)
     ground && !(view==0 && mode in (:default,:recovery)) &&
         error("use the ground fit only with archive default or recovery")
     ground && !isnothing(ground_model.activity) && !plasma_relaxation &&
         error("second-hour ground model requires plasma relaxation")
-    (ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
+    (ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
@@ -118,6 +120,11 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         h = stored_history()
         for j in eachindex(r)
             SF.ground_point!(@view(point[:,j]),ground_model,h,issue[j],level[j],error_sd[j],ages[j];plasma_relaxation)
+        end
+    end
+    if index_gap
+        for j in eachindex(r)
+            SF.index_gap_point!(@view(point[:,j]),@view(equation[:,j]),level[j],ages[j])
         end
     end
     # Preserve the original extrapolation of the lowest knot for every
