@@ -30,6 +30,7 @@ include("distribution.jl")
 include("station_model.jl")
 include("ground_model.jl")
 include("plasma_relaxation.jl")
+include("plasma_partition.jl")
 include("forecaster.jl")
 include("range_control.jl")
 

@@ -29,6 +29,39 @@ using .SuperlearnerServingFixture
         @test values == [-10.0]
     end
 
+    @testset "One Kyoto hour has one unambiguous value" begin
+        t = DateTime(2015, 5, 2)
+        row(v, tag=string(t)) = (time_tag=tag, dst=v)
+        fetch_rows(rows) = _fetch_dst(; max_retries=1,
+            fetch_fn=(url; kwargs...) -> HTTP.Response(200, JSON.json(rows)))
+        @test fetch_rows([row(-52), row(-52)]) == ([t], [-52.0])
+        @test fetch_rows(Any[nothing, row(-52, string(t) * "Z"), row(-1, 5), row(true),
+                             row(-77, string(t + Minute(5)))]) == ([t], [-52.0])
+        for values in ([-52.0, -205.0], [-205.0, -52.0])
+            @test_throws ArgumentError fetch_rows(row.(values))
+            @test_throws ArgumentError _dst_lookup([t, t], values)
+        end
+        @test_throws DimensionMismatch _dst_lookup([t, t], [-52.0])
+
+        mktempdir() do dir
+            path = joinpath(dir, "pending.csv")
+            cfg = LiveVerifyConfig(; log_path=path)
+            write_table(path, DataFrame(issue_time_utc=[t - Hour(1)], target_time_utc=[t],
+                pred_dst_nt=[-50.0], pred_dst_ci05_nt=[-62.0], pred_dst_ci95_nt=[-38.0],
+                observation_dst_nt=[missing]))
+            before = read(path)
+            for score in (verify_pending!, refresh_observations!)
+                @test_throws ArgumentError score(cfg; dst_times=[t, t], dst_vals=[-52, -205])
+                @test_throws DimensionMismatch score(cfg; dst_times=[t], dst_vals=Float64[])
+                @test_throws ArgumentError score(cfg; dst_times=[t], dst_vals=[Inf])
+                @test_throws ArgumentError score(cfg; dst_times=[t], dst_vals=[9999])
+                @test_throws ArgumentError score(cfg; dst_times=[t],
+                    dst_fetch_fn=(args...; kwargs...) -> error("unexpected fetch"))
+                @test read(path) == before
+            end
+        end
+    end
+
     @testset "OMNI replay windows preserve independent driver and Dst support" begin
         t0 = DateTime(2026, 1, 1)
         plasma = DataFrame(
@@ -665,6 +698,23 @@ using .SuperlearnerServingFixture
                     healed = _static_stack()
                     @test healed.status == "ok"
                     @test healed.stack.label == STATIC_STACK_SERVED_LABEL
+                    # An in-place write cannot change an already verified model.
+                    # On reload a truncated file must trigger the explicit fallback.
+                    model_file = staged
+                    good = read(model_file)
+                    write(model_file, good[1:8])
+                    @test _static_stack().stack === healed.stack
+                    reset_static_stack!()
+                    invalid = redirect_stderr(devnull) do
+                        _static_stack()
+                    end
+                    @test invalid.stack === nothing
+                    @test invalid.status == "fallback_inertial_sindy:stack_invalid"
+                    write(model_file, good)
+                    @test _static_stack().stack === nothing
+                    # A backwards clock step must not prolong that fallback.
+                    _STATIC_STACK_STATUS_TIME[] += 2 * STATIC_STACK_RETRY_SECONDS
+                    @test _static_stack().status == "ok"
                 end
                 reset_static_stack!()
             end
@@ -1257,6 +1307,23 @@ using .SuperlearnerServingFixture
                     @test _superlearner_served_acted(healed.status)
                     @test healed.artifacts.identity == SUPERLEARNER_SERVED_IDENTITY
                     @test healed.manifest_sha256 == artifacts.manifest_sha256
+                    # An in-place write cannot change an already verified model.
+                    # On reload a truncated file must trigger the explicit fallback.
+                    model_file = joinpath(staged, "manifest.csv")
+                    good = read(model_file)
+                    write(model_file, good[1:8])
+                    @test _superlearner_artifacts().artifacts === healed.artifacts
+                    reset_superlearner_serving!()
+                    invalid = redirect_stderr(devnull) do
+                        _superlearner_artifacts()
+                    end
+                    @test invalid.artifacts === nothing
+                    @test invalid.status == "fallback:deployment_invalid"
+                    write(model_file, good)
+                    @test _superlearner_artifacts().artifacts === nothing
+                    # A backwards clock step must not prolong that fallback.
+                    _SUPERLEARNER_STATUS_TIME[] += 2 * SUPERLEARNER_RETRY_SECONDS
+                    @test _superlearner_artifacts().status == "ok"
                 end
                 reset_superlearner_serving!()
             end
@@ -1323,6 +1390,49 @@ using .SuperlearnerServingFixture
         @test prepared.plasma === plasma
         @test prepared.mag === mag
         @test prepared.dst === dst
+    end
+
+    @testset "UTC must stay ordered across all live input receipts" begin
+        t = DateTime(2015, 6, 5, 15, 30)
+        cfg = LiveVerifyConfig(; model=:sindy_core)
+        clock = Ref(t)
+        prepare(; issue_time=nothing) = prepare_issue_inputs(cfg; issue_time,
+            plasma_fn=() -> (clock[] = t + Hour(2)),
+            mag_fn=() -> (clock[] = t),
+            dst_fn=() -> nothing, utc_clock=() -> clock[])
+        @test_throws ArgumentError prepare()
+        @test prepare(; issue_time=t - Day(1)).issue_time == t - Day(1)
+
+        # The provider timestamps are causal. Retrieval clocks regress while
+        # fetching the magnetometer, before a clean Dst response arrives.
+        tag = string(floor(t, Hour))
+        wind = JSON.json([(; time_tag=string(floor(t, Hour) + Minute(k)), active=true, proton_speed=400.,
+                           proton_density=5., proton_temperature=100_000.) for k in 0:1])
+        mag = JSON.json([(; time_tag=string(floor(t, Hour) + Minute(k)), active=true, bx_gsm=1., by_gsm=2.,
+                          bz_gsm=-3., bt=4.) for k in 0:1])
+        dst = JSON.json([(; time_tag=tag, dst=-12.)])
+        function reply(url; kwargs...)
+            if occursin("wind_1m", url)
+                clock[] = t + Hour(2)
+                return HTTP.Response(200, wind)
+            elseif occursin("mag_1m", url)
+                clock[] = t
+                return HTTP.Response(200, mag)
+            end
+            return HTTP.Response(200, dst)
+        end
+        for capture in (false, true)
+            mktempdir() do dir
+                isolated = _copy_config(cfg; log_path=joinpath(dir, "live.csv"))
+                @test_throws ArgumentError prepare_issue_inputs(isolated;
+                    snapshot_dir=capture ? dir : nothing, http_get=reply, utc_clock=() -> clock[])
+                @test !isfile(isolated.log_path)
+                @test !isdir(joinpath(dir, "issues"))
+                if capture
+                    @test length(readdir(joinpath(dir, "retrievals"))) == 3
+                end
+            end
+        end
     end
 
     @testset "Issue clock follows retrieval and exact upstream evidence survives parsing" begin
@@ -2895,6 +3005,53 @@ using .SuperlearnerServingFixture
         end
     end
 
+    @testset "CLI reports respect the report clock and the actual served center" begin
+        mktempdir() do dir
+            t = DateTime(2015, 5, 2)
+            source = joinpath(dir, "rows.csv")
+            output = joinpath(dir, "report.md")
+            rows = DataFrame(
+                issue_time_utc=[t], latest_dst_time_utc=[t], target_time_utc=[t + Hour(2)],
+                model_version=[OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION],
+                sub_hourly_model_version=[SUPERLEARNER_SERVED_TAIL_VERSION],
+                observation_dst_nt=[-100.0], inertial_sindy_pred_dst_nt=[-5.0],
+                served_pred_dst_nt=[-98.0], served_pred_dst_ci05_nt=[-105.0],
+                served_pred_dst_ci95_nt=[-90.0], pred_dst_nt=[-5.0],
+                pred_dst_ci05_nt=[-15.0], pred_dst_ci95_nt=[5.0],
+            )
+            function report(d, reference=t + Hour(2))
+                write_table(source, d)
+                redirect_stdout(devnull) do
+                    write_live_comparison_report(source, output; reference)
+                end
+                return read(output, String)
+            end
+            @test occursin("Verified rows used across all served identities: 1", report(rows))
+            @test occursin("Invalid verified rows excluded: 1", report(rows, t + Hour(1)))
+            @test occursin("issue follows report time", report(rows, t - Hour(1)))
+            huge = copy(rows)
+            huge.model_step_hours = [1e120]
+            @test !occursin("Comparison by Internal Step", report(huge))
+            broken = copy(rows)
+            broken.latest_dst_time_utc[1] += Hour(1)
+            @test occursin("Invalid verified rows excluded: 1", report(broken))
+            broken = copy(rows)
+            broken.observation_dst_nt[1] = NaN
+            @test occursin("Invalid verified rows excluded: 1", report(broken))
+            for col in (:served_pred_dst_nt, :served_pred_dst_ci05_nt, :served_pred_dst_ci95_nt)
+                incomplete = select(rows, Not(col))
+                result = report(incomplete)
+                @test occursin("Invalid verified rows excluded: 1", result)
+                @test !occursin("| super-learner |", result)
+                @test occursin("Current served identity unavailable", result)
+                pending = copy(rows)
+                pending[!, :observation_dst_nt] = [missing]
+                pending[!, col] = [missing]
+                @test occursin("Invalid pending rows excluded: 1", report(pending))
+            end
+        end
+    end
+
     @testset "C0-3: live report headlines the exact current served identity" begin
         mktempdir() do dir
             log_path = joinpath(dir, "operational_log.csv")
@@ -3720,6 +3877,51 @@ using .SuperlearnerServingFixture
         @test !selection.row.beats_preupgrade
         @test selection.row.beats_persistence
         @test !selection.row.gate_pass
+    end
+
+    @testset "Live ACI uses only targets through the latest causal Kyoto hour" begin
+        mktempdir() do dir
+            log = joinpath(dir, "log.csv")
+            n = 70
+            anchors = DateTime(2015, 3, 1) .+ Hour.(0:n-1)
+            rows = DataFrame(
+                issue_time_utc=anchors .+ Minute(5), latest_dst_time_utc=anchors,
+                target_time_utc=anchors .+ Hour(1), model_step_hours=ones(n),
+                model_version=fill(OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION, n),
+                latest_dst_nt=fill(-10.0, n), inertial_sindy_pred_dst_nt=zeros(n),
+                observation_dst_nt=vcat(fill(-5.0, 40), fill(-90.0, n-40)),
+            )
+            interval(t) = _aci_interval_from_log(log, 0.0, 1; latest_dst_time=t)
+            write_table(log, rows)
+            end_time = last(rows.target_time_utc)
+            full = interval(end_time)
+            @test full !== nothing
+            @test interval(anchors[35]) === nothing
+            earlier = interval(anchors[41])
+            @test earlier == (-5.0, 5.0)
+            @test full != earlier
+            @test interval(end_time) == full
+
+            # A missing or malformed time cannot warm a live checkpoint.
+            for bad in (
+                select(rows, Not(:target_time_utc)),
+                transform(rows, :model_step_hours => ByRow(x -> x + 0.2) => :model_step_hours),
+                transform(rows, :latest_dst_time_utc => identity => :target_time_utc),
+                transform(rows, :latest_dst_time_utc => ByRow(t -> t + Hour(1)) => :latest_dst_time_utc),
+                transform(rows, :target_time_utc => ByRow(t -> t + Hour(1)) => :target_time_utc),
+            )
+                write_table(log, bad)
+                @test interval(end_time) === nothing
+            end
+            write_table(log, rows)
+            @test interval(anchors[41]) == earlier
+            @test interval(end_time) == full
+            state = _read_live_state(log)
+            first(values(state["aci_streams"]))["last_issue_time_utc"] = "invalid"
+            _persist_live_state_after_table_write!(log, state, rows, Int[])
+            @test isempty(_read_live_state(log)["aci_streams"])
+            @test interval(end_time) == full
+        end
     end
 
     @testset "ACI interval: lead-keyed (model_step) and regime-conditional" begin

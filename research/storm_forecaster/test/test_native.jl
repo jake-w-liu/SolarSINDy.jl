@@ -276,6 +276,22 @@ end
     end
 end
 
+@testset "Replay stretches repaired knots about their nominal median" begin
+    for v in (0,1)
+        # The first outcome is inside and the second outside. Space the
+        # clocks so each update has matured before the next forecast.
+        issue = (v==0 ? 60 : 180) .* [1,2,3]
+        d = (;full=1:3, issue, view=v, y=reshape([3.,100.,0.],1,3),
+             gap=ones(1,3), nominal=zeros(7,1,3), error_sd=zeros(3))
+        lo,hi,w = R.interval_replay(d,1)
+        @test w ≈ exp.([0.,-.001,.008])
+        # Tied nominal knots become 0:6, with median 3 and half-width 2.
+        @test lo ≈ 3 .- 2w
+        @test hi ≈ 3 .+ 2w
+        @test all(iszero,d.nominal)
+    end
+end
+
 @testset "Independent tree reader against native LightGBM" begin
     R.check_engine()
     rng = Xoshiro(32)
@@ -692,7 +708,7 @@ end
         g = R.SF.GroundModel(DateTime(2014),n,ones(26),m)
         @test R.write_ground(g,file)==file
         @test R.SF.load_ground_model(file)==g
-        @test R.replay_options(["--ground",file,"--plasma-relaxation"])==(nothing,true,false,false,g,false)
+        @test R.replay_options(["--ground",file,"--plasma-relaxation"])==(nothing,true,false,false,g,false,false)
         content = readlines(file)
         @test first(content)=="DstGround2"
         @test_throws "plasma relaxation" R.replay("absent",2014,2019,0,:default;ground_model=g)
@@ -735,8 +751,8 @@ end
         @test R.write_ground(m,file)==file
         @test R.SF.load_ground_model(file)==m
         @test_throws ErrorException R.write_ground(m,file)
-        @test R.replay_options(["--ground",file])==(nothing,false,false,false,m,false)
-        @test R.replay_options(["--dst-lag","--ground",file,"--station-response"])==(nothing,false,true,true,m,false)
+        @test R.replay_options(["--ground",file])==(nothing,false,false,false,m,false,false)
+        @test R.replay_options(["--dst-lag","--ground",file,"--station-response"])==(nothing,false,true,true,m,false,false)
         @test_throws ErrorException R.replay_options(["--ground"])
         @test_throws ErrorException R.replay_options(["--ground",file,"--ground",file])
         withenv("STORM_ALLOW_POST2019"=>"1") do
@@ -785,18 +801,26 @@ end
             end
         end
         @test_throws ErrorException R.write_station(m,file)
-        @test R.replay_options(String[])==(nothing,false,false,false,nothing,false)
-        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false,false,nothing,false)
-        @test R.replay_options(["--station",file])==(m,false,false,false,nothing,false)
-        @test R.replay_options(["--dst-lag"])==(nothing,false,true,false,nothing,false)
-        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true,false,nothing,false)
+        @test R.replay_options(String[])==(nothing,false,false,false,nothing,false,false)
+        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false,false,nothing,false,false)
+        @test R.replay_options(["--station",file])==(m,false,false,false,nothing,false,false)
+        @test R.replay_options(["--dst-lag"])==(nothing,false,true,false,nothing,false,false)
+        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true,false,nothing,false,false)
         @test_throws ErrorException R.replay_options(["--dst-lag","--dst-lag"])
-        @test R.replay_options(["--station-response"])==(nothing,false,false,true,nothing,false)
-        @test R.replay_options(["--station-response","--dst-lag","--station",file])==(m,false,true,true,nothing,false)
+        @test R.replay_options(["--station-response"])==(nothing,false,false,true,nothing,false,false)
+        @test R.replay_options(["--station-response","--dst-lag","--station",file])==(m,false,true,true,nothing,false,false)
         @test_throws ErrorException R.replay_options(["--station-response","--station-response"])
-        @test R.replay_options(["--index-gap"])==(nothing,false,false,false,nothing,true)
-        @test R.replay_options(["--index-gap","--station",file,"--dst-lag"])==(m,false,true,false,nothing,true)
+        @test R.replay_options(["--index-gap"])==(nothing,false,false,false,nothing,true,false)
+        @test R.replay_options(["--index-gap","--station",file,"--dst-lag"])==(m,false,true,false,nothing,true,false)
         @test_throws ErrorException R.replay_options(["--index-gap","--index-gap"])
+        @test R.replay_options(["--plasma-partition","--plasma-relaxation"]) ==
+              (nothing,true,false,false,nothing,false,true)
+        @test_throws ErrorException R.replay_options(["--plasma-partition","--plasma-partition"])
+        @test_throws ErrorException R.replay("",2014,2019,0,:recovery;plasma_partition=true)
+        for (view,mode) in ((1,:default),(0,:trial),(0,:adaptive),(0,:clock))
+            @test_throws ErrorException R.replay("",2014,2019,view,mode;
+                plasma_partition=true,plasma_relaxation=true)
+        end
         for mode in (:clock,:adaptive,:trial)
             @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;index_gap=true)
         end
@@ -807,7 +831,7 @@ end
             @test_throws "already adjust" R.replay("absent",2014,2019,0,mode;dst_lag=true)
         end
         for args in (["--station",file,"--plasma-relaxation"],["--plasma-relaxation","--station",file])
-            @test R.replay_options(args)==(m,true,false,false,nothing,false)
+            @test R.replay_options(args)==(m,true,false,false,nothing,false,false)
         end
         for args in (["--station"],["--extra"],["--station",file,"--station",file],
                      ["--plasma-relaxation","--plasma-relaxation"])
@@ -838,6 +862,33 @@ end
             @test_throws "sealed" R.fit_station("absent";carry=true)
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;station_model=v2)
         end
+    end
+end
+
+include("check_plasma_partition.jl")
+
+@testset "Calibrate only on the declared partition training rows" begin
+    P = PartitionCheck
+    # Range rows are paired by year, using three distinct 150-tree folds.
+    forest=R.SF.TreeEnsemble("range",Int32.(-(1:450)),Int32[],Float32[],
+        Bool[],Bool[],Int32[],Int32[],repeat(Float32[1,2,3];inner=150),0.)
+    @test [P.held_range(forest,f)(Float32[]) for f in 0:2]==[450.,900.,1350.]
+    @test forest(Float32[])==900.
+    @test_throws ErrorException P.held_range(forest,3)
+    @test_throws ErrorException P.held_range(P.held_range(forest,1),0)
+    @test_throws "through 2013" R.replay("",2013,2019,0,:recovery;plasma_partition=true,plasma_relaxation=true)
+    # The optimum exactly matches each target on a different branch.
+    a = (issue=[P.minute(1996),P.minute(1997)],train=trues(2),y=[-68.,-122.],
+         p=[-70.,-120.],main=[8.,0.],tail=[0.,-64.])
+    @test P.fit(a,1:2)==(best=(.25,4/128),worst=-1.)
+    @test P.fit((;a...,tail=[0.,64.]),1:2).best==(0.,0.)
+    @test P.corrected(-99.,-1.)==-99.
+    @test P.corrected(-100.,-1.)==-101.
+    @test_throws ErrorException P.fit((;a...,train=[true,false]),1:2)
+    @test_throws ErrorException P.fit((;a...,tail=[1.,-64.]),1:2)
+    @test_throws ErrorException P.fit(a,1:1)
+    withenv("HOLD_SCORES"=>"1") do
+        @test_throws "HOLD_SCORES" P.check("absent","absent")
     end
 end
 

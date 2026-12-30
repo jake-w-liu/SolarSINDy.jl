@@ -319,11 +319,22 @@ _audit_pred(row) = _col(row, :inertial_sindy_pred_dst_nt,      :pred_dst_nt)
 _audit_ci05(row) = _col(row, :inertial_sindy_pred_dst_ci05_nt, :pred_dst_ci05_nt)
 _audit_ci95(row) = _col(row, :inertial_sindy_pred_dst_ci95_nt, :pred_dst_ci95_nt)
 
-# Upgraded Operational is the product forecast. The live CSV keeps older product-column
-# names, with fallback to older operational_/pred_* columns for legacy rows.
-_inertial_sindy_pred(row) = (x = _col(row, :served_pred_dst_nt,      :inertial_sindy_pred_dst_nt);      x === missing ? _audit_pred(row) : x)
-_operational_ci05(row) = (x = _col(row, :served_pred_dst_ci05_nt, :inertial_sindy_pred_dst_ci05_nt); x === missing ? _audit_ci05(row) : x)
-_operational_ci95(row) = (x = _col(row, :served_pred_dst_ci95_nt, :inertial_sindy_pred_dst_ci95_nt); x === missing ? _audit_ci95(row) : x)
+# Older logs predate the served product. Once a served product is recorded,
+# a missing component is a damaged forecast. Its audit baseline belongs to
+# another model and cannot fill in the center or either interval endpoint.
+function _served_component(row, name::Symbol, legacy)
+    hasproperty(row, name) && return getproperty(row, name)
+    if hasproperty(row, :served_pred_dst_nt) || hasproperty(row, :served_pred_dst_ci05_nt) ||
+       hasproperty(row, :served_pred_dst_ci95_nt) || hasproperty(row, :superlearner_status) ||
+       hasproperty(row, :static_stack_status) ||
+       !isequal(_rowget(row, :sub_hourly_model_version), PREVIOUS_OPERATIONAL_SERVED_MODEL_VERSION)
+        return missing
+    end
+    return legacy(row)
+end
+_inertial_sindy_pred(row) = _served_component(row, :served_pred_dst_nt, _audit_pred)
+_operational_ci05(row) = _served_component(row, :served_pred_dst_ci05_nt, _audit_ci05)
+_operational_ci95(row) = _served_component(row, :served_pred_dst_ci95_nt, _audit_ci95)
 _rowget(row, name::Symbol) = hasproperty(row, name) ? getproperty(row, name) : missing
 
 function _row_is_current_operational(row)
@@ -527,6 +538,13 @@ function _payload_cycle(df::DataFrame)
     return (cycle=served.newest, superseded=false, stale=_cycle_staleness(served.newest))
 end
 
+# Match the live issuer's six-hour wind ceiling and one-step Dst lag.
+# Earlier logs can carry sub-hour anchors within this window.
+function _valid_input_times(issue, anchor, vintage)
+    return issue isa DateTime && anchor isa DateTime && vintage isa DateTime &&
+           issue - Hour(6) <= vintage <= issue && floor(issue, Hour) - Hour(1) <= anchor <= issue
+end
+
 # Verified rows: a real forecast (target strictly AFTER both the issue time and the last observed Dst — a
 # 0-lead row is not a forecast and is what the locked comparison report excludes), with a FINITE observation
 # and a finite Operational point + band. jnum(obs) rejects NaN/Inf observations that would otherwise reach the
@@ -543,13 +561,14 @@ function _verified_rows_uncached(df::DataFrame)
         tt = _rowget(r, :target_time_utc_dt)
         issue = _rowget(r, :issue_time_utc_dt)
         anchor = _rowget(r, :latest_dst_time_utc_dt)
-        valid_lead = tt isa DateTime && issue isa DateTime && anchor isa DateTime &&
-                     tt > issue && tt > anchor
+        vintage = _rowget(r, :latest_solar_wind_utc_dt)
+        valid_lead = tt isa DateTime && _valid_input_times(issue, anchor, vintage) && tt > issue
+        pred = jnum(_inertial_sindy_pred(r))
         lo = jnum(_operational_ci05(r))
         hi = jnum(_operational_ci95(r))
         keep[i] = _row_is_current_operational(r) && valid_lead &&
                   jnum(_rowget(r, :observation_dst_nt)) !== nothing &&
-                  jnum(_inertial_sindy_pred(r)) !== nothing && lo !== nothing && hi !== nothing && lo <= hi
+                  pred !== nothing && lo !== nothing && hi !== nothing && lo <= pred <= hi
     end
     return view(df, keep, :)
 end
@@ -1045,6 +1064,9 @@ end
 # source while its own status records a fallback would publish an interval nothing calibrated for the
 # center it is drawn around.
 const SUPERLEARNER_INTERVAL_SOURCE = "superlearner_conformal_depth"
+# The live issuer chooses one of these static bands before any ACI or
+# super-learner override. A free-form source cannot establish calibration.
+const _STATIC_INTERVAL_SOURCES = ("conformal", "interval_scale")
 const SUPERLEARNER_STATUS_OK = "ok"
 
 _row_superlearner_acted(row) = (v = _rowget(row, :superlearner_status);
@@ -1063,17 +1085,20 @@ Coherence is checked instead: a row records the super-learner source when, and o
 records that the super-learner stage produced its center, and every remaining row carries the one source the
 batch issued them under. A cycle written before the per-row status existed carries no `superlearner_status`
 column at all, and there the only statement the log can make is the batch one, so those cycles keep
-the original common-source rule."""
+the original common-source rule for sources that predate this stage."""
 function _coherent_interval_sources(cyc::DataFrame)
     hasproperty(cyc, :interval_source) || return false
     sources = String[]
     for r in eachrow(cyc)
         value = _rowget(r, :interval_source)
-        (value isa AbstractString && !isempty(strip(value))) || return false
+        value isa AbstractString || return false
+        value in (_STATIC_INTERVAL_SOURCES..., "aci", SUPERLEARNER_INTERVAL_SOURCE) || return false
         push!(sources, String(value))
     end
     isempty(sources) && return false
-    hasproperty(cyc, :superlearner_status) || return all(isequal(first(sources)), sources)
+    if !hasproperty(cyc, :superlearner_status)
+        return first(sources) != SUPERLEARNER_INTERVAL_SOURCE && all(isequal(first(sources)), sources)
+    end
     batch = String[]
     for (index, r) in enumerate(eachrow(cyc))
         if _row_superlearner_acted(r)
@@ -1165,6 +1190,7 @@ function _valid_live_cycle(cyc::DataFrame)
         lo = jnum(_operational_ci05(r))
         hi = jnum(_operational_ci95(r))
         issue isa DateTime && target isa DateTime || return false
+        _valid_input_times(issue, anchor, vintage) || return false
         target > issue || return false
         target > anchor || return false
         horizon !== nothing && horizon > 0 || return false

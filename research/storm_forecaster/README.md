@@ -572,6 +572,90 @@ reference scored 12.601 nT. The one-, two- and seven-hour comparisons still
 failed. Repeating one storm at several delays does not supply independent events.
 Keep this correction off by default.
 
+### Split the current during a prolonged plasma delay
+
+Use the fixed seventh-hour weights for chronological archive forecasts
+from 2014-01-01 00:00 UTC. They use training data through 2013. The
+forecast API and replay reject earlier use. Add `--plasma-partition` to
+`--plasma-relaxation` in `default` or `recovery`. The corresponding
+`forecast` options are `plasma_partition=true` and `plasma_relaxation=true`.
+In addition to the weak-driving limits above, require a usable ground level,
+zero reported level error and Dst less than one hour old. The adjustment
+leaves the ranges and odds alone. It rejects a change across −50, −100,
+−200 or −300 nT and lowers the minimum if necessary.
+
+Let `Y = level + 11 = F + S` in nT. Use the ten-minute index mean on the
+Dst scale as the level at the end of the latest ground bin. The fast
+and slow components obey `X' = −X/τ − g w b`, where `b = max(−Bz,0)`
+in nT arrives ten five-minute bins after measurement. The pairs `(τ,w)`
+are (3 h, 0.8) and (24 h, 0.2). These time constants and the split of
+the input are modeling choices. For `r = exp(−1/(12τ))`, one step gives
+`X[n+1] = r X[n] − g τ w (1−r) b[n+1]`.
+
+To find the present fast component F and the response g per hour, sum
+the preceding inputs separately for each component as
+`B(k) = τ w (1−r) Σ(r^(j−1) b[1−j], j=1…k)`. Substitution of `S = Y−F`
+in the two recurrences gives a linear observation for each lag k, with
+`a = (r_fast/r_slow)^k`.
+
+```text
+r_fast^k Y[−k] − a Y = (1−a) F + (B_fast(k) + a B_slow(k)) g
+```
+
+Use half-hour lags through six hours. Estimate the earlier level by
+adding the change in the ten-minute index mean to Y. Skip a missing
+mean or a lag missing more than a quarter of its field measurements.
+Count other missing inputs in the fit as zero. Minimize the sum of squared
+residuals plus `(F−Y/2)^2/4 + 100(g−2)^2`, with `Y ≤ F ≤ 0` and `0 ≤ g ≤ 6`.
+The penalty alone gives the solution when no lag qualifies.
+
+Advance from the last ground bin to issue and through seven hours.
+Use measured fields up to their own cutoff. Fill holes with the last
+half-hour mean of b and let this mean decay with a six-hour time constant
+after the cutoff. Average the twelve endpoint pairs during hour seven
+and subtract 11 nT. Give the result a 3/8 share, halved unless O'Brien
+and McPherron with predicted driving agrees on the direction of change.
+When the nominal fifth percentile is at or below −100 nT, use only a
+1/32 share of that percentile with the original point.
+
+Reproduce the weight selection and run the ordinary outage comparison
+with the matching packaged model.
+
+```sh
+julia --project="$F/native" "$F/test/check_plasma_partition.jl" norm "$MODEL_NORM"
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 0 recovery --plasma-relaxation --plasma-partition
+```
+
+The check delays plasma 48 hours at ordinary archive starts of −50 nT
+or lower with fresh field, index and Dst, zero level error and seven
+observations. It retains starts outside the weak-driving gate with
+unchanged points. The point trees and second-opinion fit exclude the
+issue year's fold. The quantile trees separately exclude the corresponding
+paired-year fold. The equation, spread and range scaling use the full training
+period. In three-year periods from 1995 through 2013 and on their pooled
+targets of −100 nT or lower, minimize the worst fractional change in
+squared error. Reject any increase in any period, including its severe
+targets when present. Search shares 0…32 divided by 32 for the projection
+and 0…8 divided by 128 for the lower tail. The check refits the weights
+of this particular rule. Other time constants, cutoffs and comparison
+rules were explored during development.
+
+On 13,678 training issues the error fell from 20.028 to 19.950 nT.
+Fitting the shares on earlier issues with a 176-hour gap also improved
+each of five later training periods beginning in 2001, 2004, 2007, 2010
+and 2013. In 2014–2019 the imposed delays gave 18.258 and 18.246 nT
+on 2,780 issues. These replays reuse storms and informed development.
+On the 34 scheduled starts the seventh-hour error fell from 12.943 to
+12.507 nT. The best reference gave 12.546 nT. Removing one week at a
+time erased the lead over the best remaining reference in eight of
+21 cases. The strict outage test still fails. Keep this option off by
+default.
+
+The fixed shares apply only to the chronological run. For a storm holdout,
+call the check with the holdout run name and its own model folder. With
+the −200 nT holdout the refit on 14,334 training issues selected two
+zero shares. It left all 2,074 delayed test forecasts unchanged.
+
 ### Station response during delays and storms
 
 The additional `station_response=true` option works in the Julia API and in

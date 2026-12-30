@@ -1052,6 +1052,23 @@ tree_file(path, ensembles...) = open(io -> (write(io, "STORMTR1"); foreach(e -> 
         @test_throws ArgumentError one(wrong)
     end
     @test_throws DimensionMismatch m(Float32[1])
+    @test_throws ArgumentError one(changed(5, (-3, -1)))  # duplicate leaf
+    @test_throws ArgumentError one(changed(5, (1, -2)))   # duplicate node
+    too_many = ensemble_bytes("test", 0., 1.)
+    too_many[1 + ncodeunits("test") + 4 + 8 + 1] = 129  # signed child index
+    @test_throws ArgumentError SF.read_ensemble(IOBuffer(too_many))
+    # Detect a short body from the leaf counts, before consuming a node array.
+    truncated = ensemble_bytes("short", 0., tree)
+    pop!(truncated)
+    io = IOBuffer(truncated)
+    @test_throws EOFError SF.read_ensemble(io)
+    @test position(io) == 1 + ncodeunits("short") + 4 + 8 + 1
+    mktemp() do _, stream
+        write(stream, truncated)
+        seekstart(stream)
+        @test_throws EOFError SF.read_ensemble(stream)
+        @test position(stream) == position(io)
+    end
     mktempdir() do folder
         path = joinpath(folder, "x.trees"); e = ensemble_bytes("a", 0, tree)
         tree_file(path, e, ensemble_bytes("b", 1, 2.0)); found = SF.read_tree_file(path); @test sort(collect(keys(found))) == ["a", "b"] && found["b"](Float32[]) == 3
@@ -1247,6 +1264,28 @@ end
     end
 end
 
+@testset "A refresh cannot change the checked model bytes" begin
+    mktempdir() do folder
+        small_model(folder; identity="previous")
+        checked, missing = SF.checked_model_files(folder, :error)
+        @test isempty(missing)
+        @test length(checked) == 6
+        # Replace a deployment between verification and parsing. The first
+        # load must finish using its original snapshot, the next uses the new one.
+        small_model(folder; identity="replacement")
+        @test SF.parse_storm_model!(checked).identity == "previous"
+        @test isempty(checked)
+        @test SF.load_storm_model(folder).identity == "replacement"
+        # All checked bytes must remain usable even if the old paths disappear.
+        snapshot, _ = SF.checked_model_files(folder, :error)
+        for name in keys(snapshot)
+            write(joinpath(folder, name), UInt8[])
+        end
+        @test SF.parse_storm_model!(snapshot).identity == "replacement"
+        @test_throws ArgumentError SF.load_storm_model(folder; on_missing=:equation)
+    end
+end
+
 @testset "Missing storm model files require explicit fallback" begin
     h = history(sample_history())
     issue = 60 * 24 * 37 + 360
@@ -1337,6 +1376,31 @@ end
     for tail in (0.0, 1e-18, 1e-12, 1e-8, 0.2, 1.2), p in (0.001, 0.03, 0.97, 0.999)
         d = SF.ErrorDistribution(scores, [-30.0, 0.0, 10.0], tail)
         @test isapprox(SF.probability_below(d, SF.quantile_of(d, p)), p; atol=1e-8)
+    end
+end
+
+@testset "A fitted width stretches the repaired distribution about its median" begin
+    mktempdir() do folder
+        small_model(folder)
+        m = SF.load_storm_model(folder)
+        dist(w) = SF.error_distribution(m, Float32[], 1, -40., 0., 0., 10., w)
+        # The nominal knot gaps are 30 and 15 nT. The model's minimum
+        # spacing must not shift the median when the requested range is narrow.
+        narrow = dist(1e-4)
+        @test narrow.values ≈ [-35.003, -35., -34.9985]
+        @test SF.quantile_of(narrow, 0.5) == -35.
+        @test_throws ArgumentError dist(1e-25)
+        # Duplicate tree outputs require a spacing repair at nominal width.
+        # RangeControl must then stretch those same repaired gaps.
+        m.quantiles[1, 1] = m.quantiles[1, 2]
+        m.quantiles[1, 3] = m.quantiles[1, 2]
+        nominal = dist(1.)
+        @test nominal.values ≈ [-35., -34.99, -34.98]
+        for width in (exp(-0.5), 1.2, exp(0.9))
+            stretched = dist(width)
+            @test stretched.values[2] == nominal.values[2]
+            @test diff(stretched.values) ≈ width .* diff(nominal.values)
+        end
     end
 end
 
@@ -1891,6 +1955,128 @@ end
         @test SF.forecast(m,h,t;known=normal,plasma_relaxation=true).hourly==SF.forecast(m,h,t;known=normal).hourly
         eqonly=SF.equation_only_model()
         @test same(SF.forecast(eqonly,h,t;known,plasma_relaxation=true),SF.forecast(eqonly,h,t;known))
+    end
+end
+
+@testset "Seventh-hour partition with weak driving" begin
+    valid = (10,1801,10,59)
+    @test SF.use_partition(-50.,prevfloat(2f0),0.,valid)
+    @test !SF.use_partition(-50.,2.,0.,valid)
+    @test !SF.use_partition(nextfloat(-50f0),1.,0.,valid)
+    @test !SF.use_partition(-50.,1.,.01,valid)
+    for ages in ((11,1801,5,0),(0,1800,0,0),(0,1801,11,0),(0,1801,0,60))
+        @test !SF.use_partition(-60.,1.,0.,ages)
+    end
+    # For a unit Hessian, the two coordinates clip independently.
+    @test SF.partition_fit(1.,0.,1.,-25.,2.,-50.) == (-25.,2.)
+    @test SF.partition_fit(1.,0.,1.,-80.,9.,-50.) == (-50.,6.)
+    @test SF.partition_fit(1.,.5,1.,10.,2.,-50.) == (0.,2.)
+    @test_throws ArgumentError SF.partition_fit(1.,2.,1.,0.,0.,-50.)
+
+    h = constant_history() do a
+        a.index .= -86.
+        a.dst .= -80.
+        a.bz .= NaN
+    end
+    # Without input during the fit, the prior puts half the initial
+    # disturbance in each current. A northward field adds no injection.
+    n = 300
+    h.bz[n-9:n] .= 1.
+    level(k) = -11-34.5*(exp(-k/36)+exp(-k/288))
+    projection = sum(k->(level(k-1)+level(k))/24,73:84)
+    @test SF.partition_seventh(h,n,n,-80.,0) ≈ projection rtol=1e-12
+    @test isnothing(SF.partition_seventh(h,80,80,-80.,0))
+    @test_throws ArgumentError SF.partition_seventh(h,n,n+12,-80.,0)
+    # One southward pulse seen at L1 is injected ten bins later. The
+    # driver then returns to zero because the last six bins are northward.
+    h.bz[n-9] = -3.
+    injected(k) = -6*(.8*3*(1-exp(-1/36))*exp(-(k-1)/36) +
+                       .2*24*(1-exp(-1/288))*exp(-(k-1)/288))
+    expected = projection + sum(k->(injected(k-1)+injected(k))/24,73:84)
+    @test SF.partition_seventh(h,n,n,-80.,0) ≈ expected rtol=1e-12
+    @test_throws ArgumentError SF.partition_seventh(h,n,n,-80.,11)
+    # Advance from the end of the freshest ground bin to the issue.
+    # At either field cutoff, a pulse in bin n-9 enters the next step.
+    for (field,age) in ((n,5),(n-1,5),(n+1,10))
+        h.bz[n+1] = 1.
+        steps = age÷5
+        l(k) = level(k)+injected(k)
+        advanced = sum(k->(l(k-1)+l(k))/24,73+steps:84+steps)
+        @test SF.partition_seventh(h,field,n,-80.,age) ≈ advanced rtol=1e-12
+    end
+    h.bz[n-9] = 1.
+    p = fill(-80.,8)
+    # The nominal 5% tail can be used even with no six-hour field history.
+    @test SF.partition_point!(p,h,60,60,-80.,-100.,-90.,5)
+    @test p[7] == -80-20/32
+    p = fill(-80.,8)
+    @test !SF.partition_point!(p,h,60,60,-80.,nextfloat(-100f0),-90.,5)
+    @test p==fill(-80.,8)
+    @test SF.partition_point!(p,h,60,60,-80.,nextfloat(-100.),-90.,5)
+    h.bz[n-9] = 1.
+    for (ref,share) in ((-45.,3/8),(-35.,3/16))
+        p = fill(-40.,8)
+        @test SF.partition_point!(p,h,n,n,-80.,-99.,ref,0)
+        @test p[7] ≈ -40+share*(projection+40)
+        @test p[8]==min(-40.,p[7])
+    end
+    p = fill(-80.,8)
+    @test SF.partition_point!(p,h,n,n,-80.,-100.,-70.,0)
+    @test p[7]==p[8]==-80-20/32
+    for threshold in SF.STORM_LEVELS_NT
+        p = fill(threshold+.1,8)
+        @test !SF.partition_point!(p,h,n,n,-80.,min(-100.,threshold-20),-70.,0)
+        @test p==fill(threshold+.1,8)
+    end
+    @test_throws DimensionMismatch SF.partition_point!(zeros(7),h,n,n,-80.,-100.,-70.,0)
+    @test_throws ArgumentError SF.partition_point!(zeros(8),h,n,n,-80.,NaN,-70.,0)
+
+    mktempdir() do dir
+        small_model(dir)
+        model = SF.load_storm_model(dir)
+        h = constant_history() do a
+            a.index .= -86.
+            a.dst .= -80.
+            a.bz .= 1.
+        end
+        t = 10*1440
+        k = SF.known_at(t;plasma_delay=2880)
+        options = (;known=k,plasma_relaxation=true)
+        @test_throws ArgumentError SF.forecast(model,h,t;known=k,plasma_partition=true)
+        # The fixed shares fit data through 2013. Gate on the issue instant,
+        # not the origin of the history or the end of the forecast.
+        boundary = constant_history(;origin=DateTime(2014)-Day(10)) do a
+            a.index .= -86.
+            a.dst .= -80.
+            a.bz .= 1.
+        end
+        held = (;plasma_relaxation=true,plasma_partition=true)
+        early = SF.known_at(t-5;plasma_delay=2880)
+        @test_throws ArgumentError SF.forecast(model,boundary,t-5;held...,known=early)
+        @test_throws ArgumentError SF.forecast_if_current(model,boundary,t-5;held...,known=early)
+        current = SF.forecast(model,boundary,t;held...,known=k)
+        @test current.time == DateTime(2014)
+        @test endswith(current.identity,"+plasma-partition")
+        ordinary = SF.forecast(model,h,t;options...)
+        f = SF.forecast_if_current(model,h,t;options...,plasma_partition=true)
+        @test f.identity==ordinary.identity*"+plasma-partition"
+        @test f.hourly[1:6]==ordinary.hourly[1:6] && f.hourly[7]!=ordinary.hourly[7]
+        @test f.lowest==min(ordinary.lowest,f.hourly[7])
+        @test f.low==ordinary.low && f.high==ordinary.high && f.odds==ordinary.odds
+        @test !SF.changes_storm_class(f.hourly[7],ordinary.hourly[7])
+        for width in (.5,10.)
+            other = SF.forecast(model,h,t;options...,plasma_partition=true,widths=fill(width,8))
+            @test other.hourly==f.hourly && other.lowest==f.lowest
+        end
+        fallback = SF.equation_only_model()
+        @test same(SF.forecast(fallback,h,t;options...,plasma_partition=true),
+                   SF.forecast(fallback,h,t;options...))
+        h.index[k.index+1:end] .= -230.
+        h.dst[k.hour+2:end] .= 90.
+        h.bz[k.field+1:end] .= -50.
+        h.v[k.plasma+1:end] .= 1700.
+        h.p[k.plasma+1:end] .= 90.
+        @test same(f,SF.forecast(model,h,t;options...,plasma_partition=true))
     end
 end
 

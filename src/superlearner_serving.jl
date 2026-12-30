@@ -711,6 +711,75 @@ end
 "Driver lookup of the shipped analog frame; a record enters only when every channel is finite."
 _superlearner_serving_frame_lookup(frame::DataFrame) = analog_serving_frame_lookup(frame)
 
+# The builder limits the last target, including the seven-hour continuation,
+# to the start of the fold minus the study's 168-hour embargo.
+const _SUPERLEARNER_EMBARGO_HOURS = 168
+
+function _superlearner_serving_calendar(selection, guard, manifest)
+    fold_year = get(selection, "fold_year", nothing)
+    valid_year(y) = y isa Integer && !(y isa Bool) && y > 0
+    valid_year(fold_year) || error("super-learner bundle records no fold year")
+    fold = _superlearner_manifest_row(manifest, "fold", "year")
+    fold !== nothing && fold.count == fold_year ||
+        error("super-learner manifest fold disagrees with the selection record")
+    cutoff = DateTime(String(selection["training_max_target_utc"]))
+    embargo = _SUPERLEARNER_EMBARGO_HOURS
+    floor(cutoff, Hour) == cutoff && cutoff <= DateTime(fold_year, 1, 1) - Hour(embargo) ||
+        error("super-learner training target cutoff $cutoff violates the hourly fold embargo")
+    for record in (selection, guard)
+        get(record, "pool_target_embargo_hours", embargo) == embargo ||
+            error("super-learner pool target embargo disagrees with the study")
+        if haskey(record, "pool_target_cutoff_utc")
+            DateTime(String(record["pool_target_cutoff_utc"])) == cutoff ||
+                error("super-learner pool target cutoff disagrees with the training cutoff")
+        end
+    end
+    get(selection, "embargo_hours", embargo) == embargo ||
+        error("super-learner training embargo disagrees with the study")
+
+    # Older fixture bundles record only the cutoff. When a window is
+    # supplied, both endpoints and all independent copies must agree.
+    if haskey(selection, "training_first_issue_utc") || haskey(selection, "training_last_issue_utc")
+        start = DateTime(String(get(selection, "training_first_issue_utc", "")))
+        stop = DateTime(String(get(selection, "training_last_issue_utc", "")))
+        floor(start, Hour) == start && floor(stop, Hour) == stop &&
+            start <= stop <= cutoff - Hour(maximum(SUPERLEARNER_SERVING_MODEL_STEPS)) ||
+            error("super-learner issue window is invalid for the training cutoff")
+    end
+    for key in ("training_max_target_utc", "training_first_issue_utc", "training_last_issue_utc")
+        value = _superlearner_manifest_value(manifest, "window", key)
+        if value !== nothing
+            haskey(selection, key) && DateTime(value) == DateTime(String(selection[key])) ||
+                error("super-learner manifest disagrees with $key")
+        end
+    end
+    window = _superlearner_manifest_row(manifest, "window", "embargo_hours")
+    window === nothing || window.count == embargo ||
+        error("super-learner manifest records an invalid training embargo")
+
+    function pool(prefix, label)
+        years = get(selection, "$(prefix)_pool_years", nothing)
+        years isa AbstractVector && !isempty(years) ||
+            error("super-learner bundle records no $label pool years")
+        all(valid_year, years) && allunique(years) ||
+            error("super-learner bundle records invalid or duplicate $label pool years")
+        maximum(years) < fold_year || error(
+            "super-learner bundle records the $label pool year $(maximum(years)) at or after its " *
+            "fold year $fold_year",
+        )
+        row = _superlearner_manifest_row(manifest, "pool", "$(prefix)_years")
+        if row !== nothing
+            row.count == length(years) && _superlearner_manifest_text(row.value) == join(years, ";") ||
+                error("super-learner manifest disagrees with the $label pool years")
+        end
+        return Int.(years)
+    end
+    oof = pool("oof", "out-of-fold")
+    issubset(pool("conformal", "conformal"), oof) ||
+        error("super-learner conformal pool contains a year outside the out-of-fold pool")
+    return Int(fold_year), cutoff, oof
+end
+
 """
     load_superlearner_serving_artifacts(dir; core, verify_hashes = true) -> SuperlearnerServingArtifacts
 
@@ -830,15 +899,8 @@ function load_superlearner_serving_artifacts(dir::AbstractString;
     # The fold and the training cutoff are read before the artifact tables, because every one of those
     # tables has to be checked against them: a bundle assembled from two folds' files would otherwise
     # load and serve a center whose weights, band and climatology came from different fits.
-    fold_year = Int(get(selection, "fold_year", 0))
-    fold_year > 0 || error("super-learner bundle records no fold year")
-    training_max_target = DateTime(String(get(selection, "training_max_target_utc", "")))
-    pool_years = Int[Int(y) for y in get(selection, "oof_pool_years", Int[])]
-    isempty(pool_years) && error("super-learner bundle records no out-of-fold pool years")
-    maximum(pool_years) < fold_year || error(
-        "super-learner bundle records the out-of-fold pool year $(maximum(pool_years)) at or after its " *
-        "fold year $(fold_year); the bundle would carry a fit that saw its own scored window",
-    )
+    fold_year, training_max_target, pool_years =
+        _superlearner_serving_calendar(selection, guard, manifest)
 
     # A guarded center is not the center the unguarded residuals were quantiled on, so a guard-on
     # bundle is banded from the guarded variant's strata and must ship them.

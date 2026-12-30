@@ -35,8 +35,8 @@ equation_only_model(q::StormEquation=DEFAULT_EQUATION, second::SecondOpinion=DEF
     StormModel("storm-equation", q, TreeEnsemble[], TreeEnsemble[], nothing, TreeEnsemble[], second, Matrix{TreeEnsemble}(undef, 0, 0), Float64[], Float64[], 0.0)
 
 "Ensembles of a tree file as an array; their names are `prefix_1`, `prefix_2`, ... or `prefix_1_1`, `prefix_1_2`, ..."
-function read_ensembles(path::AbstractString, prefix::AbstractString, sizes::Int...)
-    found = read_tree_file(path)
+function read_ensembles(path::AbstractString, prefix::AbstractString, sizes::Int...; io=nothing)
+    found = isnothing(io) ? read_tree_file(path) : read_tree_file(io, path)
     length(found) == prod(sizes) || throw(ArgumentError("$(basename(path)) holds $(length(found)) ensembles instead of $(prod(sizes))"))
     return [get(() -> throw(ArgumentError("$(basename(path)): $(join((prefix, k...), '_')) is missing")), found, join((prefix, k...), '_')) for k in Iterators.product((1:n for n in sizes)...)]
 end
@@ -51,7 +51,8 @@ end
 
 Reads a trained model. The folder holds `SHA256SUMS`, `model.txt` (identity, coefficients of the equation, weight of the second
 equation, names of the inputs, probabilities), `wind_spread.txt` and the tree files `wind.trees`, `pressure.trees`, `corrections.trees`, `range.trees`.
-Every file is checked against its sum and the names of the inputs against those of this code.
+The loader checks each file against its sum and parses the same bytes, even
+if a model refresh replaces a path during loading. The input names must match this code.
 
 The default requires all seven files. With `on_missing=:equation`, an absent file
 or folder triggers a warning and returns [`equation_only_model`](@ref). Its
@@ -60,8 +61,15 @@ mismatch still raises an error. Reload after restoring the complete model.
 """
 function load_storm_model(folder::AbstractString; on_missing::Symbol=:error)
     on_missing in (:error, :equation) || throw(ArgumentError("on_missing must be :error or :equation"))
+    verified, absent = checked_model_files(folder, on_missing)
+    isempty(absent) || return missing_model_fallback(folder, absent)
+    return parse_storm_model!(verified)
+end
+
+function checked_model_files(folder, on_missing)
     required = ("model.txt", "wind_spread.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees")
     absent = String[]
+    verified = Dict{String,Vector{UInt8}}()
     if on_missing === :equation
         isempty(strip(folder)) && throw(ArgumentError("expected a model folder"))
         if !isdir(folder) && (ispath(folder) || islink(folder))
@@ -75,7 +83,7 @@ function load_storm_model(folder::AbstractString; on_missing::Symbol=:error)
                 throw(ArgumentError("expected a regular model file at $path"))
             end
         end
-        "SHA256SUMS" in absent && return missing_model_fallback(folder, absent)
+        "SHA256SUMS" in absent && return verified, absent
     end
     checked = Set{String}()
     for line in readlines(joinpath(folder, "SHA256SUMS"))
@@ -88,13 +96,23 @@ function load_storm_model(folder::AbstractString; on_missing::Symbol=:error)
         push!(checked, name)
         # Check all surviving files even when another one is missing.
         name in absent && continue
-        bytes2hex(open(sha256, joinpath(folder, name))) == digest || throw(ArgumentError("$name of the storm model does not match its checksum"))
+        bytes = read(joinpath(folder, name))
+        bytes2hex(sha256(bytes)) == digest || throw(ArgumentError("$name of the storm model does not match its checksum"))
+        verified[name] = bytes
     end
     for name in required
         name in checked || throw(ArgumentError("SHA256SUMS has no sum for $name"))
     end
-    isempty(absent) || return missing_model_fallback(folder, absent)
-    fields = read_fields(joinpath(folder, "model.txt")); numbers(key) = field_numbers(fields, key)
+    return verified, absent
+end
+
+function parse_storm_model!(verified)
+    # A path may now point at a different deployment. Only consume the
+    # checked bytes, releasing each buffer once its parser has finished.
+    source(name) = IOBuffer(pop!(verified, name))
+    trees(name, prefix, sizes...) = read_ensembles(name, prefix, sizes...; io=source(name))
+    fields = read_fields(source("model.txt"), "model.txt")
+    numbers(key) = field_numbers(fields, key)
     exactly(count, key) = (x = numbers(key); length(x) == count ? x : throw(ArgumentError("$key in model.txt needs $count numbers")))
     wind_names, input_names = input_name_lists()
     all(k -> haskey(fields, k), ("identity", "equation", "second_opinion", "wind_inputs", "inputs")) || throw(ArgumentError("model.txt is not complete"))
@@ -107,8 +125,13 @@ function load_storm_model(folder::AbstractString; on_missing::Symbol=:error)
         all(>(0), diff(probabilities)) && 0 < first(probabilities) && last(probabilities) < 1 &&
         all(>(0), widening) && 0 <= tail < 10 ||
         throw(ArgumentError("the ranges of the storm model are not described correctly"))
-    model = StormModel(fields["identity"], StormEquation(exactly(11, "equation")...), read_ensembles(joinpath(folder, "wind.trees"), "wind", FORECAST_HOURS), read_ensembles(joinpath(folder, "pressure.trees"), "pressure", FORECAST_HOURS), read_wind_spread(joinpath(folder, "wind_spread.txt")),
-                       read_ensembles(joinpath(folder, "corrections.trees"), "correction", TARGET_COUNT), SecondOpinion(exactly(4, "second_opinion")...), read_ensembles(joinpath(folder, "range.trees"), "range", TARGET_COUNT, length(probabilities)),
+    spread = read_wind_spread(read_fields(source("wind_spread.txt"), "wind_spread.txt"))
+    model = StormModel(fields["identity"], StormEquation(exactly(11, "equation")...),
+                       trees("wind.trees", "wind", FORECAST_HOURS),
+                       trees("pressure.trees", "pressure", FORECAST_HOURS), spread,
+                       trees("corrections.trees", "correction", TARGET_COUNT),
+                       SecondOpinion(exactly(4, "second_opinion")...),
+                       trees("range.trees", "range", TARGET_COUNT, length(probabilities)),
                        probabilities, widening, tail)
     maximum(input_count, model.wind) <= length(wind_names) && maximum(input_count, model.pressure) <= length(wind_names) && maximum(input_count, model.corrections) <= length(input_names) && maximum(input_count, model.quantiles) <= length(input_names) + 2 ||
         throw(ArgumentError("the trees of the storm model use unknown inputs"))
@@ -280,7 +303,7 @@ function index_gap_point!(point, equation, level, ages)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
 distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
@@ -324,6 +347,14 @@ This two-hour option preserves the storm threshold classifications at both hours
 fit changes the ranges or probabilities. Use the fit only from its first
 eligible UTC issue.
 
+With `plasma_partition=true` and `plasma_relaxation=true`, a fitted
+model can adjust the seventh hour during the same weak driving. This also
+requires a current hourly Dst and zero reported index error. The fixed
+weights use data through 2013. Issue from 2014-01-01 00:00 UTC. The nominal
+fifth percentile controls the adjustment, independent of `widths`. A change
+of storm class cancels the adjustment. The minimum can fall. Intervals and
+odds are unchanged. This option is experimental.
+
 With `index_gap=true`, a fitted model can smooth its sixth-hour point
 correction during a minute-index outage. This requires a starting level at
 or below −50 nT, no minute index in five days, an hourly Dst age of at
@@ -343,10 +374,10 @@ or station errors outside (0, 18.541033] nT at training precision disable the re
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false)
+                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known; fitted_inputs=!isempty(m.corrections))
     predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response, ground_model, index_gap)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response, ground_model, index_gap, plasma_partition)
 end
 
 const CURRENT_LIMIT_MINUTES = 6 * 60
@@ -384,7 +415,9 @@ end
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false)
+                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false)
+    plasma_partition && !plasma_relaxation &&
+        throw(ArgumentError("plasma partition requires plasma relaxation"))
     length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
@@ -492,6 +525,24 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         index_gap_point!(value,equation,s.level,ages)
         identity *= "+index-gap"
     end
+    if plasma_partition && !isempty(m.quantiles) && !isempty(m.corrections)
+        instant >= PLASMA_PARTITION_AVAILABLE ||
+            throw(ArgumentError("plasma partition weights are unavailable before 2014 UTC"))
+        identity *= "+plasma-partition"
+        if isfinite(s.storm.level) && use_partition(s.level,s.now.driver,s.known.level_error,ages)
+            # Use the same nominal tail as the replay, even if an online
+            # width has been requested for the displayed range.
+            lower = low[7]
+            if widths[7] != 1
+                scale = storm_size(7,s.level-present,run[7]-present,ws.runs.spread[7],ws.runs.spread[7])
+                nominal = error_distribution(m,x,7,value[7],present,s.level,scale,1.,fitted[7])
+                lower = quantile_of(nominal,.05)
+            end
+            driving = [isfinite(e) ? e : QUIET_FIELD_MV_M for e in ws.hours]
+            reference = run_second!(similar(ws.second),ws.window,s.now,s.level;driving)
+            partition_point!(value,h,s.known.field,s.known.index,s.level,lower,reference[7],ages[3])
+        end
+    end
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
 end
 
@@ -515,7 +566,14 @@ function error_distribution(m::StormModel, x::AbstractVector{Float32}, target::I
     inputs = vcat(x, Float32(tree_value) - Float32(zero), Float32(tree_value) - Float32(level))
     for i in 1:n; q[i] = m.quantiles[target, i](inputs); end
     sort!(q); middle = q[(n+1)÷2]
-    for i in 1:n; q[i] = middle + width * m.widening[i] * (q[i] - middle); end
+    # Repair crossings and tied predictions at nominal width. Applying a
+    # fixed minimum gap after stretching can shift the median or turn an
+    # unrepresentable request into a much wider distribution.
+    for i in 1:n; q[i] = middle + m.widening[i] * (q[i] - middle); end
     for i in 2:n; q[i] = max(q[i], q[i-1] + 1e-3); end
+    if width != 1.0
+        middle = q[(n+1)÷2]
+        for i in 1:n; q[i] = middle + width * (q[i] - middle); end
+    end
     return ErrorDistribution(normal_quantile.(m.probabilities), value .+ size_nt .* q, m.tail)
 end

@@ -296,6 +296,21 @@ level must be at or below −50 nT, the driving below 2 mV/m and the plasma more
 minutes old. The forecast minimum can fall with the corrected points. The odds and
 intervals remain unchanged. This experimental option is off by default.
 
+For forecasts from 2014-01-01 00:00 UTC, `plasma_partition=true` can
+also adjust the seventh hour. Use it with `plasma_relaxation=true` in
+the archive view. Both follow the same wind limits. The seventh hour also
+requires a usable ground level, zero reported index error and hourly Dst
+less than one hour old. Its weights were fitted on data through 2013.
+
+The adjustment estimates how much of the initial disturbance decays
+quickly and how much persists. It uses six hours of magnetic field and
+ground measurements. A nominal fifth percentile at or below −100 nT
+instead gives a small weight to that percentile. Changing a live interval
+width has no effect on the point. The adjustment cannot cross a storm
+threshold. It can lower the minimum and leaves odds and intervals
+unchanged. Its identity ends in `+plasma-partition`. This experimental
+option is off by default.
+
 ### Delayed hourly Dst
 
 The experimental option `dst_lag=true` recalibrates the first hour's distribution

@@ -411,20 +411,17 @@ function _complete_issuance_cycle(log_path::AbstractString, issue_time::DateTime
     issues = collect(skipmissing(cycle.issue_time_utc_dt))
     isempty(issues) && return false
     floor(maximum(issues), Hour) == floor(issue_time, Hour) || return false
-    source = _common_cycle_field(cycle, :interval_source)
-    # A super-learner-served row publishes the study's split-conformal band under `SUPERLEARNER_INTERVAL_SOURCE`
-    # whatever the batch's fallback interval policy is (the aci/static policy governs the shifted
-    # frozen-tail and adaptive bands of the fallback stages only). That source is therefore valid
-    # under either policy, but only on rows the super-learner stage actually served: a cycle carrying the
-    # conformal source on rows whose super-learner status is not `ok` is incoherent and stays incomplete.
-    # Without this clause every super-learner cycle failed the aci-policy check, the issuance dead-man
-    # tripped after six cycles and the supervisor restarted the daemon (2026-08-17/18).
-    if source == SUPERLEARNER_INTERVAL_SOURCE
-        hasproperty(cycle, :superlearner_status) || return false
-        return all(status -> _superlearner_served_acted(status), cycle.superlearner_status)
+    # A retry from the same hour can still belong to another issue.
+    # Match the allowed clock spread of a single live cycle.
+    all(t -> issue_time - _CYCLE_TOL <= t <= issue_time + _CYCLE_TOL, issues) || return false
+    # _valid_live_cycle has already checked the source against each horizon's
+    # serving status. The batch policy applies only where the super-learner
+    # fell back. A partially recovered stage can serve a valid mixed cycle.
+    for source in cycle.interval_source
+        source == SUPERLEARNER_INTERVAL_SOURCE && continue
+        interval_policy == :aci && source != "aci" && return false
+        interval_policy == :static && !(source in _STATIC_INTERVAL_SOURCES) && return false
     end
-    interval_policy == :aci && return source == "aci"
-    interval_policy == :static && return source != "aci"
     return true
 end
 
@@ -479,9 +476,9 @@ end
 _cycle_clock_seconds() = time_ns() / 1.0e9
 
 _monitor_aci_ready(log_path::AbstractString, model_steps::Integer,
-                   latest_dst::Real, pred_col::Symbol) =
+                   latest_dst::Real, pred_col::Symbol, latest_dst_time::DateTime) =
     _aci_interval_from_log(
-        log_path, 0.0, model_steps; latest_dst=latest_dst, pred_col=pred_col,
+        log_path, 0.0, model_steps; latest_dst=latest_dst, pred_col=pred_col, latest_dst_time,
     ) !== nothing
 
 # Verified-residual counts behind one ACI readiness decision, read from the checkpoint the readiness
@@ -530,7 +527,7 @@ end
 function _monitor_interval_policy(inputs;
                                   log_path::AbstractString=LOG,
                                   horizons=HORIZONS,
-                                  readiness_fn::Function=_monitor_aci_ready,
+                                  readiness_fn::Union{Nothing,Function}=nothing,
                                   immature::Union{Nothing,AbstractVector}=nothing)
     issue_time = inputs.issue_time
     dst_times, dst_vals = inputs.dst
@@ -544,8 +541,10 @@ function _monitor_interval_policy(inputs;
         model_steps = Int((target - latest_dst_time) / Hour(1))
         push!(required_steps, model_steps)
         for pred_col in (:inertial_sindy_pred_dst_nt, :served_pred_dst_nt)
-            readiness_fn(log_path, model_steps, latest_dst, pred_col) ||
-                push!(not_ready, (model_steps, pred_col))
+            ready = readiness_fn === nothing ?
+                _monitor_aci_ready(log_path, model_steps, latest_dst, pred_col, latest_dst_time) :
+                readiness_fn(log_path, model_steps, latest_dst, pred_col)
+            ready || push!(not_ready, (model_steps, pred_col))
         end
     end
     immature === nothing || append!(immature, not_ready)

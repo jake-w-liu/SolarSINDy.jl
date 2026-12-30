@@ -25,22 +25,31 @@ struct TreeEnsemble
 end
 
 "All ensembles of a tree file by name."
-function read_tree_file(path::AbstractString)
+read_tree_file(path::AbstractString) = open(io -> read_tree_file(io, path), path)
+
+function read_tree_file(io::IO, path::AbstractString)
     found = Dict{String,TreeEnsemble}(); refuse(text) = throw(ArgumentError("$(basename(path)): $text"))
-    open(path) do io
-        String(read(io, ncodeunits(TREE_FILE_MARK))) == TREE_FILE_MARK || refuse("this is not a tree file")
-        while !eof(io)
-            e = try
-                read_ensemble(io)
-            catch err
-                err isa EOFError || err isa ArgumentError || rethrow()
-                refuse(err isa EOFError ? "the file ends too early" : err.msg)
-            end
-            haskey(found, e.name) && refuse("$(e.name) appears twice")
-            found[e.name] = e
+    String(read(io, ncodeunits(TREE_FILE_MARK))) == TREE_FILE_MARK || refuse("this is not a tree file")
+    while !eof(io)
+        e = try
+            read_ensemble(io)
+        catch err
+            err isa EOFError || err isa ArgumentError || rethrow()
+            refuse(err isa EOFError ? "the file ends too early" : err.msg)
         end
+        haskey(found, e.name) && refuse("$(e.name) appears twice")
+        found[e.name] = e
     end
     return found
+end
+
+# Check the declared payload before allocating node and leaf arrays. Each
+# internal node occupies 9 bytes on disk, each leaf 4. Other streams may
+# not have a known length and will report truncation on read.
+function require_tree_bytes(io, count)
+    available = io isa IOBuffer ? bytesavailable(io) :
+                io isa IOStream ? filesize(io) - position(io) : nothing
+    isnothing(available) || available >= count || throw(EOFError())
 end
 
 "Reads the ensemble at the present position of `io`."
@@ -48,16 +57,29 @@ function read_ensemble(io::IO)
     numbers(T, n) = ltoh.(read!(io, Vector{T}(undef, n)))
     letters = Int(read(io, UInt8)); name = String(read(io, letters)); trees = ltoh(read(io, Int32)); base = ltoh(read(io, Float64))
     ncodeunits(name) == letters && isvalid(name) && 0 < trees <= 10^6 || throw(ArgumentError("the beginning of an ensemble cannot be read"))
-    leaves = Int.(numbers(UInt8, trees)); all(>(0), leaves) || throw(ArgumentError("$name has a tree without leaves")); n = sum(leaves) - trees; m = sum(leaves)
+    require_tree_bytes(io, trees)
+    leaves = numbers(UInt8, trees)
+    # A leaf is named by a negative Int8. At most 128 leaves can be addressed.
+    all(c -> 1 <= c <= 128, leaves) || throw(ArgumentError("$name has an invalid leaf count"))
+    m = sum(Int, leaves); n = m - trees
+    require_tree_bytes(io, 9n + 4m)
     input = Int32.(numbers(Int16, n)); threshold = numbers(Float32, n); missing_rule = numbers(UInt8, n)
     left = Int32.(numbers(Int8, n)); right = Int32.(numbers(Int8, n)); leaf = numbers(Float32, m)
     all(>(0), input) && all(<=(2), missing_rule) || throw(ArgumentError("$name holds unknown inputs or codes"))
     all(isfinite, threshold) && all(isfinite, leaf) && isfinite(base) || throw(ArgumentError("$name holds values that are not finite"))
     root = Vector{Int32}(undef, trees); node = 0; first_leaf = 0
-    for (k, c) in enumerate(leaves)
+    # Every non-root node and every leaf must have exactly one parent.
+    # Existing forward-pointer checks preclude cycles. With 2(c-1)
+    # child slots, uniqueness is therefore also a reachability check.
+    seen = zeros(Int, 255)
+    for (k, count) in enumerate(leaves)
+        c = Int(count)
         root[k] = c == 1 ? -(first_leaf + 1) : node + 1
         for i in 1:c-1, side in (left, right)
             x = side[node+i]; (x >= 0 ? i <= x < c - 1 : -x <= c) || throw(ArgumentError("a tree of $name points outside its nodes"))
+            slot = x >= 0 ? x : c - 1 - x
+            seen[slot] == k && throw(ArgumentError("a tree of $name repeats a child"))
+            seen[slot] = k
             side[node+i] = x >= 0 ? node + x + 1 : -(first_leaf - x)
         end
         node += c - 1; first_leaf += c

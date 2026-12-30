@@ -1184,6 +1184,11 @@ end
         @test L._complete_issuance_cycle(log_path, issue, :aci)
         @test !L._complete_issuance_cycle(log_path, issue, :static)
         @test !L._complete_issuance_cycle(log_path, issue + L.Hour(1))
+        for sign in (-1, 1)
+            bound = issue + L.Minute(5sign)
+            @test L._complete_issuance_cycle(log_path, bound)
+            @test !L._complete_issuance_cycle(log_path, bound + L.Millisecond(sign))
+        end
         static_rows = copy(cycle_rows)
         static_rows.interval_source .= "conformal"
         write_table(log_path, static_rows)
@@ -1202,6 +1207,26 @@ end
         @test L._complete_issuance_cycle(log_path, issue, :aci)
         @test L._complete_issuance_cycle(log_path, issue, :static)
         @test L._complete_issuance_cycle(log_path, issue)
+        # Only fallback horizons use the batch's own ACI or static
+        # policy. A coherent mix must count as one completed issue.
+        for source in ("aci","conformal","interval_scale")
+            mixed = copy(superlearner_rows)
+            mixed.superlearner_status[end] = "fallback:serving_error"
+            mixed.interval_source[end] = source
+            mixed.sub_hourly_model_version[end] = L.STACK_OPERATIONAL_SERVED_MODEL_VERSION
+            write_table(log_path,mixed)
+            @test L._complete_issuance_cycle(log_path,issue)
+            @test L._complete_issuance_cycle(log_path,issue,:aci) == (source == "aci")
+            @test L._complete_issuance_cycle(log_path,issue,:static) == (source != "aci")
+        end
+        for source in ("nuisance", "ACI", "conformal_depth", "aci ")
+            unsupported = copy(cycle_rows)
+            unsupported.interval_source .= source
+            write_table(log_path, unsupported)
+            for policy in (:auto, :aci, :static)
+                @test !L._complete_issuance_cycle(log_path, issue, policy)
+            end
+        end
         mixed_rows = copy(superlearner_rows)
         mixed_rows.superlearner_status[end] = "fallback:deployment_absent"
         write_table(log_path, mixed_rows)

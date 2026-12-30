@@ -388,13 +388,23 @@ function _fetch_dst(; max_retries::Int=3, retry_delay_sec::Real=1.0,
             end
             resp.status == 200 || error("Kyoto Dst HTTP status $(resp.status)")
             rows = JSON.parse(String(resp.body))
+            rows isa AbstractVector || error("Kyoto Dst response is not an array")
             times = DateTime[]; dst = Float64[]
+            observations = Dict{DateTime,Float64}()
             for r in rows
-                tt = get(r, :time_tag, nothing); tt === nothing && continue
-                t = tryparse(DateTime, String(tt)); t === nothing && continue
+                r isa AbstractDict || continue
+                tt = get(r, :time_tag, nothing)
+                tt isa AbstractString || continue
+                t = tryparse(DateTime, chopsuffix(String(tt), "Z"))
+                (t === nothing || floor(t, Hour) != t) && continue
                 dv = get(r, :dst, nothing)
                 v = dv === nothing ? nothing : tryparse(Float64, string(dv))
-                (v === nothing || !isfinite(v) || abs(v) > 9000) && continue   # reject null / fill sentinel (real Dst |x| ≪ 9000)
+                (v === nothing || !isfinite(v) || abs(v) > SolarSINDy.DST_SENTINEL_ABS) && continue
+                if haskey(observations, t)
+                    observations[t] == v || throw(ArgumentError("conflicting Kyoto Dst values at $t"))
+                    continue
+                end
+                observations[t] = v
                 push!(times, t); push!(dst, v)
             end
             isempty(dst) && error("Kyoto Dst feed returned no finite values")
@@ -428,10 +438,23 @@ function _fetch_dst(; max_retries::Int=3, retry_delay_sec::Real=1.0,
     error("Kyoto Dst fetch failed after $max_retries attempts: " * sprint(showerror, last_error))
 end
 
-function _dst_lookup(dst_times, dst_vals)
+function _dst_lookup(dst_times, dst_vals; verification::Bool=false)
+    length(dst_times) == length(dst_vals) ||
+        throw(DimensionMismatch("Dst times and values must have equal length"))
     lookup = Dict{DateTime,Float64}()
     for (t, v) in zip(dst_times, dst_vals)
-        lookup[_parse_dt(t)] = Float64(v)
+        when = _parse_dt(t)
+        if verification
+            v isa Real && !(v isa Bool) && isfinite(v) && abs(Float64(v)) <= SolarSINDy.DST_SENTINEL_ABS ||
+                throw(ArgumentError("invalid Kyoto Dst observation at $when"))
+        end
+        value = Float64(v)
+        if haskey(lookup, when)
+            old = lookup[when]
+            old == value || isequal(old, value) ||
+                throw(ArgumentError("conflicting Kyoto Dst values at $when"))
+        end
+        lookup[when] = value
     end
     return lookup
 end
@@ -2026,7 +2049,8 @@ function _static_stack()
     end
     _STATIC_STACK_CACHE[] === nothing || return (stack=_STATIC_STACK_CACHE[], status=ok_status)
     if !isempty(_STATIC_STACK_STATUS[])
-        time() - _STATIC_STACK_STATUS_TIME[] < STATIC_STACK_RETRY_SECONDS &&
+        # A backward clock correction expires the failed attempt immediately.
+        0 <= time() - _STATIC_STACK_STATUS_TIME[] < STATIC_STACK_RETRY_SECONDS &&
             return (stack=nothing, status=_STATIC_STACK_STATUS[])
         _STATIC_STACK_STATUS[] = ""
     end
@@ -2189,7 +2213,8 @@ function _superlearner_artifacts()
     _SUPERLEARNER_CACHE[] === nothing || return (artifacts=_SUPERLEARNER_CACHE[], status=SUPERLEARNER_STATUS_OK,
                                         manifest_sha256=_SUPERLEARNER_MANIFEST_SHA256[])
     if !isempty(_SUPERLEARNER_STATUS[])
-        time() - _SUPERLEARNER_STATUS_TIME[] < SUPERLEARNER_RETRY_SECONDS &&
+        # A backward clock correction expires the failed attempt immediately.
+        0 <= time() - _SUPERLEARNER_STATUS_TIME[] < SUPERLEARNER_RETRY_SECONDS &&
             return (artifacts=nothing, status=_SUPERLEARNER_STATUS[], manifest_sha256="")
         _SUPERLEARNER_STATUS[] = ""
     end
@@ -2518,8 +2543,8 @@ function _restore_aci(snapshot, target_coverage::Real, gamma::Real,
     count = get(snapshot, "count", nothing)
     alpha isa Real && isfinite(alpha) && 0 <= alpha <= 1 || return nothing
     history isa AbstractVector || return nothing
-    count isa Integer && count >= length(history) || return nothing
-    length(history) <= history_window || return nothing
+    count isa Integer && !(count isa Bool) && length(history) == min(history_window, count) ||
+        return nothing
     all(v -> v isa Real && isfinite(v) && v >= 0, history) || return nothing
     ac = init_adaptive_conformal(; target_coverage=target_coverage, gamma=gamma,
                                  warmup=warmup, window=history_window)
@@ -2534,7 +2559,8 @@ _aci_required_model_version(pred_col::Symbol) =
 
 function _valid_aci_entry(entry, pred_col::Symbol, horizon_steps::Integer,
                           activity_threshold::Real, target_coverage::Real,
-                          gamma::Real, warmup::Integer, history_window::Integer)
+                          gamma::Real, warmup::Integer, history_window::Integer;
+                          latest_dst_time::Union{Nothing,DateTime}=nothing)
     entry isa AbstractDict || return false
     get(entry, "pred_col", nothing) == String(pred_col) || return false
     get(entry, "model_version", nothing) == _aci_required_model_version(pred_col) || return false
@@ -2544,19 +2570,46 @@ function _valid_aci_entry(entry, pred_col::Symbol, horizon_steps::Integer,
     get(entry, "gamma", nothing) == Float64(gamma) || return false
     get(entry, "warmup", nothing) == Int(warmup) || return false
     get(entry, "history_window", nothing) == Int(history_window) || return false
-    last_issue = get(entry, "last_issue_time_utc", nothing)
-    (last_issue === nothing || last_issue isa AbstractString) || return false
+    # Pre-clock checkpoints lack target bounds and are rebuilt once from the log.
+    haskey(entry, "max_target_time_utc") && haskey(entry, "clipped_at_utc") || return false
+    clipped = entry["clipped_at_utc"]
+    if clipped !== nothing
+        latest_dst_time !== nothing && clipped == string(latest_dst_time) || return false
+    end
     for pool in ("all", "quiet", "disturbed")
         _restore_aci(get(entry, pool, nothing), target_coverage, gamma,
                      warmup, history_window) === nothing && return false
     end
-    return true
+    last_issue = get(entry, "last_issue_time_utc", nothing)
+    last_target = entry["max_target_time_utc"]
+    n = entry["all"]["count"]
+    entry["quiet"]["count"] <= n - entry["disturbed"]["count"] || return false
+    n == 0 && return last_issue === nothing && last_target === nothing
+    last_issue isa AbstractString || return false
+    issue = tryparse(DateTime, last_issue)
+    issue === nothing && return false
+    # Legacy logs without targets can serve unbounded offline diagnostics only.
+    last_target === nothing && return latest_dst_time === nothing
+    last_target isa AbstractString || return false
+    target = tryparse(DateTime, last_target)
+    target === nothing && return false
+    floor(target, Hour) == target && issue < target <= issue + Hour(horizon_steps) || return false
+    return latest_dst_time === nothing || target <= latest_dst_time
+end
+
+function _aci_target_time(issue::DateTime, anchor_value, target_value, h::Int)
+    anchor = _parse_dt(anchor_value)
+    target = _parse_dt(target_value)
+    floor(anchor, Hour) == anchor && anchor <= issue < target && target == anchor + Hour(h) ||
+        throw(ArgumentError("ACI residual has inconsistent forecast times"))
+    return target
 end
 
 function _build_aci_entry(path::AbstractString, pred_col::Symbol,
                           horizon_steps::Integer, activity_threshold::Real,
                           target_coverage::Real, gamma::Real,
-                          warmup::Integer, history_window::Integer)
+                          warmup::Integer, history_window::Integer;
+                          latest_dst_time::Union{Nothing,DateTime}=nothing)
     rows = _csv_rows(path; strict=true, reusebuffer=true)
     columns = Set(Symbol.(names(rows)))
     required = (:model_step_hours, pred_col, :observation_dst_nt,
@@ -2564,6 +2617,10 @@ function _build_aci_entry(path::AbstractString, pred_col::Symbol,
     required_model = _aci_required_model_version(pred_col)
     required_model === nothing || (required = (required..., :model_version))
     all(in(columns), required) || return nothing
+    timed = :target_time_utc in columns && :latest_dst_time_utc in columns
+    latest_dst_time !== nothing && !timed && return nothing
+    max_target = nothing
+    clipped_at = nothing
     states = Dict(
         :all => init_adaptive_conformal(; target_coverage=target_coverage,
                                         gamma=gamma, warmup=warmup,
@@ -2588,12 +2645,20 @@ function _build_aci_entry(path::AbstractString, pred_col::Symbol,
         pv = getproperty(row, pred_col)
         ov = getproperty(row, :observation_dst_nt)
         (ismissing(hv) || ismissing(pv) || ismissing(ov)) && continue
-        round(Int, _csv_float(hv)) == h || continue
+        _csv_float(hv) == h || continue
         point = _csv_float(pv)
         observed = _csv_float(ov)
         (isfinite(point) && isfinite(observed)) || continue
         issue = _parse_dt(getproperty(row, :issue_time_utc))
-        last_issue !== nothing && issue < last_issue && error(
+        if timed
+            target = _aci_target_time(issue, row.latest_dst_time_utc, row.target_time_utc, h)
+            if latest_dst_time !== nothing && target > latest_dst_time
+                clipped_at = latest_dst_time
+                continue
+            end
+            max_target = max(something(max_target, target), target)
+        end
+        last_issue !== nothing && issue <= last_issue && error(
             "ACI log is not chronological at $issue; refusing an order-dependent checkpoint"
         )
         last_issue = issue
@@ -2619,6 +2684,8 @@ function _build_aci_entry(path::AbstractString, pred_col::Symbol,
         "warmup" => Int(warmup),
         "history_window" => Int(history_window),
         "last_issue_time_utc" => last_issue === nothing ? nothing : string(last_issue),
+        "max_target_time_utc" => max_target === nothing ? nothing : string(max_target),
+        "clipped_at_utc" => clipped_at === nothing ? nothing : string(clipped_at),
         "all" => _aci_snapshot(states[:all], counts[:all]),
         "quiet" => _aci_snapshot(states[:quiet], counts[:quiet]),
         "disturbed" => _aci_snapshot(states[:disturbed], counts[:disturbed]),
@@ -2640,6 +2707,11 @@ function _select_aci_state(entry, latest_dst::Real, activity_threshold::Real,
 end
 
 function _advance_aci_entry!(entry, df::DataFrame, changed_rows::Vector{Int})
+    # A new verification can cross the bound used in a rollback. Replay
+    # those streams in issue order on their next use.
+    get(entry, "clipped_at_utc", missing) === nothing || return false
+    haskey(entry, "max_target_time_utc") || return false
+    timed = hasproperty(df, :target_time_utc) && hasproperty(df, :latest_dst_time_utc)
     pred_col = Symbol(entry["pred_col"])
     required = (:model_step_hours, pred_col, :observation_dst_nt,
                 :issue_time_utc, :latest_dst_nt)
@@ -2662,6 +2734,9 @@ function _advance_aci_entry!(entry, df::DataFrame, changed_rows::Vector{Int})
     end
     last_issue_raw = entry["last_issue_time_utc"]
     last_issue = last_issue_raw === nothing ? nothing : _parse_dt(last_issue_raw)
+    raw_target = entry["max_target_time_utc"]
+    max_target = raw_target === nothing ? nothing : _parse_dt(raw_target)
+    last_issue !== nothing && timed != (max_target !== nothing) && return false
     ordered_rows = sort(changed_rows; by=i -> _parse_dt(df[i, :issue_time_utc]))
     h = Int(entry["horizon_steps"])
     for row_idx in ordered_rows
@@ -2674,12 +2749,17 @@ function _advance_aci_entry!(entry, df::DataFrame, changed_rows::Vector{Int})
         pv = df[row_idx, pred_col]
         ov = df[row_idx, :observation_dst_nt]
         (ismissing(hv) || ismissing(pv) || ismissing(ov)) && continue
-        round(Int, Float64(hv)) == h || continue
+        Float64(hv) == h || continue
         point = Float64(pv)
         observed = Float64(ov)
         (isfinite(point) && isfinite(observed)) || continue
         issue = _parse_dt(df[row_idx, :issue_time_utc])
         last_issue !== nothing && issue <= last_issue && return false
+        if timed
+            target = _aci_target_time(issue, df[row_idx, :latest_dst_time_utc],
+                                      df[row_idx, :target_time_utc], h)
+            max_target = max(something(max_target, target), target)
+        end
         last_issue = issue
         adaptive_conformal_step!(states[:all], point, observed)
         counts[:all] += 1
@@ -2690,6 +2770,7 @@ function _advance_aci_entry!(entry, df::DataFrame, changed_rows::Vector{Int})
             counts[regime] += 1
         end
     end
+    entry["max_target_time_utc"] = max_target === nothing ? nothing : string(max_target)
     entry["last_issue_time_utc"] = last_issue === nothing ? nothing : string(last_issue)
     for pool in (:all, :quiet, :disturbed)
         entry[String(pool)] = _aci_snapshot(states[pool], counts[pool])
@@ -2732,9 +2813,15 @@ function _persist_live_state_after_table_write!(path::AbstractString, previous_s
     else
         for key in collect(keys(streams))
             entry = streams[key]
-            if !(entry isa AbstractDict) || !_advance_aci_entry!(entry, df, changed_rows)
-                delete!(streams, key)
+            # A corrupt derived checkpoint must not interrupt the verified
+            # log write. Discard it and replay the retained CSV on demand.
+            advanced = try
+                entry isa AbstractDict && _advance_aci_entry!(entry, df, changed_rows)
+            catch err
+                err isa InterruptException && rethrow()
+                false
             end
+            advanced || delete!(streams, key)
         end
     end
     pending, pending_cache_complete = _pending_from_dataframe(df)
@@ -2752,6 +2839,7 @@ end
 function _aci_interval_from_log(log_path::AbstractString, center::Real,
                                 horizon_steps::Integer;
                                 latest_dst::Real=NaN,
+                                latest_dst_time::Union{Nothing,DateTime}=nothing,
                                 pred_col::Symbol=:inertial_sindy_pred_dst_nt,
                                 activity_threshold::Real=_ACI_ACTIVITY_THRESHOLD_NT,
                                 target_coverage::Float64=_ACI_TARGET_COVERAGE,
@@ -2769,9 +2857,9 @@ function _aci_interval_from_log(log_path::AbstractString, center::Real,
             streams = state["aci_streams"]
             entry = get(streams, key, nothing)
             if !_valid_aci_entry(entry, pred_col, horizon_steps, activity_threshold,
-                                 target_coverage, gamma, warmup, history_window)
+                                 target_coverage, gamma, warmup, history_window; latest_dst_time)
                 entry = _build_aci_entry(path, pred_col, horizon_steps, activity_threshold,
-                                         target_coverage, gamma, warmup, history_window)
+                                         target_coverage, gamma, warmup, history_window; latest_dst_time)
                 entry === nothing && return nothing
                 while !haskey(streams, key) && length(streams) >= _LIVE_ACI_STREAM_LIMIT
                     delete!(streams, first(keys(streams)))
@@ -2901,11 +2989,12 @@ end
 function _aci_interval_for_policy(policy::Symbol, log_path::AbstractString, center::Real,
                                   horizon_steps::Integer;
                                   latest_dst::Real, pred_col::Symbol,
+                                  latest_dst_time::Union{Nothing,DateTime}=nothing,
                                   interval_fn::Function=_aci_interval_from_log)
     selected = _checked_interval_policy(policy)
     selected == :static && return nothing
     interval = interval_fn(
-        log_path, center, horizon_steps; latest_dst=latest_dst, pred_col=pred_col,
+        log_path, center, horizon_steps; latest_dst=latest_dst, pred_col=pred_col, latest_dst_time,
     )
     interval === nothing && selected == :aci && error(
         "Explicit ACI interval policy is unavailable for $pred_col at " *
@@ -4181,14 +4270,27 @@ function prepare_issue_inputs(cfg::LiveVerifyConfig;
                               mag_fn::Union{Nothing,Function}=nothing,
                               dst_fn::Union{Nothing,Function}=nothing,
                               snapshot_dir::Union{Nothing,AbstractString}=nothing,
-                              http_get::Function=HTTP.get)
+                              http_get::Function=HTTP.get,
+                              utc_clock::Function=() -> now(UTC))
+    # The response times of individual feeds can each look plausible
+    # after a clock change between requests. Check the joint sequence and
+    # keep raw responses even for a cycle that cannot be issued.
+    last_time = Ref{DateTime}(utc_clock())
+    ordered = Ref(true)
+    function input_time()
+        current = utc_clock()::DateTime
+        current < last_time[] && (ordered[] = false)
+        last_time[] = current
+        return current
+    end
+
     calibration = _load_calibration_for_model(cfg)
     conformal = _load_conformal_for_model(cfg; calibration=calibration)
     receipts = NamedTuple[]
     capture_get(url; kwargs...) = begin
-        started = now(UTC)
+        started = input_time()
         response = http_get(url; kwargs...)
-        received = now(UTC)
+        received = input_time()
         if snapshot_dir !== nothing
             body = response.body
             bytes = if body isa AbstractVector{UInt8}
@@ -4213,15 +4315,21 @@ function prepare_issue_inputs(cfg::LiveVerifyConfig;
         response
     end
     plasma = plasma_fn === nothing ? fetch_swpc_plasma(; http_get=capture_get) : plasma_fn()
+    input_time()
     mag = mag_fn === nothing ? fetch_swpc_mag(; http_get=capture_get) : mag_fn()
+    input_time()
     dst_receipt = Ref{Any}(nothing)
     dst = dst_fn === nothing ? _fetch_dst(; fetch_fn=capture_get,
         evidence_root=LiveObservationEvidence.evidence_root(cfg.log_path),
-        receipt_ref=dst_receipt) : dst_fn()
+        receipt_ref=dst_receipt, utc_clock=input_time) : dst_fn()
     # The normal decision clock must follow receipt of every input. An explicitly supplied
     # timestamp remains available for deterministic, causally filtered historical replay.
+    decision_time = input_time()
+    issue_time === nothing && !ordered[] && throw(ArgumentError(
+        "UTC regressed while retrieving live inputs. Discard this cycle and fetch again.",
+    ))
     prepared = (
-        issue_time=something(issue_time, now(UTC)),
+        issue_time=something(issue_time, decision_time),
         plasma=plasma,
         mag=mag,
         dst=dst,
@@ -4509,7 +4617,7 @@ function issue_forecast(cfg::LiveVerifyConfig;
     aci_pred_col = selected.model_version == OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION ? :inertial_sindy_pred_dst_nt : :sindy_core_pred_dst_nt
     let aci = _aci_interval_for_policy(
         interval_policy, cfg.log_path, pred_dst, model_steps;
-        latest_dst=latest_dst, pred_col=aci_pred_col,
+        latest_dst=latest_dst, pred_col=aci_pred_col, latest_dst_time,
     )
         if aci !== nothing
             ci05_dst, ci95_dst, interval_source = aci[1], aci[2], "aci"
@@ -4672,7 +4780,7 @@ function issue_forecast(cfg::LiveVerifyConfig;
     if selected.model_version == OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION
         served_aci = _aci_interval_for_policy(
             interval_policy, cfg.log_path, sub_hourly_pred_dst, model_steps;
-            latest_dst=latest_dst, pred_col=:served_pred_dst_nt,
+            latest_dst=latest_dst, pred_col=:served_pred_dst_nt, latest_dst_time,
         )
         sub_hourly_ci05, sub_hourly_ci95, served_interval_source =
             _served_interval_with_source(
@@ -5002,13 +5110,16 @@ function verify_pending!(cfg::LiveVerifyConfig; dst_times=nothing, dst_vals=noth
     # 30 s lock window. Then hold the same directory lock the appends take, re-read under the lock,
     # mutate, and atomically write — so a concurrent locked append (e.g. the live monitor issuing a
     # forecast) cannot be clobbered by this read-modify-write.
-    if dst_times === nothing || dst_vals === nothing
+    (dst_times === nothing) == (dst_vals === nothing) ||
+        throw(ArgumentError("Dst times and values must be provided together"))
+    if dst_times === nothing
         receipt = Ref{Any}(nothing)
         dst_times, dst_vals = _fetch_dst(; fetch_fn=dst_fetch_fn,
             evidence_root=LiveObservationEvidence.evidence_root(cfg.log_path),
             receipt_ref=receipt)
         dst_receipt = receipt[]
     end
+    dst_map = _dst_lookup(dst_times, dst_vals; verification=true)
     # The evidence audit reads the whole retained journal, so it runs once and outside the log lock.
     evidence_root = LiveObservationEvidence.evidence_root(cfg.log_path)
     audited = dst_receipt === nothing ? nothing :
@@ -5025,9 +5136,8 @@ function verify_pending!(cfg::LiveVerifyConfig; dst_times=nothing, dst_vals=noth
                 continue
             end
             target = _parse_dt(df[row_idx, :target_time_utc])
-            idx = findfirst(==(target), dst_times)
-            idx === nothing && continue
-            observed = Float64(dst_vals[idx])
+            haskey(dst_map, target) || continue
+            observed = dst_map[target]
             if dst_receipt !== nothing
                 push!(evidence_entries, (;binding=LiveObservationEvidence.forecast_binding(df[row_idx, :]),
                     previous_observation=missing, observation=observed))
@@ -5054,14 +5164,16 @@ function refresh_observations!(cfg::LiveVerifyConfig; dst_times=nothing, dst_val
                                dst_receipt=nothing, dst_fetch_fn=HTTP.get)
     isfile(cfg.log_path) || error("No forecast log exists at $(cfg.log_path)")
     # Fetch outside the lock, then read-modify-write under the shared log lock (see verify_pending!).
-    if dst_times === nothing || dst_vals === nothing
+    (dst_times === nothing) == (dst_vals === nothing) ||
+        throw(ArgumentError("Dst times and values must be provided together"))
+    if dst_times === nothing
         receipt = Ref{Any}(nothing)
         dst_times, dst_vals = _fetch_dst(; fetch_fn=dst_fetch_fn,
             evidence_root=LiveObservationEvidence.evidence_root(cfg.log_path),
             receipt_ref=receipt)
         dst_receipt = receipt[]
     end
-    dst_map = _dst_lookup(dst_times, dst_vals)
+    dst_map = _dst_lookup(dst_times, dst_vals; verification=true)
     # One audit per refresh, outside the log lock (see verify_pending!).
     evidence_root = LiveObservationEvidence.evidence_root(cfg.log_path)
     audited = dst_receipt === nothing ? nothing :
@@ -5408,7 +5520,7 @@ function _pending_indices(df::DataFrame)
 end
 
 function _row_model_version(df::DataFrame, row_idx::Int)
-    if String(:model_version) in names(df)
+    if hasproperty(df, :model_version)
         value = df[row_idx, :model_version]
         if !ismissing(value) && !isempty(String(value))
             return canonical_operational_model_version(String(value))
@@ -5427,7 +5539,7 @@ function _row_served_model_version(df::DataFrame, row_idx::Int)
     # product identity there. Modern rows write the canonical `inertial_sindy` base plus the effective served
     # stage in the sub-hourly identity column.
     base == OPERATIONAL_SINDY_CORE_MODEL_VERSION && return base
-    if String(:sub_hourly_model_version) in names(df)
+    if hasproperty(df, :sub_hourly_model_version)
         value = df[row_idx, :sub_hourly_model_version]
         if !ismissing(value)
             label = strip(String(value))
@@ -5459,8 +5571,8 @@ function _row_is_strictly_future(df::DataFrame, row_idx::Int)
         issue = _parse_dt(df[row_idx, :issue_time_utc])
         target = _parse_dt(df[row_idx, :target_time_utc])
         target > issue || return false
-        if String(:latest_dst_time_utc) in names(df) && !ismissing(df[row_idx, :latest_dst_time_utc])
-            target > _parse_dt(df[row_idx, :latest_dst_time_utc]) || return false
+        if hasproperty(df, :latest_dst_time_utc) && !ismissing(df[row_idx, :latest_dst_time_utc])
+            _parse_dt(df[row_idx, :latest_dst_time_utc]) <= issue || return false
         end
         return true
     catch e
@@ -5669,11 +5781,58 @@ end
 _optional_text(df::DataFrame, i::Int, col::Symbol) =
     (String(col) in names(df) && !ismissing(df[i, col])) ? string(df[i, col]) : ""
 
+# A report must not credit the audit center to a newer served identity.
+# Historical SINDy-core logs used the tail label for diagnostics only.
+function _report_row_problem(df::DataFrame, i::Int, reference::DateTime)
+    _row_is_strictly_future(df, i) || return "invalid issue, anchor or target chronology"
+    _parse_dt(df[i, :issue_time_utc]) <= reference || return "issue follows report time"
+    if hasproperty(df, :observation_dst_nt) && !ismissing(df[i, :observation_dst_nt])
+        _parse_dt(df[i, :target_time_utc]) <= reference || return "verified target follows report time"
+        observation = df[i, :observation_dst_nt]
+        observation isa Real && !(observation isa Bool) && isfinite(observation) &&
+            abs(Float64(observation)) <= SolarSINDy.DST_SENTINEL_ABS || return "invalid Dst observation"
+    end
+    _row_model_version(df, i) == OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION || return nothing
+    label = _row_served_model_version(df, i)
+    fields = (:served_pred_dst_nt, :served_pred_dst_ci05_nt, :served_pred_dst_ci95_nt)
+    if label in (OPERATIONAL_SERVED_TAIL_VERSION, OPERATIONAL_INERTIAL_SINDY_MODEL_VERSION) &&
+       !any(col -> hasproperty(df, col), fields) &&
+       !hasproperty(df, :superlearner_status) && !hasproperty(df, :static_stack_status)
+        return nothing
+    end
+    for col in fields
+        value = hasproperty(df, col) ? df[i, col] : missing
+        value isa Real && !(value isa Bool) && isfinite(value) || return "missing or invalid served forecast"
+    end
+    df[i, :served_pred_dst_ci05_nt] <= df[i, :served_pred_dst_nt] <= df[i, :served_pred_dst_ci95_nt] ||
+        return "served interval excludes its forecast"
+    return nothing
+end
+
+function _report_cohort(df::DataFrame, reference::DateTime)
+    valid = Int[]
+    reasons = Dict{Int,String}()
+    for i in 1:nrow(df)
+        problem = _report_row_problem(df, i, reference)
+        if problem === nothing
+            push!(valid, i)
+        else
+            reasons[i] = problem
+        end
+    end
+    verified = _verified_indices(df)
+    pending = _pending_indices(df)
+    accepted, duplicates = _dedup_scored_indices(df, intersect(verified, valid))
+    return (; valid, reasons, accepted, duplicates, pending=intersect(pending, valid),
+            invalid_verified=setdiff(verified, valid), invalid_pending=setdiff(pending, valid))
+end
+
 # Newest issue_time_utc in the log as a DateTime, or nothing when absent/unparseable.
-function _newest_issue_time(df::DataFrame)
+function _newest_issue_time(df::DataFrame, rows=1:nrow(df))
     String(:issue_time_utc) in names(df) || return nothing
     latest = nothing
-    for s in df.issue_time_utc
+    for i in rows
+        s = df[i, :issue_time_utc]
         ismissing(s) && continue
         t = try
             _parse_dt(s)
@@ -5690,12 +5849,12 @@ end
 # Exact served labels present in the newest hourly issue cycle. A cycle can legitimately contain
 # more than one label if a stage heals between horizons; in that case reporting must say it is mixed
 # rather than assigning every row to one product.
-function _current_served_labels(df::DataFrame)
-    newest = _newest_issue_time(df)
+function _current_served_labels(df::DataFrame, rows=1:nrow(df))
+    newest = _newest_issue_time(df, rows)
     newest === nothing && return String[]
     newest_hour = _floor_hour(newest)
     labels = String[]
-    for i in 1:nrow(df)
+    for i in rows
         issue = try
             _parse_dt(df[i, :issue_time_utc])
         catch e
@@ -5718,18 +5877,16 @@ function write_live_comparison_report(
     report_path::String;
     df=nothing,
     empty_identity::Union{Nothing,Symbol}=nothing,
+    reference::DateTime=now(UTC),
 )
     isfile(log_path) || error("No forecast log exists at $log_path")
     df = df === nothing ? read_table(log_path) : df
-    verified = _verified_indices(df)
-    strictly_future = [i for i in verified if _row_is_strictly_future(df, i)]
-    invalid_verified = setdiff(verified, strictly_future)
-    # Exclude pre-guard same-cycle duplicate scored rows from pooled metrics/coverage.
-    valid_verified, n_duplicate_dropped = _dedup_scored_indices(df, strictly_future)
-    pending = _pending_indices(df)
+    cohort = _report_cohort(df, reference)
+    valid_verified, n_duplicate_dropped = cohort.accepted, cohort.duplicates
+    pending, invalid_verified = cohort.pending, cohort.invalid_verified
     identity = _operational_log_identity(df; empty_identity)
-    current_labels = _current_served_labels(df)
-    no_issued_rows = _newest_issue_time(df) === nothing
+    current_labels = _current_served_labels(df, cohort.valid)
+    no_issued_rows = isempty(cohort.valid)
     if isempty(current_labels)
         push!(current_labels, identity == :inertial_sindy ? "inertial_sindy" : "sindy_core")
     end
@@ -5755,14 +5912,14 @@ function write_live_comparison_report(
     push!(lines, "")
     push!(lines, "Source log: `$log_path`")
     push!(lines, "Evidence tier: locked-live forecast, scored only after target observation publication.")
-    push!(lines, "Generated UTC: $(Dates.format(now(UTC), dateformat"yyyy-mm-ddTHH:MM:SS"))Z")
+    push!(lines, "Generated UTC: $(Dates.format(reference, dateformat"yyyy-mm-ddTHH:MM:SS"))Z")
     # Issuance-freshness header: the age of the newest issued row vs wall clock, so a frozen
     # issuance path (e.g. a retired upstream feed) cannot read healthy just because pending==0.
-    let newest = _newest_issue_time(df)
+    let newest = _newest_issue_time(df, cohort.valid)
         if newest === nothing
             push!(lines, "Newest issued forecast: none")
         else
-            age_h = (now(UTC) - newest) / Millisecond(3_600_000)
+            age_h = (reference - newest) / Millisecond(3_600_000)
             flag = age_h > 3 ? "  **[STALE ISSUANCE]**" : ""
             push!(lines, "Newest issued forecast UTC: $(newest) ($(round(age_h; digits=1)) h ago)$flag")
         end
@@ -5772,7 +5929,10 @@ function write_live_comparison_report(
     push!(lines, "Invalid verified rows excluded: $(length(invalid_verified))")
     push!(lines, "Duplicate (issue hour, target, served identity) scored rows excluded: $(n_duplicate_dropped)")
     push!(lines, "Pending rows: $(length(pending))")
-    if length(current_labels) == 1
+    push!(lines, "Invalid pending rows excluded: $(length(cohort.invalid_pending))")
+    if no_issued_rows && !isempty(cohort.reasons)
+        push!(lines, "Current served identity unavailable. All issued rows failed validation.")
+    elseif length(current_labels) == 1
         push!(lines, "Current served identity: $headline_name (`$(only(current_labels))`)")
     else
         products = join(["$(_served_product_name(label)) (`$label`)" for label in current_labels], ", ")
@@ -5807,7 +5967,9 @@ function write_live_comparison_report(
     push!(lines, "")
     push!(lines, "## Same-Row Model Comparison")
     push!(lines, "")
-    if no_issued_rows && base_is_inertial_sindy
+    if no_issued_rows && !isempty(cohort.reasons)
+        push!(lines, "No valid forecast is available for comparison.")
+    elseif no_issued_rows && base_is_inertial_sindy
         push!(lines, "No issued row is available; inertial-SINDy is the recorded base method for this empty log.")
     elseif no_issued_rows
         push!(lines, "No issued row is available; Historical SINDy core is the recorded base method for this empty log.")
@@ -5838,7 +6000,7 @@ function write_live_comparison_report(
             value = df[row_idx, :model_step_hours]
             (ismissing(value) || value isa Bool || !(value isa Real)) && continue
             numeric = Float64(value)
-            (isfinite(numeric) && numeric > 0 && isinteger(numeric)) || continue
+            (0 < numeric <= typemax(Int) && isinteger(numeric)) || continue
             push!(get!(step_rows, round(Int, numeric), Int[]), row_idx)
         end
     end
@@ -5899,17 +6061,17 @@ function write_live_comparison_report(
         )
     end
 
-    if !isempty(invalid_verified)
+    if !isempty(invalid_verified) || !isempty(cohort.invalid_pending)
         push!(lines, "")
-        push!(lines, "## Invalid Verified Rows Excluded")
+        push!(lines, "## Invalid Forecast Rows Excluded")
         push!(lines, "")
         push!(lines, "| issue UTC | target UTC | reason |")
         push!(lines, "| --- | --- | --- |")
-        for row_idx in invalid_verified
+        for row_idx in sort!(collect(keys(cohort.reasons)))
             push!(lines,
-                "| $(_fmt_text(df[row_idx, :issue_time_utc])) | " *
-                "$(_fmt_text(df[row_idx, :target_time_utc])) | " *
-                "target is not strictly after issue/latest observed Dst time |"
+                "| $(_fmt_text(_optional_text(df, row_idx, :issue_time_utc))) | " *
+                "$(_fmt_text(_optional_text(df, row_idx, :target_time_utc))) | " *
+                "$(cohort.reasons[row_idx]) |"
             )
         end
     end
@@ -5930,11 +6092,11 @@ function write_live_comparison_report(
             model_version = _row_model_version(df, row_idx)
             served_version = _row_served_model_version(df, row_idx)
             pred = _prediction_value(df, row_idx, headline_col)
-            ismissing(pred) && (pred = _optional_float(df, row_idx, :pred_dst_nt))
+            !served_active && ismissing(pred) && (pred = _optional_float(df, row_idx, :pred_dst_nt))
             ci05 = _optional_float(df, row_idx, headline_ci05)
-            ismissing(ci05) && (ci05 = _optional_float(df, row_idx, :pred_dst_ci05_nt))
+            !served_active && ismissing(ci05) && (ci05 = _optional_float(df, row_idx, :pred_dst_ci05_nt))
             ci95 = _optional_float(df, row_idx, headline_ci95)
-            ismissing(ci95) && (ci95 = _optional_float(df, row_idx, :pred_dst_ci95_nt))
+            !served_active && ismissing(ci95) && (ci95 = _optional_float(df, row_idx, :pred_dst_ci95_nt))
             ref_pred = _prediction_value(df, row_idx, :inertial_sindy_pred_dst_nt)
             if served_active
                 push!(lines,
@@ -6023,20 +6185,19 @@ function write_live_comparison_report(
     return report_path
 end
 
-function summarize_log(log_path::String)
+function summarize_log(log_path::String; reference::DateTime=now(UTC))
     isfile(log_path) || error("No forecast log exists at $log_path")
     df = read_table(log_path)
     println("Live forecast log: $log_path")
     identity = _operational_log_identity(df)
-    current_labels = _current_served_labels(df)
+    cohort = _report_cohort(df, reference)
+    current_labels = _current_served_labels(df, cohort.valid)
     isempty(current_labels) && push!(current_labels, identity == :inertial_sindy ? "inertial_sindy" : "sindy_core")
     headline = length(current_labels) == 1 ?
         _served_product_name(only(current_labels)) : "Mixed served stages"
     model_specs = _standard_model_columns(df; identity=identity, served_label=headline)
-    # Deduplicate scored rows by (issue hour, target, exact served identity) so pre-guard duplicate rows do
-    # not double-count in the pooled metrics/coverage (see _dedup_scored_indices).
-    verified = _verified_indices(df)
-    kept, n_duplicate_dropped = _dedup_scored_indices(df, verified)
+    kept, n_duplicate_dropped = cohort.accepted, cohort.duplicates
+    isempty(cohort.reasons) || println("Invalid rows excluded: $(length(cohort.reasons))")
     n_duplicate_dropped > 0 && println(
         "(excluded $n_duplicate_dropped duplicate (issue hour, target, served identity) scored row(s) from pooled metrics)")
     current_verified = _rows_for_served_labels(df, kept, current_labels)

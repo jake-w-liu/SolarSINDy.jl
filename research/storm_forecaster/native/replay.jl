@@ -8,13 +8,16 @@ const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","h
 # hours. It cannot supply an uninterrupted history of forecast residuals.
 clock_history(spec, enabled) = enabled && !held(spec)
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
         error("use station response only with default or recovery")
     index_gap && !(mode in (:default,:recovery)) &&
         error("use the minute-index correction only with default or recovery")
+    plasma_partition && firstyear<year(SF.PLASMA_PARTITION_AVAILABLE) && error("fixed plasma partition shares use training data through 2013")
+    plasma_partition && !(plasma_relaxation && view==0 && mode in (:default,:recovery)) &&
+        error("plasma partition requires archive default or recovery with plasma relaxation")
     ground = !isnothing(ground_model)
     ground && !(view==0 && mode in (:default,:recovery)) &&
         error("use the ground fit only with archive default or recovery")
@@ -24,9 +27,10 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
-    verify_replay_files(dir;ground)
+    verify_replay_files(dir;ground,activity=plasma_partition)
     s = masks_for(dir)
     ground && held(s.spec) && error("ground replay requires a chronological split")
+    plasma_partition && held(s.spec) && error("plasma partition requires a chronological split")
     history = clock_history(s.spec, use_clock)
     z = read_ranges(dir,s)
     pos = findall(j -> begin
@@ -116,8 +120,20 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
                               level[j],ages[j],@view(x[:,i]),cols; partial=station_response)
         end
     end
-    if ground
+    if ground || plasma_partition
         h = stored_history()
+    end
+    if plasma_partition
+        for j in eachindex(r)
+            SF.use_partition(level[j],driver[j],error_sd[j],ages[j]) || continue
+            field = fld(issue[j]-ages[j][1],5)
+            index = fld(issue[j]-ages[j][3],5)
+            k = SF.KnownUntil(field,0,index,fld(issue[j],60)-1)
+            isfinite(SF.storm_level(h,k).level) || continue
+            SF.partition_point!(@view(point[:,j]),h,field,index,level[j],q[2,7,j],refs[7,2,j],ages[j][3])
+        end
+    end
+    if ground
         for j in eachindex(r)
             SF.ground_point!(@view(point[:,j]),ground_model,h,issue[j],level[j],error_sd[j],ages[j];plasma_relaxation)
         end
@@ -175,10 +191,15 @@ function interval_replay(d,h;step=.01)
             next += 1
         end
         width[j] = exp(state)
-        curve = @view d.nominal[:,h,j]
-        y = curve[4] .+ width[j] .* (curve .- curve[4])
+        # Match the service. Repair the nominal gaps first, then stretch
+        # the repaired curve about its median with the live width.
+        y = copy(@view d.nominal[:,h,j])
         for k in 2:7
             y[k] = max(y[k], y[k-1]+d.gap[h,j])
+        end
+        if width[j]!=1
+            middle = y[4]
+            y .= middle .+ width[j] .* (y .- middle)
         end
         sd = d.error_sd[i]
         extra = isnan(sd) ? 0. : max(sd^2-SF.LEVEL_ERROR_LEARNED_NT^2,0.)

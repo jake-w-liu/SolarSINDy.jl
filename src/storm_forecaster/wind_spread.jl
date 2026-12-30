@@ -45,9 +45,11 @@ struct WindSpread
 end
 
 "Lines `key = value` of a text file."
-function read_fields(path::AbstractString)
+read_fields(path::AbstractString) = open(io -> read_fields(io, path), path)
+
+function read_fields(io::IO, path::AbstractString)
     fields = Dict{String,String}()
-    for line in readlines(path)                                     # `eachline` would leave the file open when a line is refused
+    for line in eachline(io)
         isempty(strip(line)) && continue
         occursin('=', line) || throw(ArgumentError("$(basename(path)) holds a line without a value"))
         key, value = strip.(split(line, '='; limit=2))
@@ -66,8 +68,10 @@ function field_numbers(fields::Dict{String,String}, key::AbstractString)
 end
 
 "Reads the spread of the wind from `wind_spread.txt` of a model."
-function read_wind_spread(path::AbstractString)
-    f = read_fields(path); numbers(key...) = field_numbers(f, join(key, '_')); hours = 1:FORECAST_HOURS
+read_wind_spread(path::AbstractString) = read_wind_spread(read_fields(path))
+
+function read_wind_spread(f::Dict{String,String})
+    numbers(key...) = field_numbers(f, join(key, '_')); hours = 1:FORECAST_HOURS
     centres = reduce(hcat, [numbers("centres", h) for h in hours]); classes = size(centres, 1); edges = numbers("edges")
     quantiles = [reduce(hcat, [numbers("quantiles", h, c) for c in 1:classes]) for h in hours]
     return WindSpread(numbers("levels"), centres, cat(quantiles...; dims=3), reduce(hcat, [numbers("places", h) for h in hours]), edges, reduce(hcat, [numbers("bursts", b) for b in eachindex(edges)]))

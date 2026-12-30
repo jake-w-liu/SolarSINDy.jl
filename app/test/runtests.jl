@@ -1093,6 +1093,94 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         end
     end
 
+    @eval @testset "Issued forecasts require causal wind and a recent Dst anchor" begin
+        issue = floor(now(UTC), Hour) - Minute(12)
+        anchor = floor(issue, Hour) - Hour(1)
+        fixture(wind, dst) = live_cycle_fixture(issue; vintage=wind, anchor_time=dst, observations=-80.,
+            served_pred=-110., served_lo=-130., served_hi=-90.)
+        for wind in (issue - Hour(6),issue), dst in (anchor,floor(issue,Hour))
+            valid = fixture(wind,dst)
+            @test _valid_live_cycle(valid)
+            @test build_status(valid).available && build_forecast(valid).available
+            @test build_alerts(valid).active
+            @test nrow(verified_rows(valid)) == 4
+        end
+        for bad in (fixture(issue+Millisecond(1),anchor),
+                    fixture(issue-Hour(6)-Millisecond(1),anchor),
+                    fixture(issue,issue+Millisecond(1)),
+                    fixture(issue,anchor-Hour(1)))
+            @test !_valid_live_cycle(bad)
+            @test !build_status(bad).available && !build_forecast(bad).available
+            @test !build_alerts(bad).active
+            @test calibration_summary(bad).n_verified == 0
+        end
+    end
+
+    @eval @testset "An incomplete served product cannot inherit the audit forecast" begin
+        issue = now(UTC) - Minute(10)
+        base = live_cycle_fixture(issue; served_model=CURRENT_OPERATIONAL_SERVED_MODEL_VERSION,
+            superlearner_status="ok", observations=-40., served_pred=-200., served_lo=-210.,
+            served_hi=-190., audit_pred=-5., audit_lo=-10., audit_hi=0.)
+        @test build_status(base).threat.level == 4
+        cols = (:served_pred_dst_nt,:served_pred_dst_ci05_nt,:served_pred_dst_ci95_nt)
+        for fields in (cols, (cols[1],), (cols[2],), (cols[3],))
+            bad = copy(base)
+            for field in fields
+                allowmissing!(bad,field)
+                bad[end,field] = missing
+            end
+            @test !_valid_live_cycle(bad)
+            @test !build_status(bad).available && !build_forecast(bad).available
+            @test nrow(verified_rows(bad)) == 3
+        end
+        outside = copy(base)
+        outside.served_pred_dst_nt[end] = -50.
+        @test !_valid_live_cycle(outside)
+        @test nrow(verified_rows(outside)) == 3
+        @test !_valid_live_cycle(select(base,Not(:superlearner_status)))
+        @test !_valid_live_cycle(select(base,Not(collect(cols))))
+        # Older logs without served columns or a super-learner stage
+        # retain the original operational center and interval together.
+        old = select(live_cycle_fixture(issue),Not(collect(cols)))
+        @test _valid_live_cycle(old) && build_forecast(old).available
+        previous = live_cycle_fixture(issue-Hour(1);served_model=CURRENT_OPERATIONAL_SERVED_MODEL_VERSION,
+            superlearner_status="ok",observations=-40.,served_pred=-101.,served_lo=-120.,served_hi=-90.)
+        broken = copy(base)
+        for field in cols
+            allowmissing!(broken,field)
+            broken[end,field] = missing
+        end
+        prior = build_status(vcat(previous,broken))
+        @test prior.available && prior.superseded_cycle_incomplete
+        @test prior.threat.point_min_dst_nt == -101.
+    end
+
+    @eval @testset "Only known live interval sources and complete served schemas are accepted" begin
+        issue = now(UTC) - Minute(10)
+        for source in ("aci", "conformal", "interval_scale")
+            @test _valid_live_cycle(live_cycle_fixture(issue; interval=source))
+        end
+        for source in ("unknown", "ACI", "aci ", "conformal_depth")
+            bad = live_cycle_fixture(issue; interval=source)
+            @test !_valid_live_cycle(bad)
+            @test !build_status(bad).available && !build_forecast(bad).available
+        end
+        cols = [:served_pred_dst_nt, :served_pred_dst_ci05_nt, :served_pred_dst_ci95_nt]
+        for label in ACCEPTED_OPERATIONAL_SERVED_MODEL_VERSIONS
+            whole = live_cycle_fixture(issue; served_model=label, observations=-70.,
+                served_pred=-180., served_lo=-200., served_hi=-160.,
+                audit_pred=-5., audit_lo=-10., audit_hi=0.)
+            @test _valid_live_cycle(whole)
+            for removed in (cols[1:1], cols[2:3], cols)
+                damaged = select(whole, Not(removed))
+                legacy = label == PREVIOUS_OPERATIONAL_SERVED_MODEL_VERSION && removed == cols
+                @test _valid_live_cycle(damaged) == legacy
+                @test build_forecast(damaged).available == legacy
+                @test nrow(verified_rows(damaged)) == (legacy ? 4 : 0)
+            end
+        end
+    end
+
     @eval @testset "a per-row-coherent cycle is served; an incoherent one is not" begin
         issue = now(UTC) - Minute(10)
         mixed_labels = [CURRENT_OPERATIONAL_SERVED_MODEL_VERSION, CURRENT_OPERATIONAL_SERVED_MODEL_VERSION,
@@ -2643,6 +2731,55 @@ esac
         @test only(usgs_network(stations=["FRD"], reference=reference).stations).station == "FRD"
         @test only(usgs_network(stations=["CMO"], reference=reference).stations).station == "CMO"
         empty!(_NET_CACHE)
+    end
+
+    @eval @testset "A wall-clock correction cannot freeze the feed cache" begin
+        # The measurement timestamps themselves are plausible. Their cache
+        # entries were created under a receipt clock that ran ahead.
+        future = time() + 3600
+        reference = now(UTC)
+        old = (station="FRD", available=true, current_time_utc=jdt(reference-Minute(1)))
+        previous = (_SWPC_CACHE[], _SWPC_REFRESH_TASK[])
+        try
+            # An unscheduled in-flight task keeps these calls offline.
+            _SWPC_CACHE[] = (future, (available=true, marker="bad receipt"))
+            _SWPC_REFRESH_TASK[] = Task(() -> nothing)
+            @test !swpc_snapshot(; wait_timeout=0).available
+            @test !swpc_snapshot_cached_or_refresh().available
+            @test !_run_swpc_refresh(; build_fn=() -> (available=false,)).available
+        finally
+            _SWPC_CACHE[], _SWPC_REFRESH_TASK[] = previous
+        end
+
+        key = ("FRD", 120)
+        net_key = ("FRD",)
+        try
+            for fresh in (true, false)
+                _DBDT_CACHE[key] = (future, old)
+                requests = Ref(0)
+                dbdt = usgs_dbdt(; station="FRD", minutes=120, reference, wait_timeout=30,
+                    compute_fn=(s, m) -> begin
+                        requests[] += 1
+                        (station=s, available=fresh, current_time_utc=jdt(reference))
+                    end)
+                @test requests[] == 1
+                @test dbdt.available == fresh
+                @test !fresh || dbdt.current_time_utc == jdt(reference)
+                _NET_CACHE[net_key] = (future, [(station="FRD", time_utc=old.current_time_utc)])
+                requests[] = 0
+                net = usgs_network(; stations=["FRD"], reference, wait_timeout=30,
+                    brief_fn=s -> begin
+                        requests[] += 1
+                        fresh ? (station=s, time_utc=jdt(reference)) : nothing
+                    end)
+                @test requests[] == 1
+                @test net.available == fresh
+                @test !fresh || only(net.stations).time_utc == jdt(reference)
+            end
+        finally
+            delete!(_DBDT_CACHE, key)
+            delete!(_NET_CACHE, net_key)
+        end
     end
 
     @eval @testset "live source freshness, timestamp windows, and bounded caches" begin

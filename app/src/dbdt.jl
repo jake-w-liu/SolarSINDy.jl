@@ -395,7 +395,7 @@ end
 function _refresh_dbdt(key::Tuple{String,Int}, compute_fn, reference::Union{Nothing,DateTime})
     code, minutes = key
     cached_entry = lock(_DBDT_LOCK) do
-        get(_DBDT_CACHE, key, nothing)
+        _received_entry(get(_DBDT_CACHE, key, nothing))
     end
     val = try
         _with_upstream_refresh_slot() do
@@ -435,7 +435,7 @@ function _refresh_dbdt(key::Tuple{String,Int}, compute_fn, reference::Union{Noth
     # A slower overlapping request must not replace a newer observation that another
     # request stored while this one was fetching.
     selected = lock(_DBDT_LOCK) do
-        latest_entry = get(_DBDT_CACHE, key, nothing)
+        latest_entry = _received_entry(get(_DBDT_CACHE, key, nothing))
         if latest_entry !== nothing
             latest = _current_dbdt_result(
                 latest_entry[2]; reference=reference, cached=true,
@@ -472,7 +472,7 @@ function usgs_dbdt(; station::AbstractString = "FRD", minutes::Int = 120,
     # identity; potentially blocking upstream work then enters the shared execution slot.
     cached_entry, refreshing = lock(_DBDT_LOCK) do
         task = get(_DBDT_REFRESH_TASKS, key, nothing)
-        (get(_DBDT_CACHE, key, nothing), task !== nothing && !istaskdone(task))
+        (_received_entry(get(_DBDT_CACHE, key, nothing)), task !== nothing && !istaskdone(task))
     end
     if cached_entry !== nothing && (time() - cached_entry[1]) <= DBDT_TTL
         return merge(_current_dbdt_result(cached_entry[2]; reference, cached=true),
@@ -486,7 +486,7 @@ function usgs_dbdt(; station::AbstractString = "FRD", minutes::Int = 120,
     outcome = _await_keyed_refresh(task, wait_timeout)
     if outcome === nothing
         stale = lock(_DBDT_LOCK) do
-            get(_DBDT_CACHE, key, nothing)
+            _received_entry(get(_DBDT_CACHE, key, nothing))
         end
         stale === nothing && return _pending_dbdt(code, !istaskdone(task))
         val = _current_dbdt_result(stale[2]; reference=reference, cached=true)
@@ -496,7 +496,7 @@ function usgs_dbdt(; station::AbstractString = "FRD", minutes::Int = 120,
         err, _ = outcome.error
         err isa InterruptException && throw(err)
         stale = lock(_DBDT_LOCK) do
-            get(_DBDT_CACHE, key, nothing)
+            _received_entry(get(_DBDT_CACHE, key, nothing))
         end
         val = stale === nothing ? (station=code, available=false, error=string(err)) :
               _current_dbdt_result(stale[2]; reference, cached=true)

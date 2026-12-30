@@ -109,7 +109,7 @@ end
 function _refresh_usgs_network(key::Tuple, codes::Vector{String}, brief_fn,
                                reference::Union{Nothing,DateTime})
     cached_entry = lock(_NET_LOCK) do
-        get(_NET_CACHE, key, nothing)
+        _received_entry(get(_NET_CACHE, key, nothing))
     end
     fetched = try
         _with_upstream_refresh_slot() do
@@ -128,7 +128,7 @@ function _refresh_usgs_network(key::Tuple, codes::Vector{String}, brief_fn,
     used_cache = false
     if !isempty(fetched)
         st, used_cache = lock(_NET_LOCK) do
-            latest_entry = get(_NET_CACHE, key, nothing)
+            latest_entry = _received_entry(get(_NET_CACHE, key, nothing))
             latest = latest_entry === nothing ? Any[] :
                      _current_stations(latest_entry[2]; reference=reference)
             merged, retained = _merge_station_rows(fetched, latest, codes)
@@ -137,7 +137,7 @@ function _refresh_usgs_network(key::Tuple, codes::Vector{String}, brief_fn,
         end
     else
         st = lock(_NET_LOCK) do
-            latest_entry = get(_NET_CACHE, key, nothing)
+            latest_entry = _received_entry(get(_NET_CACHE, key, nothing))
             cached_value = latest_entry === nothing ? Any[] : latest_entry[2]
             current = _current_stations(cached_value; reference=reference)
             _bounded_time_cache_put!(
@@ -177,7 +177,7 @@ function _network_request(key::Tuple, codes, brief_fn::F, reference, wait_timeou
     # Cache and in-flight bookkeeping are brief lock sections. Each station tuple owns at most one
     # refresh task; potentially blocking upstream work then enters the shared execution slot.
     cached_entry = lock(_NET_LOCK) do
-        get(_NET_CACHE, key, nothing)
+        _received_entry(get(_NET_CACHE, key, nothing))
     end
     st = cached_entry === nothing ? nothing :
          _current_stations(cached_entry[2]; reference=reference)
@@ -193,7 +193,7 @@ function _network_request(key::Tuple, codes, brief_fn::F, reference, wait_timeou
     outcome = _await_keyed_refresh(task, wait_timeout)
     if outcome === nothing
         st = lock(_NET_LOCK) do
-            latest_entry = get(_NET_CACHE, key, nothing)
+            latest_entry = _received_entry(get(_NET_CACHE, key, nothing))
             latest_entry === nothing ? Any[] :
                 _current_stations(latest_entry[2]; reference=reference)
         end
@@ -203,7 +203,7 @@ function _network_request(key::Tuple, codes, brief_fn::F, reference, wait_timeou
         err, _ = outcome.error
         err isa InterruptException && throw(err)
         st = lock(_NET_LOCK) do
-            latest_entry = get(_NET_CACHE, key, nothing)
+            latest_entry = _received_entry(get(_NET_CACHE, key, nothing))
             latest_entry === nothing ? Any[] :
                 _current_stations(latest_entry[2]; reference=reference)
         end

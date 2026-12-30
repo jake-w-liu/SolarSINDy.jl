@@ -23,6 +23,7 @@ include("native/fallback.jl")
 function replay_options(args)
     ground_model = nothing
     index_gap = false
+    plasma_partition = false
     station_model, plasma_relaxation, dst_lag, station_response = nothing, false, false, false
     i = 1
     while i <= length(args)
@@ -41,6 +42,9 @@ function replay_options(args)
         elseif args[i]=="--dst-lag" && !dst_lag
             dst_lag = true
             i += 1
+        elseif args[i]=="--plasma-partition" && !plasma_partition
+            plasma_partition = true
+            i += 1
         elseif args[i]=="--plasma-relaxation" && !plasma_relaxation
             plasma_relaxation = true
             i += 1
@@ -48,7 +52,7 @@ function replay_options(args)
             error("unknown, incomplete or duplicate replay option $(args[i])")
         end
     end
-    return station_model, plasma_relaxation, dst_lag, station_response, ground_model, index_gap
+    return station_model, plasma_relaxation, dst_lag, station_response, ground_model, index_gap, plasma_partition
 end
 
 function cli(args)
@@ -89,14 +93,15 @@ function cli(args)
         n = outages_only || stage=="watches" ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full or assess")
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap = replay_options(args[n+1:end])
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition = replay_options(args[n+1:end])
         d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
-                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap)
+                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition)
         isnothing(ground_model) || println("Ground model ",ground_model.checksum)
         station_response && println("Station response enabled")
         index_gap && println("Sixth-hour minute-index correction enabled")
         dst_lag && println("Delayed Dst calibration enabled for ",length(d.lag_slopes)," issues")
         plasma_relaxation && println("Plasma relaxation enabled")
+        plasma_partition && println("Seventh-hour plasma partition enabled")
         isnothing(station_model) || println("Station model ",station_model.checksum)
         if stage=="watches"
             watch_rates(d)
@@ -115,8 +120,8 @@ function cli(args)
             storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
-            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap]
+            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT

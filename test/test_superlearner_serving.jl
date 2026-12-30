@@ -191,6 +191,44 @@ _experts(values) = NamedTuple{SUPERLEARNER_SERVING_EXPERTS}(Tuple(Float64.(value
         bundle = build_superlearner_fixture_bundle(joinpath(root, "good"))
         artifacts = load_superlearner_serving_artifacts(bundle.dir)
 
+        @testset "the deployment calendar cannot use its own targets" begin
+            check = SolarSINDy._superlearner_serving_calendar
+            selection = copy(artifacts.selection)
+            manifest = artifacts.manifest
+            guard = copy(artifacts.guard)
+            y = artifacts.fold_year
+            cutoff = DateTime(y, 1, 1) - Day(7)
+            selection["training_max_target_utc"] = string(cutoff)
+            selection["training_first_issue_utc"] = string(cutoff - Day(2))
+            selection["training_last_issue_utc"] = string(cutoff - Hour(7))
+            check_selection(d) = check(d, guard, manifest)
+            @test check_selection(selection) == (y, cutoff, artifacts.oof_pool_years)
+            for (key, value) in (
+                "training_max_target_utc" => string(cutoff + Hour(1)),
+                "training_max_target_utc" => string(cutoff - Minute(1)),
+                "training_first_issue_utc" => string(cutoff - Hour(1)),
+                "training_last_issue_utc" => string(cutoff - Hour(6)),
+                "pool_target_cutoff_utc" => string(cutoff + Day(1)),
+                "embargo_hours" => 0,
+                "pool_target_embargo_hours" => 0,
+                "oof_pool_years" => [0, y-1],
+                "oof_pool_years" => [y-1, y-1],
+                "conformal_pool_years" => [y],
+                "conformal_pool_years" => Int[],
+                "conformal_pool_years" => [first(artifacts.oof_pool_years) - 1],
+                "conformal_pool_years" => [y-1, y-1],
+            )
+                bad = merge(selection, Dict(key => value))
+                @test_throws ErrorException check_selection(bad)
+            end
+            @test_throws ErrorException check_selection(delete!(copy(selection), "conformal_pool_years"))
+            other = copy(manifest)
+            other.count[other.entry_type .== "fold"] .= y + 1
+            @test_throws ErrorException check(selection, guard, other)
+            guard["pool_target_cutoff_utc"] = string(cutoff - Hour(1))
+            @test_throws ErrorException check_selection(selection)
+        end
+
         @testset "a well-formed bundle loads and reports what it holds" begin
             @test artifacts.identity == SUPERLEARNER_SERVED_IDENTITY
             @test artifacts.served_variant == SUPERLEARNER_SERVED_VARIANT

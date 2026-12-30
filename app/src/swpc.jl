@@ -332,6 +332,13 @@ function _build_swpc_snapshot()
             solar_wind = sw, kp = kp, scales = sc, alerts = al)
 end
 
+# A backward adjustment of the system clock can put a cached receipt
+# in the future. It is unsafe as either a fresh reading or an outage fallback.
+function _received_entry(entry)
+    entry === nothing && return nothing
+    return isfinite(entry[1]) && entry[1] <= time() ? entry : nothing
+end
+
 function _run_swpc_refresh(; build_fn=_build_swpc_snapshot)
     cache_result = false
     val = nothing
@@ -343,7 +350,7 @@ function _run_swpc_refresh(; build_fn=_build_swpc_snapshot)
                 out
             else
                 stale = lock(_SWPC_LOCK) do
-                    c = _SWPC_CACHE[]; c === nothing ? nothing : c[2]
+                    c = _received_entry(_SWPC_CACHE[]); c === nothing ? nothing : c[2]
                 end
                 # Preserve the last source snapshot, but advance the retry clock. Otherwise an
                 # upstream outage makes every dashboard request launch the same failed refresh.
@@ -353,7 +360,7 @@ function _run_swpc_refresh(; build_fn=_build_swpc_snapshot)
         catch e
             e isa InterruptException && rethrow()
             stale = lock(_SWPC_LOCK) do
-                c = _SWPC_CACHE[]; c === nothing ? nothing : c[2]
+                c = _received_entry(_SWPC_CACHE[]); c === nothing ? nothing : c[2]
             end
             cache_result = true
             if stale !== nothing
@@ -395,7 +402,7 @@ function swpc_snapshot(; wait_timeout::Real=SWPC_REQUEST_WAIT_S)
     isfinite(wait_timeout) && wait_timeout >= 0 ||
         throw(ArgumentError("wait_timeout must be finite and nonnegative"))
     fresh, task = lock(_SWPC_LOCK) do
-        c = _SWPC_CACHE[]
+        c = _received_entry(_SWPC_CACHE[])
         c !== nothing && (time() - c[1]) <= SWPC_TTL ? (c[2], nothing) :
             (nothing, _start_swpc_refresh_locked())
     end
@@ -409,7 +416,7 @@ function swpc_snapshot(; wait_timeout::Real=SWPC_REQUEST_WAIT_S)
         Base.timedwait(() -> istaskdone(task), Float64(wait_timeout); pollint=0.01) === :ok
     ready && return fetch(task)
     stale = lock(_SWPC_LOCK) do
-        c = _SWPC_CACHE[]
+        c = _received_entry(_SWPC_CACHE[])
         c === nothing ? nothing : c[2]
     end
     return stale === nothing ? _unavailable_swpc_snapshot() : stale
@@ -423,7 +430,7 @@ precompile(Core.kwcall,
 
 function swpc_snapshot_cached_or_refresh()
     fresh, stale = lock(_SWPC_LOCK) do
-        c = _SWPC_CACHE[]
+        c = _received_entry(_SWPC_CACHE[])
         if c !== nothing && (time() - c[1]) <= SWPC_TTL
             (c[2], nothing)
         else
