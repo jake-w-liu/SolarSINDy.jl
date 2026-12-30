@@ -8,7 +8,12 @@ const CONTROLS = ("last","OBrien","OBrien predicted","Burton","Burton predicted"
                   "climatology","Burton hourly","OBrien hourly")
 
 function utc_hour(x)
-    t = DateTime(chopsuffix(String(x),"Z"))
+    # DateTime fills absent fields with January, day one and midnight.
+    # An incomplete annual label must not acquire a different issue hour.
+    stamp = chopsuffix(String(x),"Z")
+    occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}(?::[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?)?\z",stamp) ||
+        error("expected a complete UTC date and hour")
+    t = DateTime(stamp)
     h,rem = divrem(Dates.value(t-EPOCH),3600000)
     iszero(rem) || error("expected whole UTC hours")
     h
@@ -21,13 +26,15 @@ function annual_checksums(run)
     ispath(path) || islink(path) || return nothing
     isfile(path) || error("invalid annual checksum file $path")
     hashes = Dict{String,String}()
-    for line in eachline(path)
-        isempty(line) && continue
-        record = match(r"^([0-9a-fA-F]{64}) [ *](.+)$",line)
-        isnothing(record) && error("invalid annual checksum record in $path")
-        key = chopprefix(replace(record[2],'\\'=>'/'),"./")
-        haskey(hashes,key) && error("duplicate annual checksum for $key in $path")
-        hashes[key] = lowercase(record[1])
+    open(path) do io
+        for line in eachline(io)
+            isempty(line) && continue
+            record = match(r"^([0-9a-fA-F]{64}) [ *](.+)$",line)
+            isnothing(record) && error("invalid annual checksum record in $path")
+            key = chopprefix(replace(record[2],'\\'=>'/'),"./")
+            haskey(hashes,key) && error("duplicate annual checksum for $key in $path")
+            hashes[key] = lowercase(record[1])
+        end
     end
     return hashes
 end
@@ -337,7 +344,9 @@ function paired_alerts(odds, forecast, target, free, x)
     cut = n<length(scores) ? scores[n+1] : -Inf
     own = paired .& (odds .> cut)
     delta = Int.(own .& event) .- Int.(other .& event)
-    return (;own,other,delta,matched=count(own .& quiet)==n)
+    # Zero false warnings on two empty samples cannot establish a match.
+    pairs = count(paired)
+    return (;own,other,delta,pairs,matched=pairs>0 && count(own .& quiet)==n)
 end
 
 function warning_checks(io,d,c,odds)
@@ -359,6 +368,7 @@ function warning_checks(io,d,c,odds)
             a,b = Dict{Int,Int}(),Dict{Int,Int}()
             for (j,h) in pairs(LEADS)
                 row = paired_alerts(odds[h,:,l],c.grid[:,ref,h],truth[h,:],eligible,x)
+                row.pairs==0 && println(io,"C3 no eligible pairs at $h h for $(CONTROLS[ref]) and $x")
                 paired &= row.matched
                 for i in eachindex(c.t)
                     hits[w.wk[i],j] += row.delta[i]
@@ -369,6 +379,7 @@ function warning_checks(io,d,c,odds)
             lead = sum(get(a,t,0)-get(b,t,0) for t in events)
             low = vec(minimum(c.grid[:,ref,collect(LEADS)];dims=2))
             window = paired_alerts(odds[8,:,l], low, vec(minimum(truth;dims=1)), eligible,x)
+            window.pairs==0 && println(io,"C3 no eligible seven-hour windows for $(CONTROLS[ref]) and $x")
             for i in eachindex(c.t)
                 hits[w.wk[i],end] += window.delta[i]
             end

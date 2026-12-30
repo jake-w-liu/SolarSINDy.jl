@@ -118,16 +118,24 @@ function comparison(result,data,dir)
     end
 end
 
-function run(first,stop,log,tables,out)
+include("julia/check_file.jl")
+include("julia/additional.jl")
+
+function run(first,stop,log,tables,out;parameters=nothing,raw=R.RAW)
     first<stop && day(first)==day(stop)==1 || error("use ordered month boundaries")
     check() = Dict(k*".npz"=>R.filehash(joinpath(tables,k*".npz")) for k in ("random","daily","realtime"))
-    controls,inputs,record = check(),R.inventory(R.RAW,stop),R.log_inventory(log)
+    extra = isnothing(parameters) ? nothing : checked_file(parameters)
+    controls,inputs,record = check(),R.inventory(raw,stop),R.log_inventory(log)
     R.publish(out) do tmp
-        result = R.replay(R.measurements(R.RAW,stop),log,first,stop)
+        result = R.replay(R.measurements(raw,stop),log,first,stop)
         data = (;(k=>read_table(tables,k) for k in (:random,:daily,:realtime))...)
         R.save_replay(result,tmp)
         comparison(result,data,tmp)
-        inputs==R.inventory(R.RAW,stop) && record==R.log_inventory(log) && controls==check() ||
+        if !isnothing(extra)
+            additional(result,data,tmp,extra)
+            R.filehash(extra.path)==extra.sha || error("additional model changed during comparison")
+        end
+        inputs==R.inventory(raw,stop) && record==R.log_inventory(log) && controls==check() ||
             error("inputs changed during comparison")
         for (path,hashes) in (("inputs",inputs),("record",record),("controls",controls))
             R.checksums(joinpath(tmp,path*".sha256"),hashes)
@@ -138,9 +146,12 @@ function run(first,stop,log,tables,out)
         end
     end
 end
+
+function main(args;raw=R.RAW)
+    (length(args)==5 || (length(args)==7 && args[6]=="--parameters")) ||
+        error("compare.jl FIRST STOP LOG_FOLDER CONTROL_TABLES NEW_FOLDER [--parameters FILE]")
+    run(Date(args[1]),Date(args[2]),args[3:5]...;raw,parameters=length(args)==7 ? args[7] : nothing)
+end
 end
 
-if abspath(PROGRAM_FILE)==@__FILE__
-    length(ARGS)==5 || error("compare.jl FIRST STOP LOG_FOLDER CONTROL_TABLES NEW_FOLDER")
-    OddsComparison.run(OddsComparison.Date(ARGS[1]),OddsComparison.Date(ARGS[2]),ARGS[3:end]...)
-end
+abspath(PROGRAM_FILE)==@__FILE__() && OddsComparison.main(ARGS)

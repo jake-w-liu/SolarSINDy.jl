@@ -38,6 +38,8 @@ function spread_text(s::SF.WindSpread)
            join(line("bursts_$b", s.bursts[:, b]) for b in eachindex(s.edges))
 end
 
+include("test_exact_decay.jl")
+
 @testset "storm equation" begin
     @test SF.injection(Q0, 0.5, 3.0) == 0 && SF.injection(Q0, 0.0, 50.0) == 0
     @test SF.injection(Q0, 50.5, 12.0) ≈ -5 * 50 / sqrt(2) * 2 rtol = 1e-12                # x = Es, (12/3)^0.5 = 2
@@ -1051,6 +1053,274 @@ end
     end
 end
 
+@testset "Daily wind agrees with a complete causal merge" begin
+    n = 14*288
+    first = n-287
+    function craft(v,z)
+        return (bx=zeros(n), by=zeros(n), bz=fill(z,n), b=fill(5.,n),
+                v=fill(v,n), n=fill(3.,n), t=fill(8e4,n))
+    end
+    function check_day(series; kwargs...)
+        full = SF.merge_sensors(series; look_ahead=false, kwargs...)
+        last = SF.merge_sensors_since(series,first; look_ahead=false, kwargs...)
+        for key in (:bx,:by,:bz,:b,:v,:n,:t,:field_from,:plasma_from,:density_from)
+            @test isequal(last[key][first:end],full[key][first:end])
+        end
+        @test last.doubtful==full.doubtful && last.turned[first:end,:]==full.turned[first:end,:]
+        return last
+    end
+    # Exactly 72 vectors are in the one-day window at the last
+    # comparison. It still matters ten days later for one final bin.
+    a, b = craft(400.,5.), craft(410.,-5.)
+    end_of_turn = first - SF.TURN_MEMORY_BINS
+    a.bz .= NaN
+    a.bz[end_of_turn-287:end_of_turn-216] .= 5.
+    m = check_day([a,b])
+    @test isnan(m.bz[first]) && m.bz[first+1]==-5.
+    # While the preferred spacecraft is missing, a disputed speed
+    # cannot take its place before the earlier comparison expires.
+    a, b, c = craft(400.,5.), craft(600.,5.), craft(410.,5.)
+    a.v[first:end] .= NaN
+    c.v[first:end] .= NaN
+    @test SF.speed_replay_start([a,b,c],first)==1
+    @test isnan(check_day([a,b,c]).v[first])
+    # Full agreement before midnight clears the earlier dispute.
+    b.v[first-12:first-1] .= 400.
+    @test SF.speed_replay_start([a,b,c],first)==first
+    @test check_day([a,b,c]).v[first]==600.
+    # A single missing mean prevents the reset, even if all other
+    # instruments agree. An established sensor may be absent.
+    b.v[first-1] = NaN
+    @test SF.speed_replay_start([a,b,c],first) < first
+    check_day([a,b,c];plasma_settled=[true,false,true])
+end
+
+@testset "Causal snapshot of minute wind readings" begin
+    origin = DateTime(2015)
+    function stream(n; start=1)
+        local r = SF.SensorRecords(n)
+        for j in start:n
+            r.bx[j] = r.by[j] = 0.
+            r.bz[j] = -4. + 0.01mod(j,5)
+            r.b[j] = 5.
+            r.v[j] = 400.
+            r.n[j] = 1. + 0.01mod(j,5)
+            r.t[j] = 8e4
+            r.field_good[j] = r.plasma_good[j] = r.plasma_sent[j] = true
+        end
+        return r
+    end
+    at(r,t;kw...) = SF.snapshot_wind(r,origin,origin+Minute(t);kw...)
+    empty_wind = at(Dict{Symbol,SF.SensorRecords}(),12)
+    @test isempty(empty_wind.names) && length(empty_wind.v)==2 && all(isnan,empty_wind.p)
+    @test empty_wind.field_from == [0,0]
+    @test isempty(at(Dict(:ACE=>stream(0)),0).v)
+    @test_throws ArgumentError at(Dict(:ACE=>stream(5),:ace=>stream(5)),10)
+    @test_throws ArgumentError SF.snapshot_wind(Dict(:ACE=>stream(5)),origin+Hour(1),origin+Hour(2))
+    r = stream(15)
+    original = deepcopy(r)
+    # Only the first bin is available. Later readings and a missing
+    # suffix give exactly the same result, including the source labels.
+    x = at(Dict(:DSCOVR=>r),13)
+    @test isequal(x,at(Dict(" dscovr "=>stream(5)),13))
+    @test x.names == ["DSCOVR"] && x.field_from == x.plasma_from == [1,0]
+    @test x.v[1] == 400. && isnan(x.v[2])
+    @test x.p[1] ≈ 0.32*1.02 && isnan(x.p[2])
+    @test all(k->isequal(getfield(r,k),getfield(original,k)),fieldnames(SF.SensorRecords))
+    r.bz[6:end] .= -400.
+    r.b[6:end] .= 420.
+    r.v[6:end] .= 2900.
+    @test isequal(x,at(Dict(:DSCOVR=>r),13))
+    late = at(Dict(:DSCOVR=>r),13;known=SF.KnownUntil(2,1,0,-1))
+    @test late.bz[2] == -400. && isnan(late.v[2])
+    late = at(Dict(:DSCOVR=>original),13;known=SF.KnownUntil(1,2,0,-1))
+    @test isnan(late.bz[2]) && late.v[2] == 400.
+    # Rotation and calibration are applied separately to each sensor.
+    a = stream(5)
+    a.by .= 10.
+    a.bz .= 0.
+    a.b .= 10.
+    a.n .= 5.
+    ace = at(Dict(:ACE=>a),10)
+    @test ace.by[1] ≈ 10cosd(3) && ace.bz[1] ≈ 10sind(3)
+    @test ace.n[1] ≈ sqrt(33.) && ace.p[1] ≈ 0.32sqrt(33.)
+    @test at(Dict(:ACE=>a),10;ace_latitude=[-3.]).bz[1] == 0.
+    @test isequal(ace,at(Dict(:ACE=>a),10;ace_latitude=[NaN,45.]))
+    solar = at(Dict(:SOLAR1=>a),10)
+    @test solar.v[1] ≈ 410.
+    @test solar.n[1] ≈ sqrt((5*1.025)^2+4.5^2-2.5^2)/1.025
+    @test solar.p[1] ≈ 2e-6 * solar.n[1] * 410^2
+    # At the start of an hour the latitude at that timestamp suffices.
+    # The next hour cannot influence an earlier bin.
+    @test isequal(ace,at(Dict(:ACE=>a),10;ace_latitude=[0.,70.]))
+    start = DateTime(2004,8,23)
+    early = SF.snapshot_wind(Dict(:ACE=>a),start,start+Minute(10))
+    @test early.bz[1] ≈ 10sind(35.4)
+    # A speed belongs to its own instrument, even when another instrument
+    # provides the density. Compute pressure only after merging the two.
+    imap, solar1 = stream(5), stream(5)
+    imap.n .= 3.
+    solar1.v .= 440.
+    merged = at(Dict(:SOLAR1=>solar1,:ACE=>a,:IMAP=>imap),10)
+    @test merged.names == ["ACE","IMAP","SOLAR1"]
+    @test merged.plasma_from[1] == 3 && merged.density_from[1] == 2
+    @test merged.v[1] ≈ 451. && merged.n[1] == 3.
+    @test merged.p[1] ≈ 2e-6 * 3 * 451^2
+    solar1.v .= 280.
+    solar1.t .= 5e4
+    @test at(Dict(:SOLAR1=>solar1),10).v[1] ≈ 287.
+    @test isnan(at(Dict(:DSCOVR=>solar1),10).v[1])
+    # Five-minute jumps are never put back by a later confirmation.
+    r = stream(35)
+    r.v[16:end] .= 650.
+    jump = at(Dict(:DSCOVR=>r),40)
+    @test all(isnan,jump.v[4:5]) && jump.v[6]==650.
+    # The current partial day must not move the settlement cutoff.
+    # Exactly half as many values over the two completed days suffice.
+    r = stream(2895)
+    for (start,new) in ((1441,true),(1446,false))
+        q = at(Dict(:IMAP=>stream(2895;start),:DSCOVR=>r),2900)
+        @test q.names == ["DSCOVR","IMAP"]
+        @test q.field_from[579] == (new ? SF.SEVERAL_SPACECRAFT : 1)
+        @test q.plasma_from[579] == (new ? 2 : 1)
+        @test q.v[579] ≈ (new ? 410. : 400.)
+        @test q.field_from[288] == 1 && q.plasma_from[288] == 1
+    end
+    # Before 72 completed hours the density keeps its own scale.
+    d = at(Dict(:DSCOVR=>stream(4330)),4330)
+    @test d.n[864] ≈ 1.02 && d.n[865] ≈ 4.5 && isnan(d.n[866])
+    @test d.p[865] ≈ 1.44
+end
+
+@testset "Bounded wind input and retained state" begin
+    o=DateTime(2015)
+    r=Dict{Symbol,SF.SensorRecords}()
+    @test_throws ArgumentError SF.snapshot_wind(r,o,o+Day(367))
+    @test_throws ArgumentError SF.snapshot_state(r,o,o+Day(367))
+    @test length(SF.snapshot_wind(r,o,o+Day(366)).v)==366*288
+    @test SF.snapshot_state(r,o,o+Day(366)).bins==36*288
+    q=SF.SensorRecords(5)
+    broken=deepcopy(q)
+    empty!(broken.b)
+    @test_throws DimensionMismatch SF.snapshot_wind(Dict(:ACE=>broken),o,o)
+    many=Dict(string(i)=>SF.SensorRecords(0) for i in 1:17)
+    @test_throws ArgumentError SF.snapshot_wind(many,o,o+Minute(10))
+    fewer=Dict(string(i)=>SF.SensorRecords(0) for i in 1:5)
+    @test_throws ArgumentError SF.snapshot_state(fewer,o,o+Day(366))
+    state=SF.snapshot_state(Dict(:ACE=>q),o,o+Day(1))
+    empty!(state.sensors["ACE"].measured.bz)
+    @test_throws DimensionMismatch SF.snapshot_wind(r,o+Day(1),o+Day(2);state)
+    # A short interval at the low end of DateTime needs the original
+    # ACE spin-phase correction. Its offset from 2004 overflows Int64.
+    base=DateTime(Dates.UTM(cld(typemin(Int64),86_400_000)*86_400_000))
+    q.field_good .= true
+    q.bx .= 0.; q.by .=10.; q.bz .= 0.; q.b .=10.
+    z=SF.snapshot_wind(Dict(:ACE=>q),base,base+Minute(10))
+    @test z.bz[1] ≈ 10sind(35.4)
+end
+
+@testset "Causal carry of the wind checks across UTC midnight" begin
+    old = DateTime(2015)
+    midnight = old + Day(1)
+    function plain(minutes)
+        r = SF.SensorRecords(minutes)
+        for i in eachindex(r.b)
+            r.bx[i]=r.by[i]=0.
+            r.bz[i]=-4. + mod(i,5)*0.01
+            r.b[i]=5.
+            r.v[i]=400.
+            r.n[i]=2. + mod(i,5)*0.01
+            r.t[i]=8e4
+            r.field_good[i]=r.plasma_sent[i]=r.plasma_good[i]=true
+        end
+        return r
+    end
+    slice(r,i) = SF.SensorRecords((getfield(r,k)[i] for k in fieldnames(SF.SensorRecords))...)
+    onlycraft(r) = Dict(:DSCOVR=>r)
+    function split_wind(r,n=1440)
+        state=SF.snapshot_state(onlycraft(r),old,midnight)
+        issue=old+Minute(length(r.v)+5)
+        from_raw=SF.snapshot_wind(onlycraft(r),old,issue)
+        rest=onlycraft(slice(r,n+1:length(r.v)))
+        next=SF.snapshot_wind(rest,midnight,issue;state)
+        @test isequal(next,SF.snapshot_wind(rest,midnight,issue;state))
+        for k in (:bx,:by,:bz,:b,:v,:n,:t,:p,:field_from,:plasma_from,:density_from)
+            @test isequal(next[k],from_raw[k][n÷5+1:end])
+        end
+        return next
+    end
+    # Two disputed means before midnight count toward the third, but
+    # are never restored by later readings.
+    rise=plain(1455)
+    rise.v[1431:end].=650.
+    @test split_wind(rise).v[1]==650.
+    peak=plain(1455)
+    peak.n[1431:end].+=40.
+    @test isfinite(split_wind(peak).p[1])
+    fall=plain(1455)
+    fall.v[1426:end].=270.
+    fall.t[1426:end].=1e4
+    @test split_wind(fall).v[1]==270.
+    # The previous day's magnetic field may confirm a shock immediately.
+    shock=plain(1455)
+    shock.v[1441:end].=650.
+    shock.b[1441:end].=25.
+    @test split_wind(shock).v[1]==650.
+    # The same stuck readings fill fourteen minutes before midnight.
+    stuck=plain(1460)
+    stuck.bz[1427:end].=-4.
+    stuck.n[1427:end].=2.
+    @test all(isnan,split_wind(stuck).v)
+    # Earlier flags still count for the first hour.
+    flags=plain(1510)
+    flags.plasma_good[1381:1440].=false
+    out=split_wind(flags)
+    @test isnan(out.v[1]) && isfinite(out.v[12])
+    # No number of missing days clears the last twelve accepted fluxes.
+    seed=SF.snapshot_state(onlycraft(plain(60)),old,midnight)
+    empty_pages=Dict{Symbol,SF.SensorRecords}()
+    origin=old+Day(90)
+    carry=SF.snapshot_state(empty_pages,midnight,origin;state=seed)
+    empty_issue=SF.snapshot_wind(empty_pages,origin,origin+Hour(1);state=carry)
+    @test all(isnan,empty_issue.v) && all(isnan,empty_issue.bz) && all(isnan,empty_issue.p)
+    @test all(iszero,empty_issue.field_from) && all(iszero,empty_issue.plasma_from)
+    high=plain(15)
+    high.n.+=48.
+    warm=SF.snapshot_wind(onlycraft(high),origin,origin+Minute(20);state=carry)
+    cold=SF.snapshot_wind(onlycraft(high),origin,origin+Minute(20))
+    @test all(isfinite,cold.p[1:3]) && all(isnan,warm.p[1:2]) && warm.p[3]==cold.p[3]
+    @test isequal(warm.v,cold.v) && warm.density_from==[0,0,1,0]
+    @test_throws ArgumentError SF.snapshot_wind(onlycraft(high),origin,origin+Minute(20);state=seed)
+    @test_throws ArgumentError SF.snapshot_state(onlycraft(high),origin,origin+Hour(1))
+    @test_throws ArgumentError SF.snapshot_state(onlycraft(high),origin+Hour(1),origin+Day(1))
+    @test_throws ArgumentError SF.snapshot_state(onlycraft(high),origin,origin+Day(1);state=seed)
+    # The next day can introduce a new spacecraft while an earlier
+    # one is absent. History remains available for settlement alone.
+    seed = SF.snapshot_state(Dict(:ACE=>plain(1440)),old,midnight)
+    fresh = SF.snapshot_wind(onlycraft(plain(5)),midnight,midnight+Minute(10);state=seed)
+    @test fresh.names==["ACE","DSCOVR"] && fresh.field_from==fresh.plasma_from==[2,0]
+    @test_throws ArgumentError SF.snapshot_wind(onlycraft(high),midnight,midnight+Minute(20);
+                                               state=seed,known=SF.KnownUntil(-1,1,0,-1))
+    # Neither state creation nor the next call may look beyond its
+    # own boundary. Measurement limits stay relative to the new origin.
+    a=plain(1460)
+    a.b[1441:end].=100.
+    a.v[1441:end].=1800.
+    state = SF.snapshot_state(onlycraft(a),old,midnight)
+    q = SF.snapshot_wind(onlycraft(plain(20)),midnight,midnight+Minute(20);
+                         state,known=SF.KnownUntil(2,1,0,-1))
+    @test q.field_from==[1,1,0,0] && q.plasma_from==[1,0,0,0] && isfinite(q.p[1])
+    @test q.v[1]==400. && q.b[1]==5.
+    @test isempty(SF.snapshot_wind(empty_pages,midnight,midnight;state).p)
+    # Raw speed, before sensor-specific scaling, sets the retained
+    # particle fluxes. The first rise is just below the spike limit.
+    solar = SF.snapshot_state(Dict(:SOLAR1=>plain(1440)),old,midnight)
+    r=plain(5)
+    r.n.=9.9
+    q = SF.snapshot_wind(Dict(:SOLAR1=>r),midnight,midnight+Minute(10);state=solar)
+    @test q.v[1] ≈ 410. && isfinite(q.p[1])
+end
+
 @testset "NOAA feed" begin
     origin = DateTime(2026, 12, 22); row(; k...) = Dict{Symbol,Any}(k...)
     mag = [row(time_tag="2026-12-22T00:03:00", source="ACE", bx_gsm=1.0, by_gsm=2.0, bz_gsm=-3.0, bt=3.8, overall_quality=0), row(time_tag="2026-12-22T00:04:00", source="ACE", bx_gsm=1.0, by_gsm=nothing, bz_gsm=-3.0, bt=3.8, overall_quality=0),
@@ -1082,6 +1352,124 @@ end
     @test SF.read_noaa_records!(records, [merge(edge, (source="  ",))], [], origin, 60) == (0, 1)
     @test_throws ArgumentError SF.read_noaa_records!(records, [], [], origin + Second(1), 60)
     @test_throws DimensionMismatch SF.read_noaa_records!(records, [edge], [], origin, 61)
+end
+
+import JSON
+@testset "NOAA product cutoffs, source selection and retransmissions" begin
+    base = DateTime(2015)
+    mag = [(source=name,time_tag=string(base+Minute(i),".000Z"),overall_quality=0,
+            bx_gsm=0.,by_gsm=1.,bz_gsm=-2.,bt=5.) for i in 0:4 for name in ("ACE"," imap ")]
+    wind = [(source=x.source,time_tag=x.time_tag,overall_quality=0,proton_speed=450.,
+             proton_density=3.,proton_temperature=1e5) for x in mag]
+    for (field,plasma) in ((mag,wind),(JSON.parse(JSON.json(mag)),JSON.parse(JSON.json(wind))))
+        records = Dict{String,SF.SensorRecords}()
+        @test SF.read_noaa_records!(records,field,plasma,base,5;
+                                     field_minutes=2,plasma_minutes=1,sources=(:IMAP,)) == (3,17)
+        @test collect(keys(records))==["IMAP"]
+        r = records["IMAP"]
+        @test findall(r.field_good)==findall(r.plasma_sent)==[1,2] && findall(r.plasma_good)==[1]
+        @test r.bz[2]==-2. && isnan(r.bz[3]) && r.v[1]==450. && isnan(r.v[2])
+        @test SF.read_noaa_records!(records,field,plasma,base,5;
+                                     field_minutes=0,plasma_minutes=0) == (0,20)
+        @test !haskey(records,"ACE") && records["IMAP"]===r
+        @test SF.read_noaa_records!(records,field,plasma,base,5;sources=()) == (0,20)
+        @test_throws ArgumentError SF.read_noaa_records!(records,field,plasma,base,5;field_minutes=-1)
+        @test_throws ArgumentError SF.read_noaa_records!(records,field,plasma,base,5;plasma_minutes=6)
+        @test_throws ArgumentError SF.read_noaa_records!(records,field,plasma,base,5;sources=("ACE"," ace "))
+        @test r.bz[2]==-2. && isnan(r.v[2])
+    end
+    # Conflict detection uses the UTC minute after offset correction.
+    a = first(mag)
+    b = merge(a,(source="ace",time_tag="2015-01-01T01:00:59.123+01:00",bz_gsm=2.))
+    for rows in ([a,b,a],JSON.parse(JSON.json([a,b,a])))
+        r = SF.SensorRecords(5)
+        old = r.bz
+        records = Dict(" ace "=>r)
+        @test SF.read_noaa_records!(records,rows,[],base,5;field_minutes=1,sources=("ACE",))==(0,3)
+        @test collect(keys(records))==[" ace "] && records[" ace "].bz===old && isnan(old[1])
+        @test r.plasma_sent[1] && !r.field_good[1]
+        @test SF.read_noaa_records!(records,[a],[],base,5)==(1,0)
+        @test r.field_good[1] && old[1]==-2.
+    end
+    # A row beyond its product limit must not allocate a sensor.
+    @test SF.read_noaa_records!(Dict{String,SF.SensorRecords}(),mag,wind,base,5;
+                                 field_minutes=0,plasma_minutes=3,sources=SF.FIELD_ORDER)==(6,14)
+    for tag in ("2000-02-29T23:59:59.999Z","1900-02-29T00:00:00.000Z","2015-01-01T00:00",
+                "2015-01-01T23:59:00","2015-01-01T24:00:00Z","2015-01-01T01:00:00+01:00",
+                "2015-01-01T01:00:00+14:01","2015-01-01T00:00:60.000Z","2015-01-01T00:00:00.12xZ")
+        @test isequal(SF.feed_time(tag),SF.record_time(tag))
+    end
+    # Preserve the original arrays and measurements if a page fails
+    # partway through iteration, after field records have been read.
+    r = SF.SensorRecords(5)
+    r.bz .= 9.
+    before = r.bz
+    records = Dict("ACE"=>r)
+    interrupted = (i==2 ? error("incomplete feed") : wind[i] for i in 1:2)
+    @test_throws ErrorException SF.read_noaa_records!(records,mag,interrupted,base,5)
+    @test length(records)==1 && records["ACE"].bz===before && all(==(9.),before)
+    @test_throws ArgumentError SF.read_noaa_records!(records,mag,wind,base,5;sources="ACE")
+    @test_throws ArgumentError SF.read_noaa_records!(records,mag,wind,base,5;sources=1)
+    @test SF.read_noaa_records!(records,mag,wind,base,5;sources=(:other,))==(0,20)
+    @test length(records)==1 && all(==(9.),before)
+end
+
+@testset "Private NOAA receipts preserve revisions within product limits" begin
+    o=DateTime(2015)
+    a=(time_tag="2015-01-01T00:00:00.000Z",source="ACE",overall_quality=0,
+       bx_gsm=0.,by_gsm=1.,bz_gsm=-10.,bt=11.)
+    b=merge(a,(time_tag="2015-01-01T02:00+02:00",source=" ace ",bz_gsm=10.))
+    w=(time_tag=a.time_tag,source="IMAP",overall_quality=0,
+       proton_speed=430.,proton_density=3.,proton_temperature=8e4)
+    alt=merge(w,(proton_speed=750.,))
+    seed=SF.SensorRecords(10)
+    seed.n[4]=5.
+    seed.bz[2]=-15.
+    original=seed.bz
+    private=Dict(" ace "=>seed)
+    r=SF.feed_receipts(o,10;sources=("ACE","IMAP"),records=private)
+    skip=merge(a,(source="DSCOVR",))
+    mag=Iterators.flatten(([a],[b,a],[skip]))
+    @test SF.read_noaa_receipt!(r,mag,[w,w])==(1,5)
+    out=SF.received_records(r)
+    @test out===private && sort!(collect(keys(out)))==[" ace ","IMAP"]
+    @test out[" ace "].bz===original && isnan(original[1]) && original[2]==-15.
+    @test out["IMAP"].v[1]==430. && seed.n[4]==5.
+    # The second receipt can restore the field and dispute the plasma.
+    @test SF.read_noaa_receipt!(r,[a],Iterators.flatten(([w],[alt,w])))==(1,3)
+    @test original[1]==-10. && isnan(out["IMAP"].v[1])
+    @test SF.read_noaa_receipt!(r,[b],[w];field_minutes=0,plasma_minutes=1)==(1,1)
+    @test original[1]==-10. && out["IMAP"].v[1]==430.
+    @test SF.read_noaa_receipt!(r,[b],[alt];field_minutes=1,plasma_minutes=0)==(1,1)
+    @test original[1]==10. && out["IMAP"].v[1]==430.
+    for i in 1:300
+        field=isodd(i) ? a : b
+        SF.read_noaa_receipt!(r,[field],[w])
+        @assert original[1]==field.bz_gsm
+    end
+    @test SF.read_noaa_receipt!(r,[],[])==(0,0)
+    # Excluded spacecraft in an existing cache cannot receive updates.
+    excluded=SF.feed_receipts(o,10;sources=(:DSCOVR,),records=deepcopy(private))
+    @test SF.read_noaa_receipt!(excluded,[a],[alt])==(0,2)
+    @test SF.received_records(excluded)["IMAP"].v[1]==430.
+    @test_throws DimensionMismatch SF.feed_receipts(o,11;records=private)
+    @test_throws ArgumentError SF.feed_receipts(o,10;records=Dict("ACE"=>seed,"IMAP"=>seed))
+    @test_throws ArgumentError SF.feed_receipts(o,10;records=Dict("ACE"=>seed,"ace"=>deepcopy(seed)))
+    interrupted=(i==2 ? error("missing page") : w for i in 1:2)
+    @test_throws ErrorException SF.read_noaa_receipt!(r,[a],interrupted)
+    @test_throws ArgumentError SF.received_records(r)
+    @test_throws ArgumentError SF.read_noaa_receipt!(r,[],[])
+end
+
+@testset "Invalid receipt cutoffs and public error ordering" begin
+    o=DateTime(2015)
+    # A public call with two bad arguments should still reject the
+    # invalid product cutoff before inspecting the record lengths.
+    damaged=Dict("ACE"=>SF.SensorRecords(4))
+    @test_throws ArgumentError SF.read_noaa_records!(damaged,[],[],o,5;field_minutes=6)
+    held=SF.feed_receipts(o,5)
+    @test_throws ArgumentError SF.read_noaa_receipt!(held,[],[];plasma_minutes=-1)
+    @test_throws ArgumentError SF.received_records(held)
 end
 
 @testset "NOAA malformed timestamps and retransmitted zeros" begin
@@ -1117,6 +1505,40 @@ end
     @test_throws DimensionMismatch SF.read_noaa_records!(records,[a],[],origin,5)
     @test all(isnan,r.bx) && !any(r.field_good)
     @test_throws DimensionMismatch SF.checked_means(r)
+end
+
+@testset "A field update preserves only received plasma" begin
+    origin = DateTime(2015)
+    field = (time_tag="2015-01-01T00:00:00Z",source="ACE",overall_quality=0,
+             bx_gsm=0.,by_gsm=1.,bz_gsm=-5.,bt=6.)
+    plasma = (time_tag=field.time_tag,source="ACE",overall_quality=0,
+              proton_speed=450.,proton_density=4.,proton_temperature=8e4)
+    for private in (false,true), sent in (false,true), good in (false,true)
+        r = SF.SensorRecords(5)
+        r.v[1],r.n[1],r.t[1] = 440.,5.,8e4
+        r.plasma_good[1],r.plasma_sent[1] = good,sent
+        records = Dict("ACE"=>r)
+        batch = private ? SF.feed_receipts(origin,5;records) : nothing
+        update(mag,wind) = private ? SF.read_noaa_receipt!(batch,mag,wind) :
+            SF.read_noaa_records!(records,mag,wind,origin,5)
+        @test update([field],[])==(1,0)
+        @test r.plasma_sent[1] && r.plasma_good[1]==(sent && good)
+        @test SF.usable_plasma(r)[1]==(sent && good)
+        if sent
+            @test (r.v[1],r.n[1],r.t[1])==(440.,5.,8e4)
+        else
+            @test all(isnan,(r.v[1],r.n[1],r.t[1]))
+        end
+        @test update([field],[plasma])==(2,0)
+        @test r.plasma_good[1] && r.v[1]==450. && r.n[1]==4.
+        # A missing or conflicting speed cannot be repaired by a field.
+        @test update([],[merge(plasma,(proton_speed=nothing,))])==(1,0)
+        @test update([field],[])==(1,0)
+        @test !SF.usable_plasma(r)[1] && isnan(r.v[1])
+        @test update([],[plasma,merge(plasma,(proton_speed=600.,))])==(0,2)
+        @test update([field],[])==(1,0)
+        @test !r.plasma_good[1] && all(isnan,(r.v[1],r.n[1],r.t[1]))
+    end
 end
 
 @testset "NOAA measurements require independent destination columns" begin

@@ -1,8 +1,16 @@
 # Exercise the real stage writer with small synthetic tables. The stand-in
 # trainer writes each declared file and can simulate a mid-fit interruption.
 module StageFixture
-using ..StormResearch: root, table, specification, preflight, digest, JSON
-const STORE = joinpath(@__DIR__,"..","native")
+using ..StormResearch: root, table, specification, preflight, digest, JSON, InputStore, verify_archive_axis, ARCHIVE_MARKER, ARCHIVE_TIMING
+using ..StormResearch: FIRST_TEST_HOUR, required_archive_hours
+using ..StormResearch: archive_choice, verify_wind_axis, WIND_AXIS_MARKER, ARCHIVE_REFERENCE, paired_archive
+# This fixture's test interval ends at zero-based hour 400.
+const FIXTURE_HOURS = 401
+const STORE = mktempdir()
+write(joinpath(STORE,"history.bin"),"0")
+for k in 1:10
+    write(joinpath(STORE,"$k.f64"),zeros(k==10 ? FIXTURE_HOURS : 12FIXTURE_HOURS))
+end
 const REALTIME_STORE = STORE
 const SHOWN_STORE = STORE
 check_engine() = joinpath(root(),"engine")
@@ -39,6 +47,32 @@ end
     end
     fit(stagefn;stop="") = C.chain("case",(0,100);stagefn,stop)
     clean = simulate((stage,dir)->nothing)
+    for name in ("history.bin","10.f64")
+        fixture() do d,input
+            path=joinpath(C.STORE,name)
+            original=read(path)
+            try
+                name=="history.bin" ? rm(path) : write(path,original[1:end-8])
+                @test_throws "archive" fit(clean;stop="spread")
+                @test !ispath(joinpath(d,".julia-completed.json"))
+                @test !ispath(joinpath(d,"left_out.u8"))
+            finally
+                write(path,original)
+            end
+        end
+    end
+    # A stopped writer can leave all columns in place, with one
+    # pending marker. It must not become a valid training record.
+    for in_run in (false,true)
+        fixture() do d,input
+            folder = in_run ? d : dirname(input)
+            pending = mkdir(joinpath(folder,R.InputStore.MARKER))
+            @test_throws "busy or interrupted" fit(clean)
+            @test !ispath(joinpath(d,".julia-completed.json"))
+            @test !ispath(joinpath(d,"left_out.u8"))
+            rm(pending)
+        end
+    end
     for failure in ("spread","mean","references")
         fixture() do d,input
             alter = simulate((s,dir)->s==failure && write(input,Float32[-2]))

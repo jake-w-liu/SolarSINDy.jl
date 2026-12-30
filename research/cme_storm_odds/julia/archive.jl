@@ -38,6 +38,16 @@ function ace_rows(io,path,kind,d,daily;historical=false)
         if line_number == 1 && strip(line) == NO_FILE
             return NamedTuple{names}(ntuple(_->fill(NaN,n÷rate),length(cols)))
         end
+        # Do not read one instrument's columns as another's. The downloaded
+        # file has a temporary path, so compare against the requested source.
+        if startswith(line,":Product:") || startswith(line,":Data_list:")
+            label = strip(split(line,':';limit=3)[end])
+            m = match(r"^(?:\d{6}|\d{8})_ace_\w+_\d+[hm]\.txt$"i,label)
+            if !isnothing(m)
+                expected = basename(acepath("",kind,d,daily))
+                lowercase(label)==expected || error("unexpected ACE product $label, expected $expected")
+            end
+        end
         if daily && startswith(line,":Created:")
             m = match(r"^:Created: +(\d{4} \w{3} \d\d \d{4}) UT",line)
             !isnothing(m) && (made = DateTime(m[1],dateformat"yyyy u dd HHMM"))
@@ -140,6 +150,7 @@ function series(parts,first,rate)
 end
 months(first,stop) = first:Month(1):stop-Month(1)
 function measurements(raw,stop;historical=false)
+    check_archive(raw)
     last = year(stop-Day(1))
     hourly = series([omni(joinpath(raw,"omni","omni2_$y.dat"),y,false) for y in 2009:last],Date(2009),1)
     five = series([omni(joinpath(raw,"omni","omni_5min$y.asc"),y,true) for y in 2010:last],FIRST,12)

@@ -92,8 +92,11 @@ end
 end
 
 "Slow part at the end of the next step."
-@inline slow_step(q::StormEquation, y::Float64, driver::Float64, pressure::Float64) =
-    y + STEP_HOURS * (q.slow_share * injection(q, driver, pressure) - y / q.slow_decay)
+@inline function slow_step(q::StormEquation, y::Float64, driver::Float64, pressure::Float64)
+    source = q.slow_share * injection(q, driver, pressure)
+    q.integration == :analytic && return first(analytic_step(y, source, q.slow_decay))
+    return y + STEP_HOURS * (source - y / q.slow_decay)
+end
 
 const DRIVEN_TRAVEL_STEPS = 10                 # usual time from L1 to Earth
 const MEASURED_MEMORY_STEPS = 120.0
@@ -127,7 +130,7 @@ WindRun(q, h, value, decay, driven, measured, revisions=wind_revisions(h)) =
 function WindRun(q::StormEquation, h::StormHistory)
     check_history_shape(h)
     driver, pressure = slow_wind(h); value = slow_values(q, driver, pressure)
-    return WindRun(q, h, value, 1 - STEP_HOURS / q.slow_decay, driven_hours(q, h, driver, pressure, value)...)
+    return WindRun(q, h, value, slow_multiplier(q), driven_hours(q, h, driver, pressure, value)...)
 end
 
 @inline function check_wind_column(a::WindSeries, b::WindSeries, key::Symbol)
@@ -164,9 +167,9 @@ function driven_hours(q::StormEquation, h::StormHistory, driver::Vector{Float64}
     @inbounds for t in 1:hours
         for j in STEPS_PER_HOUR*(t-1)+1-DRIVEN_TRAVEL_STEPS:STEPS_PER_HOUR*t-DRIVEN_TRAVEL_STEPS
             j >= 1 || (index[t] += pressure_level(q, QUIET_PRESSURE_NPA) / STEPS_PER_HOUR; continue)
-            xn = x + STEP_HOURS * ((1 - q.slow_share) * injection(q, driver[j], pressure[j]) - x / fast_decay(q, driver[j]))
+            xn, _, average = storm_step(q, x, y, driver[j], injection(q, driver[j], pressure[j]))
             share += ((isfinite(h.bz[j]) && isfinite(h.v[j])) - share) / MEASURED_MEMORY_STEPS
-            index[t] += (0.5 * (x + xn + y + slow[j]) + pressure_level(q, pressure[j])) / STEPS_PER_HOUR
+            index[t] += (average + pressure_level(q, pressure[j])) / STEPS_PER_HOUR
             x = xn; y = slow[j]
         end
         measured[t] = share
@@ -291,9 +294,8 @@ end
 function step_winds!(r::CoreRuns, q::StormEquation, hour::Int, factor::Float64, base::Float64, share::Float64)
     @inbounds @simd ivdep for j in 1:WIND_COUNT
         e = r.step[j]; x = r.fast[j]; y = r.slow[j]; rate = input_rate(q, e) * factor
-        xn = x + STEP_HOURS * ((1 - q.slow_share) * rate - x / fast_decay(q, e))
-        yn = y + STEP_HOURS * (q.slow_share * rate - y / q.slow_decay)
-        r.many[j, hour] += share * (0.5 * (x + xn + y + yn) + base)
+        xn, yn, average = storm_step(q, x, y, e, rate)
+        r.many[j, hour] += share * (average + base)
         r.fast[j] = xn; r.slow[j] = yn
     end
     return nothing

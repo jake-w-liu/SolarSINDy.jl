@@ -166,6 +166,7 @@ function refit(prepared,date,served)
     used = parameters(served)
     seen = hours(seen_until(served))
     seen<=stop || error("served model already includes later windows")
+    model_fallback(prepared.m,stop)
     issues = String[]
     check_data!(issues,prepared,date)
     for problem in issues

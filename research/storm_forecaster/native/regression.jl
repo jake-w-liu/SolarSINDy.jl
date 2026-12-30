@@ -4,7 +4,23 @@ function truth(n)
 end
 
 const WIND_LEAVES = (300, 1000, 2000, 2000, 6000, 6000, 6000)
-const COMMON = "num_threads=1 max_bin=63 verbose=-1 seed=1 bagging_freq=1"
+# Do not time two histogram layouts during a reproducible fit.
+const TREE_DATA = "num_threads=1 max_bin=63 verbose=-1 deterministic=true force_col_wise=true"
+const COMMON = "$TREE_DATA seed=1 bagging_freq=1"
+
+# A one-ulp change in this penalty can reverse the default branch at a
+# threshold with no missing samples. Sum the binary weights exactly
+# once per pressure run, round after scaling, and keep this out of the
+# per-tree loop. The result is independent of reduction and SIMD order.
+function pressure_penalty(weights)
+    isempty(weights) && error("no eligible pressure weights")
+    all(x -> isfinite(x) && x > 0, weights) || error("invalid pressure weight")
+    total = sum(Rational{BigInt}, weights)
+    value = Float64(10 * total / length(weights))
+    isfinite(value) && value > 0 || error("invalid pressure penalty")
+    return value
+end
+
 function regress(dir, stage)
     s = masks_for(dir)
     n = s.n
@@ -21,7 +37,7 @@ function regress(dir, stage)
         keep = wind ? clamp.(scale ./ 4, .15, 1.) : clamp.(sqrt.(ifelse.(valid, scale, 0.)) ./ 5, .06, .6)
         use = s.train .& valid .& wind_mask(s) .& (s.kind .<= (wind ? 2 : 1)) .& (uniforms(1,n) .< keep)
         weights = (wind ? clamp.(scale, .3, 30.) : scale) ./ keep
-        l2 = wind ? 10.0 : 10mean(weights[use])
+        l2 = wind ? 10.0 : pressure_penalty(weights[use])
         parms *= " learning_rate=0.05 num_leaves=31 lambda_l2=$l2"
         base = nothing
     elseif stage == :mean

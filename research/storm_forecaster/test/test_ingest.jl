@@ -2,6 +2,28 @@ using Test, Dates, NCDatasets, CodecZlib, NPZ
 include(joinpath(@__DIR__,"..","ingest.jl"))
 const I = StormIngest
 
+@testset "ACE historical period grid" begin
+    # A 196-day signal would fit exactly if the search included its open
+    # upper endpoint. Compute the independent 165–195 day reference.
+    a,b = 2949,5041
+    sample = [1:a;b:9201][1:6:end]
+    basis(t,p) = hcat(ones(length(t)),t./1000,sinpi.(t./(12p)),cospi.(t./(12p)))
+    y = sinpi.((1:9201)./(12*196))
+    function fit(p)
+        x = basis(sample,p)
+        beta = (x'*x)\(x'*y[sample])
+        return sum(abs2,x*beta-y[sample]),p,beta
+    end
+    _,period,beta = argmin(first,fit.(165:195))
+    @test period==195
+    wave = basis(a:b,period)*beta
+    endpoint = wave[[1,end]].-y[[a,b]]
+    expected = wave.-range(endpoint[1],endpoint[2];length=length(wave))
+    y[a+1:b-1] .= NaN
+    result = I.interpolate_orbit(y)
+    @test maximum(abs.(result[a:b].-expected))<1e-11
+end
+
 @testset "ACE minute flags and orbit" begin
     mktempdir() do d
         write(joinpath(d,"20170907_ace_mag_1m.txt"),

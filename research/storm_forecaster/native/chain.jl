@@ -29,7 +29,8 @@ function train_stage(stage,dir,bounds)
     error("unknown training stage $stage")
 end
 
-function chain_inputs(dir)
+function chain_inputs(dir;hours=FIRST_TEST_HOUR)
+    verify_archive_axis(STORE;hours)
     lib = check_engine()
     files = [joinpath(dir,"split.json"),lib]
     for folder in (RESEARCH, @__DIR__(), joinpath(RESEARCH,"..","..","src","storm_forecaster"))
@@ -37,10 +38,13 @@ function chain_inputs(dir)
                              readdir(folder;join=true)))
     end
     for folder in (table(), STORE, REALTIME_STORE, SHOWN_STORE)
+        InputStore.ready(folder)
         append!(files,filter(isfile,readdir(folder;join=true)))
     end
     hashes = Dict(abspath(p) => digest(p) for p in files)
+    verify_wind_axis(table(),STORE;hashes)
     policy = Dict(k => get(ENV,k,"0") for k in ("HOLD_SCORES","STORM_ALLOW_POST2019"))
+    policy["STORM_ARCHIVE_AXIS"] = string(archive_choice())
     return Dict("files"=>hashes, "policy"=>policy, "julia"=>string(VERSION))
 end
 
@@ -73,12 +77,28 @@ function verify_archive_inputs(inputs,store,activity; hourly_only=false)
 end
 
 function verify_source_group(inputs,store,marker,sources,label)
+    InputStore.ready(store)
     # Archive and real-time wind use identical basenames. Match the parent
     # of the unique marker, even when replaying on another OS.
     keys_here = [split(k,('/','\\')) for k in keys(inputs) if endswith(k,marker)]
     filter!(p -> last(p)==marker,keys_here)
     length(keys_here)==1 || error("missing or ambiguous $label input $marker")
     parent = only(keys_here)[1:end-1]
+    if marker == "history.bin"
+        verify_archive_axis(store)
+        tracked(name) = any(k -> split(k,('/','\\')) == [parent;name],keys(inputs))
+        tracked(ARCHIVE_REFERENCE) == paired_archive(store) ||
+            error("$label reference differs from the training archive")
+        tracked(ARCHIVE_TIMING) == isfile(joinpath(store,ARCHIVE_TIMING)) ||
+            error("$label timing provenance differs from the training archive")
+        if tracked(ARCHIVE_MARKER)
+            sources = [sources;ARCHIVE_MARKER]
+            tracked(ARCHIVE_TIMING) && push!(sources,ARCHIVE_TIMING)
+            tracked(ARCHIVE_REFERENCE) && push!(sources,ARCHIVE_REFERENCE)
+        elseif tracked(ARCHIVE_TIMING) || tracked(ARCHIVE_REFERENCE)
+            error("missing $label archive axis marker")
+        end
+    end
     for name in sources
         matches = [v for (k,v) in inputs if split(k,('/','\\'))==[parent;name]]
         path = joinpath(store,name)
@@ -89,6 +109,7 @@ function verify_source_group(inputs,store,marker,sources,label)
 end
 
 function training_record(dir)
+    InputStore.ready(dir)
     lock = joinpath(dir,".chain.lock")
     (ispath(lock) || islink(lock)) && error("training lock present in $dir")
     records = [joinpath(dir,f) for f in (".julia-completed.json",".completed.json")]
@@ -111,6 +132,7 @@ function verify_control_inputs(dir,view,store,shown)
     inputs = saved["inputs"]["files"]
     verify_archive_inputs(inputs,store,false; hourly_only=true)
     if view==1
+        InputStore.ready(shown)
         for name in ("shown_early.f64","shown_late.f64")
             matches = [v for (k,v) in inputs if last(split(k,('/','\\')))==name]
             path = joinpath(shown,name)
@@ -123,6 +145,7 @@ end
 
 function verify_replay_files(dir, through="references"; ground=false, activity=false)
     specification(dir)  # Respect the date boundary before reading forecasts.
+    InputStore.ready(table())
     saved,native = training_record(dir)
     inputs = saved["inputs"]["files"]
     for name in ("split.json","issues.i64","kinds.i8","views.i8","arrived.i64","known_hours.i64","targets.f32")
@@ -131,10 +154,7 @@ function verify_replay_files(dir, through="references"; ground=false, activity=f
         length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
             error("missing, ambiguous or changed training input $name")
     end
-    if ground || activity
-        # The second-hour experiment also replays wind with a plasma gap.
-        verify_archive_inputs(inputs,STORE,activity)
-    end
+    verify_wind_record(saved["inputs"],table(),STORE;ground,activity)
     steps = saved["steps"]
     if native
         steps isa AbstractVector && length(steps)<=length(STAGES) || error("invalid native stage count")
@@ -165,14 +185,17 @@ function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), 
     lock = joinpath(dir,".chain.lock")
     mkdir(lock)
     try
-        preflight(dir,bounds)
+        InputStore.ready(dir)
+        InputStore.ready(table())
+        meta = preflight(dir,bounds)
+        hours = required_archive_hours(meta.final,meta.spec;store=STORE)
         state = joinpath(dir,".julia-completed.json")
         tmp = state*".tmp"
         legacy = joinpath(dir,".completed.json")
         any(p->ispath(p) || islink(p),(legacy,legacy*".tmp",joinpath(dir,".completed.tmp"))) &&
             error("conflicting or incomplete historical training record")
         (ispath(tmp) || islink(tmp) || islink(state)) && error("linked or incomplete training state")
-        before = chain_inputs(dir)
+        before = chain_inputs(dir;hours)
         done = Any[]
         if isfile(state)
             saved = JSON.parsefile(state; dicttype=Dict{String,Any})
@@ -208,7 +231,7 @@ function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), 
                         error("changed stage output during training, discard the run")
                 end
                 outputs = stage_files(dir,files)
-                chain_inputs(dir) == before || error("inputs changed during training, discard the run")
+                chain_inputs(dir;hours) == before || error("inputs changed during training, discard the run")
                 push!(done,Dict("stage"=>stage, "outputs"=>outputs))
                 open(tmp,"w") do io
                     JSON.print(io,Dict("inputs"=>before,"steps"=>done))
@@ -222,4 +245,27 @@ function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), 
     finally
         rm(lock)
     end
+end
+
+# A saved measured or paired run still needs both markers on replay, including
+# modes that do not otherwise read wind columns or the archive.
+function verify_wind_record(training,folder,store; ground=false, activity=false)
+    inputs = training["files"]
+    axis = archive_choice()
+    recorded = get(get(training,"policy",Dict()),"STORM_ARCHIVE_AXIS","virtual_l1")
+    recorded == string(axis) || error("wrong archive axis for the training record")
+    paired = paired_archive(store)
+    marked = axis === :measured || paired
+    for (name,required) in ((WIND_AXIS_MARKER,marked),(ARCHIVE_TIMING,axis === :measured),(ARCHIVE_REFERENCE,paired))
+        n = count(k -> last(split(k,('/','\\'))) == name,keys(inputs))
+        n == Int(required) || error("missing or ambiguous training provenance for $name")
+    end
+    verify_wind_axis(folder,store)
+    if marked
+        verify_source_group(inputs,folder,WIND_AXIS_MARKER,[WIND_AXIS_MARKER],"wind table")
+    end
+    if ground || activity || marked
+        verify_archive_inputs(inputs,store,activity;hourly_only=!ground && !activity)
+    end
+    return nothing
 end

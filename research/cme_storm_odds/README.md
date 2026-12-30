@@ -11,6 +11,7 @@ P=research/cme_storm_odds
 export STORM_ODDS_HOME="$HOME/storm_odds_data"
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --project=. --check-bounds=yes "$P/test_odds.jl"
+julia --project=. --check-bounds=yes "$P/test_fetch_inputs.jl"
 julia --project=. "$P/odds.jl" fetch 2026-12-01
 julia --project=. "$P/odds.jl" all 2026-12-01 "$STORM_ODDS_HOME/run-2026-12"
 ```
@@ -21,7 +22,13 @@ downloads missing ones and records receipts. Use `fetch DATE --refresh` for revi
 An update must pass the reader and retain at least 90% of the previous usable measurements.
 Use a private archive. A source can change after the research run.
 
-The other commands take an exclusive date and a **new result directory**. They read the raw
+If a local writer exits during an update, rerun `fetch` for the same period.
+The reader refuses an unfinished update. The next writer checks the interrupted
+operation and recovers the data and receipt together. Leave unfamiliar files and
+changed recovery records intact for inspection. Recovery covers process interruption
+on a local filesystem. It has not been tested against power loss.
+
+The other `odds.jl` commands take an exclusive date and a **new result directory**. They read the raw
 files directly and check their hashes again before publishing the results locally. Each result
 includes the input hashes, run settings and SHA-256 checksums of the outputs.
 
@@ -46,7 +53,7 @@ largest estimated Newton displacement must be at most 0.1 standard errors. Diffe
 can reach slightly different coefficients. The development check compares probabilities as
 well as coefficients.
 
-Every fit here uses the corrected cone bounds, ACE averages and field exclusions. A predictor
+Every current fit uses the corrected cone bounds, ACE averages and field exclusions. A predictor
 that never varies in a training group is omitted from the comparison regression. Dividing a
 rounding error by the old scale floor of 10⁻⁹ could otherwise shift a prediction at a different
 lead time. The deployed storm model has no such standardization step.
@@ -62,6 +69,37 @@ For daily ACE files, the historical branch also retains the original component-b
 means and limits. A magnitude computed that way could combine three disjoint sets of minutes.
 Current fits require 20 minutes with all three valid magnetic components in the same hour.
 
+### Check a candidate and the annual scores
+
+The writer requires a usable yearly field for the service fallback and a range for each
+measured input. It validates the temporary TOML and creates a new file by hard link on the
+same volume. On a filesystem without hard links, choose another result location.
+
+```sh
+julia --project=. "$P/check_odds.jl" 2020-01-01 --number 200 --seed 5 --parameters CANDIDATE.toml
+julia --project=. "$P/check_results.jl" parameters CANDIDATE.toml CURRENT.toml
+julia --project=. "$P/check_results.jl" summary SCORE_DIR
+julia --project=. "$P/check_results.jl" calibration SCORE_DIR
+```
+
+`check_odds.jl` samples eligible windows without replacement from each of the four populations
+before the exclusive date. Use `--raw DIR` to select another local archive. Julia compares
+the service and research probabilities at seven thresholds for all three frozen files and
+the optional candidate. A maximum difference of 10⁻⁶ or more fails the check. For missing
+annual fields it reports the effect of using 5.5 nT separately from the service fallback.
+The Julia sampler uses its own random stream. This checks agreement of the computations
+and says nothing about forecast skill.
+
+`parameters` reports the largest relative difference between two compatible TOML files.
+`summary` reads `probabilities.csv` from `score`, `historical-score` or `all` and prints counts,
+skill and version 2.1's gain in percentage points. `calibration` groups version 2.1 launch
+forecasts by the probability of exceeding 100 nT. Both write CSV to standard output.
+To apply the historical display cuts, append
+`--published TABLES_DIR "$P/events_2023_2026.txt"` to either command. Use matching CSV window
+tables from `tables` or `all` with the same data and end date. The cuts select catalogue
+IDs and real-time CMEs through 30 June 2026 at 21:46 UTC. They leave daily windows intact.
+These cuts alone cannot reproduce earlier inputs or fits.
+
 ### Replay the service record
 
 Use a copy of the service's `log` folder. Never mix a rehearsal with a service record.
@@ -71,6 +109,10 @@ These dates are for a historical rehearsal. They provide no independent forecast
 julia --project=. "$P/odds.jl" rehearse 2026-06-01 2026-12-01 NEW_REHEARSAL
 julia --project=. "$P/odds.jl" replay 2026-06-01 2026-12-01 NEW_REHEARSAL/log NEW_REPLAY
 ```
+
+A rehearsal defaults to hourly issues. Append `--step 0.5` to `rehearse` for the earlier
+half-hour schedule. The interval in hours must resolve to a positive whole number of
+milliseconds. The end date stays exclusive.
 
 The replay rebuilds each issue from the catalogue, recorded states and timestamps. Missing
 state records use the historical measurements. It retains withdrawals, checks duplicates and
@@ -91,6 +133,56 @@ This writes the recorded and recomputed odds, both controls, expected and observ
 calibration ratios, skill, differences and block intervals. The original comparison uses the
 archived controls including their historical arithmetic. The [registered plan](NEXT_TEST.md)
 and its original program are preserved. Its first eligible launches are in January 2027.
+
+For a supplementary comparison append `--parameters CANDIDATE.toml` to `compare.jl`. It writes
+`additional_probabilities.csv`, `additional_scores.csv` and `additional.toml` separately.
+The metadata give the model hash and, where known, the number of issues before training
+ended. These results never enter the registered decision. Replay uses the archived field
+when the service record lacks it and 5.5 nT if both are missing. Keep the original control
+archives and the three frozen parameter files unchanged.
+
+### Recheck the one-time constants
+
+`constants.jl` reads local files and prints the reconstructed values, the grid of arrival
+errors and the loss changes from eleven separate refits. It writes no model. The ordinary
+archive must cover the catalogues through January 2023, including late filings. The two
+extra sources are `donki/shocks/YYYY-MM.json` and `icme/icmetable2.htm`. If they are absent,
+the first command below explicitly downloads them into a **new private directory**. It
+checks the responses and records receipts and hashes. With both sources in the ordinary
+archive, omit that command and `--extra`.
+
+```sh
+julia --project="$E" "$P/fetch_constants.jl" --out NEW_EXTRA_DIR
+julia --project="$E" "$P/constants.jl" --raw RAW_DIR --extra NEW_EXTRA_DIR
+```
+
+The original listed cone values are confined to this reconstruction. The sensitivity fits
+use current Julia windows by default. For the historical inputs append `--archive TABLES_DIR`
+with the original December 2026 `random.npz`, `catalogue.npz` and `realtime.npz`. Both paths
+use only windows closing before 1 January 2023. Revised sources and different optimizers
+can change the reconstructed numbers.
+
+### Offline tests
+
+After instantiating the two environments above, run these checks with synthetic inputs.
+The acquisition test uses a local substitute for every request.
+
+```sh
+julia --project=. --check-bounds=yes "$P/test_reference.jl"
+julia --project=. --check-bounds=yes "$P/test_write_model.jl"
+julia --project=. --check-bounds=yes "$P/test_check_odds.jl"
+julia --project=. --check-bounds=yes "$P/test_check_results.jl"
+julia --project=. --check-bounds=yes "$P/test_summary.jl"
+julia --project=. --check-bounds=yes "$P/test_rehearsal.jl"
+julia --project="$E" --check-bounds=yes "$P/test_additional.jl"
+julia --project="$E" --check-bounds=yes "$P/test_constants.jl"
+julia --project="$E" --check-bounds=yes "$P/test_fetch_constants.jl"
+```
+
+`test_reference.jl` covers the 37 historical checks. To exercise its causality check on a
+private local archive, append `--data 300 --raw RAW_DIR --until 2020-01-01`. The test changes
+future measurements and filings in memory and checks that the forecast inputs stay fixed.
+It neither downloads data nor evaluates forecast skill.
 
 ## Historical research reference
 

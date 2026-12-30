@@ -21,7 +21,14 @@ operational monitor and web dashboard. It has two layers:
 The [storm forecaster guide](research/storm_forecaster/README.md) covers raw wind and station inputs,
 training, packaging and historical evaluation. The Julia programs call the native LightGBM library
 during fitting. Forecasts read the exported trees directly in Julia. Neither path requires Python.
-The new method remains experimental. In particular, it still loses some outage comparisons.
+To run one offline forecast, save the [example packet](docs/src/storm-forecaster.md#forecast-from-a-packet-of-observations)
+as `snapshot.json` and run `julia --project=. examples/storm_snapshot.jl snapshot.json`.
+Use `--stream -` to process one JSON packet per line from standard input.
+The reader checks observation and receipt times. It can use hourly ACE
+positions received by the start of each field hour. An exit code of 2
+means at least one forecast was withheld. Invalid input exits with code 1.
+
+The seven-hour model remains experimental. It still loses some outage comparisons.
 
 ## CME storm odds in Julia
 

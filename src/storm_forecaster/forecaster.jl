@@ -32,7 +32,7 @@ end
 
 "Model that consists of the storm equation and the second equation; it needs no files."
 equation_only_model(q::StormEquation=DEFAULT_EQUATION, second::SecondOpinion=DEFAULT_OPINION) =
-    StormModel("storm-equation", q, TreeEnsemble[], TreeEnsemble[], nothing, TreeEnsemble[], second, Matrix{TreeEnsemble}(undef, 0, 0), Float64[], Float64[], 0.0)
+    StormModel(q.integration == :analytic ? "storm-equation+analytic" : "storm-equation", q, TreeEnsemble[], TreeEnsemble[], nothing, TreeEnsemble[], second, Matrix{TreeEnsemble}(undef, 0, 0), Float64[], Float64[], 0.0)
 
 "Ensembles of a tree file as an array; their names are `prefix_1`, `prefix_2`, ... or `prefix_1_1`, `prefix_1_2`, ..."
 function read_ensembles(path::AbstractString, prefix::AbstractString, sizes::Int...; io=nothing)
@@ -126,7 +126,7 @@ function parse_storm_model!(verified)
         all(>(0), widening) && 0 <= tail < 10 ||
         throw(ArgumentError("the ranges of the storm model are not described correctly"))
     spread = read_wind_spread(read_fields(source("wind_spread.txt"), "wind_spread.txt"))
-    model = StormModel(fields["identity"], StormEquation(exactly(11, "equation")...),
+    model = StormModel(fields["identity"], StormEquation(exactly(11, "equation")...; integration=:euler),
                        trees("wind.trees", "wind", FORECAST_HOURS),
                        trees("pressure.trees", "pressure", FORECAST_HOURS), spread,
                        trees("corrections.trees", "correction", TARGET_COUNT),

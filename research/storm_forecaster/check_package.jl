@@ -5,7 +5,7 @@
 # next to a threshold can therefore fall on the other side of it when it is rounded. A forecast that differs is calculated once more with the rounded numbers of the training
 # program, and then nothing may differ.
 include(joinpath(@__DIR__,"storm.jl"))
-using .StormResearch: SF, TableRows, verified_package, stored_history, read_estimates, received_history,
+using .StormResearch: SF, TableRows, verified_package, table_history, read_estimates, received_history,
                       table_rows, ReceivedView, seen_by!, within_scope
 const ROUNDING = 1e-6
 const SAME_NT = 1e-3
@@ -13,7 +13,7 @@ run, folder = ARGS
 t0 = time()
 model, pick, X = verified_package(run,folder)
 println("checked and loaded in ",round(time()-t0,digits=1)," s, ",model.identity)
-h = stored_history(); estimates = read_estimates(); received = received_history(h, estimates); H = (h, received.late); rows = table_rows(estimates); own = ReceivedView(received, estimates)
+estimates = read_estimates(); rows = table_rows(estimates); h = table_history(rows); received = received_history(h, estimates); H = (h, received.late); own = ReceivedView(received, estimates)
 seen(r) = r.view == 0 ? h : seen_by!(own, r)
 all(i -> within_scope(rows[i].issue), pick) || error("verification rows exceed the assessment period")
 hours_of(name) = (x = reshape(reinterpret(Float32, read(joinpath(run, name))), 7, :); size(x, 2) == length(rows) || error("$name does not belong to these rows"); x)

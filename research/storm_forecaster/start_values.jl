@@ -78,6 +78,8 @@ function main(stage, module_folder, folder, out)
     # The development snapshot can end exactly at the issue boundary. Preserve row IDs without
     # generating any estimate for the later forecast years until they are explicitly enabled.
     before = get(ENV, "STORM_ALLOW_POST2019", "0") == "1" ? typemax(Int) : 1440 * Dates.value(Date(2020) - Date(1995))
+    InputStore.ready(folder)
+    InputStore.ready(out)
     par = station_parameters(module_folder); names = String.(split(readline(joinpath(folder, "minutes.txt"))))
     minutes = read_start_minutes(folder)
     h = stored_history(); versions = shown_dst(h); shown(hour, moment) = shown_at(h, versions, hour, moment); mkpath(out)
@@ -85,15 +87,16 @@ function main(stage, module_folder, folder, out)
         hours = 24 * (FIRST_DAY + 27):24*11680-1; E = fill(NaN32, 14, last(hours) + 1)
         hours = filter(h -> 60 * (h + 1) < before, hours)
         in_parallel(i -> estimate!(view(E, :, hours[i] + 1), par, names, minutes, shown, 60 * (hours[i] + 1), 0), length(hours))
-        write(joinpath(out, "start_values.f32"), E); report(E, h, t -> shown(t, 60 * (t + 1)), hours)
+        InputStore.publish(out,"start_values.f32"=>E)
+        report(E, h, t -> shown(t, 60 * (t + 1)), hours)
     else
-        rm(joinpath(out, "start_rows.i64"); force=true); rows = [r for r in table_rows() if r.estimate > 0]; E = fill(NaN32, 26, length(rows)); wanted = [r for r in rows if r.issue < before && r.kind != TableRows.index_lost && r.kind != TableRows.no_index]
+        rows = [r for r in table_rows() if r.estimate > 0]; E = fill(NaN32, 26, length(rows)); wanted = [r for r in rows if r.issue < before && r.kind != TableRows.index_lost && r.kind != TableRows.no_index]
         in_parallel(i -> (r = wanted[i]; estimate!(view(E, :, r.estimate), par, names, minutes, shown, r.moment, r.late)), length(wanted))
         moments = row_moments(rows); before_row = late_columns(moments); L = fill(NaN32, 14, before_row[end])
         # The hours of an interruption: at the end of each the newest quick-look values were as old as at the moment of the row, less the time between.
         ends = [(before_row[r.estimate] + i, 60(hour + 1), (60(hour + 1) - r.moment) / 60 + r.late) for r in wanted for (i, hour) in enumerate(hours_without_page(r.moment, r.late))]
         in_parallel(i -> ((column, moment, late) = ends[i]; estimate!(view(L, :, column), par, names, minutes, shown, moment, late)), length(ends))
-        write(joinpath(out, "start_rows.f32"), E); write(joinpath(out, "start_late.f32"), L); write(joinpath(out, "start_rows.i64"), moments)
+        InputStore.publish(out,"start_rows.f32"=>E,"start_late.f32"=>L,"start_rows.i64"=>moments)
         report_rows(E, shown, wanted)
     end
 end

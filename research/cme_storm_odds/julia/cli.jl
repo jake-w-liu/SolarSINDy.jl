@@ -6,7 +6,9 @@ function checksums(path,files)
     end
 end
 function publish(f,out)
-    out = abspath(out)
+    # abspath preserves a trailing separator. Take the parent of the
+    # checksum file so staging always occurs beside the requested folder.
+    out = dirname(joinpath(abspath(out),"SHA256SUMS"))
     !ispath(out) && !islink(out) || error("choose a fresh result directory")
     mkpath(dirname(out))
     tmp = mktempdir(dirname(out);cleanup=false)
@@ -15,6 +17,7 @@ function publish(f,out)
         files = Dict(replace(relpath(joinpath(base,n),tmp),'\\'=>'/')=>filehash(joinpath(base,n))
                      for (base,_,names) in walkdir(tmp) for n in names)
         checksums(joinpath(tmp,"SHA256SUMS"),files)
+        !ispath(out) && !islink(out) || error("destination changed during computation")
         mv(tmp,out)
     finally
         isdir(tmp) && rm(tmp;recursive=true)
@@ -81,7 +84,7 @@ const USAGE = """
     julia --project=. research/cme_storm_odds/odds.jl tables|fit|score|historical-score|refit|all YYYY-MM-01 NEW_FOLDER [SERVED_TOML]
 
     julia --project=. research/cme_storm_odds/odds.jl replay FIRST STOP LOG_FOLDER NEW_FOLDER
-    julia --project=. research/cme_storm_odds/odds.jl rehearse FIRST STOP NEW_FOLDER
+    julia --project=. research/cme_storm_odds/odds.jl rehearse FIRST STOP NEW_FOLDER [--step HOURS]
 
 STORM_ODDS_RAW names the raw archive. The default is raw under STORM_ODDS_HOME.
 Dates are exclusive upper bounds. No command installs a candidate in the live service.
@@ -90,9 +93,13 @@ function cli(args)
     args in (["--help"],["-h"]) && return print(USAGE)
     length(args)>=2 || error(USAGE)
     cmd,date = args[1],Date(args[2])
-    if cmd in ("replay","rehearse")
-        length(args)==(cmd=="replay" ? 5 : 4) || error(USAGE)
-        return audit_record(RAW,date,Date(args[3]),args[end];log=cmd=="replay" ? args[4] : nothing)
+    if cmd=="replay"
+        length(args)==5 || error(USAGE)
+        return audit_record(RAW,date,Date(args[3]),args[5];log=args[4])
+    elseif cmd=="rehearse"
+        (length(args)==4 || (length(args)==6 && args[5]=="--step")) || error(USAGE)
+        step = length(args)==4 ? 1 : parse(Float64,args[6])
+        return audit_record(RAW,date,Date(args[3]),args[4];step)
     end
     day(date)==1 && date>=Date(2023) || error("use the first of a month from 2023")
     if cmd=="fetch"

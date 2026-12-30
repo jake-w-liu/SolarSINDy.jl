@@ -75,6 +75,11 @@ jobs:
         run: |
           J="$(julia --startup-file=no -e 'print(Sys.BINDIR)')"
           PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_ingest.jl"
+          PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_asof.jl"
+          PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_input_quality.jl"
+          PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_input_store.jl"
+          PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_ace_clocks.jl"
+          PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_spacecraft_clocks.jl"
           PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes "$F/test/test_native.jl"
           PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes research/cme_storm_odds/test_compare.jl
           PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes --threads=2 "$F/test/synthetic/pipeline.jl" "$RUNNER_TEMP/storm-fixture"
@@ -84,17 +89,40 @@ jobs:
   reference:
     name: Historical reference tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      C: research/cme_storm_odds
+      F: research/storm_forecaster
+      OMP_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: julia-actions/setup-julia@v3
         with:
-          python-version: '3.14'
-      - name: Preserve independent checks of the original research implementation
+          version: '1'
+      - uses: julia-actions/cache@v3
+        with:
+          delete-old-caches: 'false'
+      - name: Instantiate the reference environments
         run: |
-          python3 -m pip install -r research/storm_forecaster/requirements.txt
-          python3 -m unittest discover -s research/storm_forecaster/test -p 'test*.py'
-          git diff --exit-code
+          julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project="$F/native" -e 'using Pkg; Pkg.instantiate()'
+      - name: Check independent historical examples with only Julia on PATH
+        run: |
+          J="$(julia --startup-file=no -e 'print(Sys.BINDIR)')"
+          check() {
+            PATH="$J" julia --startup-file=no --threads=1 --check-bounds=yes -O1 --project="$1" "$2"
+          }
+          for name in reference write_model check_results check_odds summary rehearsal fetch_inputs; do
+            check . "$C/test_$name.jl"
+          done
+          for name in additional constants fetch_constants; do
+            check "$F/native" "$C/test_$name.jl"
+          done
+          for name in reference months anchor_reference trial_cases later_wind annual_counts error_size ace_clock collection regimes trial_details tail_fraction fit_components assessment_limits annual_clocks trial_replay archive_axis archive_pair archive_prefix archive_chain wind_axis; do
+            check "$F/native" "$F/test/test_$name.jl"
+          done
+      - name: Check that tracked source files are unchanged
+        run: git diff --exit-code
 
   docs:
     name: Manual

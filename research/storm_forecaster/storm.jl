@@ -1,7 +1,7 @@
 """Julia training, verification and offline forecasting. No service state is written."""
 module StormResearch
 using Dates, Libdl, Mmap, Statistics, Random, Printf, LinearAlgebra, SHA
-import JSON, SpecialFunctions, NPZ, CSV
+import JSON, SpecialFunctions, NPZ, CSV, ZipFile
 include("references.jl")
 include("storm_trial.jl")
 include("native/selection.jl")

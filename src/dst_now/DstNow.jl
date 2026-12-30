@@ -223,6 +223,23 @@ function load_parameters(path)
     return Parameters(stations, core, vec(array["glat"]), vec(array["lon"]), scalar, array, Dict{Any,Any}(), ReentrantLock())
 end
 
+function check_station_moments(A, b, yy, ridge, target, problem)
+    issymmetric(A) && yy > 0 && all(>(0), diag(A)) || problem("invalid moments for $target")
+    # An impossible cross moment can give a negative fitted variance.
+    # Permit roundoff in the text representation, including semidefinite fits.
+    n = size(A,1)
+    gram = Matrix{Float64}(undef,n+1,n+1)
+    gram[1:n,1:n] = A
+    gram[n+1,1:n] = b
+    gram[1:n,n+1] = b
+    gram[n+1,n+1] = yy
+    scale = maximum(abs, gram)
+    isposdef(Symmetric(gram / scale) + 1e-9I) || problem("inconsistent moments for $target")
+    regular = A + ridge * Diagonal(diag(A)) + (ridge * 0.1 * tr(A) / size(A,1)) * I
+    all(isfinite, regular) && isposdef(Symmetric(regular)) || problem("singular regression for $target")
+    return nothing
+end
+
 # The station subsets, Dst4 outages and subhourly branches can be dormant
 # when a fit is first loaded. Check their tables before serving any issue.
 function check_parameters(scalar, array, n, problem)
@@ -257,14 +274,7 @@ function check_parameters(scalar, array, n, problem)
     for target in ("dst", "sym")
         A, b = table("A_$target", 5n, 5n), vector("b_$target", 5n)
         yy = value("yy_$target")
-        issymmetric(A) && yy > 0 && all(>(0), diag(A)) || problem("invalid moments for $target")
-        # An impossible cross moment can give a negative fitted variance.
-        # Permit roundoff in the text representation, including semidefinite fits.
-        gram = [A b; b' yy]
-        scale = maximum(abs, gram)
-        isposdef(Symmetric(gram / scale) + 1e-9I) || problem("inconsistent moments for $target")
-        regular = A + value("ridge") * Diagonal(diag(A)) + (value("ridge") * 0.1 * tr(A) / size(A,1)) * I
-        all(isfinite, regular) && isposdef(Symmetric(regular)) || problem("singular regression for $target")
+        check_station_moments(A, b, yy, value("ridge"), target, problem)
     end
     g, q = knots("innov_gap"), knots("q90_sd")
     for target in ("dst", "sym", "d4")

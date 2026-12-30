@@ -22,6 +22,7 @@ function verify_intervals(home)
             @test err<=.001
         end
         lo,hi,w = R.interval_replay(d,h)
+        @test all(isone,w[1:h])
         @test all(-2000 .<= lo .<= hi .<= 100)
         @test all(exp(-.5) .<= w .<= exp(.9))
         expected = zeros(length(w))

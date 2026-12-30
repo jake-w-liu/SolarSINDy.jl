@@ -3,6 +3,7 @@ include(joinpath(@__DIR__, "..", "..", "src", "storm_forecaster", "StormForecast
 const SF = StormForecaster
 for n in (:StormHistory, :L1_DISTANCE_RE, :BOW_SHOCK_DISTANCE_RE, :EARTH_RADIUS_KM); @eval const $n = SF.$n; end
 include(joinpath(@__DIR__, "archive.jl"))
+include(joinpath(@__DIR__, "input_store.jl"))
 using Random, Printf, LinearAlgebra
 
 const STORE = get(ENV, "STORM_ARCHIVE_STORE", joinpath(get(ENV, "STORM_HOME", pwd()), "archive"))
@@ -18,18 +19,25 @@ function require_assessment(last_hour)
     return nothing
 end
 
+include(joinpath(@__DIR__,"archive_store.jl"))
+include(joinpath(@__DIR__,"wind_axis.jl"))
+
 # Run selection must happen before dereferencing any stored evaluation output.
-function stored_history()
-    if !isfile(joinpath(STORE, "history.bin"))
-        found = filter(name -> isfile(joinpath(STORE, name)), ["$k.f64" for k in 1:10])           # another store, or a half-written one: never written over
-        isempty(found) || error("$STORE holds $(join(found, ", ")) but no history.bin, so it is not the store of the archive. Nothing was written.")
-        h = read_archive(get(ENV, "STORM_ARCHIVE", joinpath(get(ENV, "STORM_HOME", pwd()), "omni")), 1995, 2026)
-        mkpath(STORE)
-        for (k, x) in enumerate((h.bx, h.by, h.bz, h.b, h.v, h.n, h.t, h.p, h.index, h.dst)); write(joinpath(STORE, "$k.f64"), x); end
-        write(joinpath(STORE, "history.bin"), string(h.first_hour)); return h
+function stored_history(;store=STORE,axis=archive_choice(),hours=FIRST_TEST_HOUR)
+    # Only first use of an empty virtual store can precede the archive.
+    create = axis === :virtual_l1 && !InputStore.exists(joinpath(store,"history.bin"))
+    verify_archive_axis(store,axis;hours=create ? nothing : hours)
+    if !isfile(joinpath(store,"history.bin"))
+        axis === :virtual_l1 || error("build the measured archive in a separate folder first")
+        found = filter(name -> InputStore.exists(joinpath(store,name)), ARCHIVE_FILES)
+        isempty(found) || error("$store holds $(join(found, ", ")) but no history.bin, so it is not the store of the archive. Nothing was written.")
+        h = read_archive(get(ENV,"STORM_ARCHIVE",joinpath(get(ENV,"STORM_HOME",pwd()),"omni")),1995,2026)
+        isnothing(hours) || virtual_span(length(h.index),h.first_hour,length(h.dst),hours)
+        publish_archive(store,h)
+        return h
     end
-    column(k) = collect(reinterpret(Float64, read(joinpath(STORE, "$k.f64"))))
-    return StormHistory(DateTime(1995), (column(k) for k in 1:9)..., parse(Int, read(joinpath(STORE, "history.bin"), String)), column(10))
+    column(k) = collect(reinterpret(Float64,read(joinpath(store,"$k.f64"))))
+    return StormHistory(DateTime(1995),(column(k) for k in 1:9)...,parse(Int,read(joinpath(store,"history.bin"),String)),column(10))
 end
 
 "Runs `work(workspace, state, i)` for all rows; each task has its own workspace and state and takes the next free block of rows."

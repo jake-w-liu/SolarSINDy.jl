@@ -151,6 +151,9 @@ include("test_stage_transactions.jl")
             @test_throws "training record" R.verify_replay_files(dir)
             save(record,steps)
             @test isnothing(R.verify_replay_files(dir))
+            pending = mkdir(joinpath(tab,R.InputStore.MARKER))
+            @test_throws "busy or interrupted" R.verify_replay_files(dir)
+            rm(pending)
             @test_throws "ground input history.bin" R.verify_replay_files(dir;ground=true)
             lockdir = mkdir(joinpath(dir,".chain.lock"))
             @test_throws "lock" R.verify_replay_files(dir)
@@ -301,6 +304,8 @@ end
     end
 end
 
+include("test_fit_reproducibility.jl")
+
 @testset "Independent tree reader against native LightGBM" begin
     R.check_engine()
     rng = Xoshiro(32)
@@ -313,6 +318,13 @@ end
             R.boost(ds,params,25,x,1:600)
         end
         buf = IOBuffer()
+        @test occursin("[deterministic: 1]",t)
+        @test occursin("[force_col_wise: 1]",t)
+        t2,expected2 = R.with_data(x,label,weights,params) do ds
+            R.boost(ds,params,25,x,1:600)
+        end
+        @test t2 == t
+        @test expected2 == expected
         R.write_forest(buf,"demo",[t,t])
         seekstart(buf)
         tree = R.SF.read_ensemble(buf)
@@ -381,6 +393,16 @@ end
         save() = write(file,R.JSON.json(Dict("inputs"=>Dict("files"=>inputs))))
         save()
         check(view) = R.verify_control_inputs(root,view,store,shown)
+        for source in (store,shown)
+            pending = mkdir(joinpath(source,R.InputStore.MARKER))
+            if source==store
+                @test_throws "busy or interrupted" check(0)
+            else
+                @test isnothing(check(0))
+            end
+            @test_throws "busy or interrupted" check(1)
+            rm(pending)
+        end
         @test isnothing(check(0))
         @test isnothing(check(1))
         for name in (firsthour,"10.f64","shown_early.f64","shown_late.f64")

@@ -26,6 +26,7 @@ empty or partial sidecar cannot certify an estimate. Only build_table.jl can ski
 when preparing its preliminary wind and target tables.
 """
 function read_estimates(folder=REALTIME_STORE)
+    InputStore.ready(folder)
     hourly = read_matrix(joinpath(folder, "start_values.f32"), 14); path = joinpath(folder, "start_rows.i64")
     isfile(path) && filesize(path) > 0 || error("missing or empty start_rows.i64 in $folder")
     moments = collect(reshape(reinterpret(Int64, read(path)), 2, :))
@@ -57,10 +58,29 @@ struct ShownDst
     late::Vector{Float64}
 end
 const SHOWN_STORE = get(ENV, "STORM_SHOWN_STORE", joinpath(get(ENV, "STORM_HOME", pwd()), "shown")); const LAST_EARLY_DAY = 8
+# Development-only archives support prefixes of the documented
+# 1995–2026 stores. Check the entire group before reading any prefix.
+function received_reader(h,folder,names,perhour)
+    archive_choice() === :virtual_l1 && !paired_archive(STORE) &&
+        return name -> reinterpret(Float64,read(joinpath(folder,name)))
+    n = length(h.index)
+    h.origin == DateTime(1995) && n % 12 == 0 && 0 < n <= 12FIRST_TEST_HOUR &&
+        length(h.dst) + h.first_hour == n ÷ 12 ||
+        error("misaligned development archive")
+    need = perhour * (n ÷ 12)
+    full = perhour * 24 * Dates.value(Date(2027)-Date(1995))
+    lengths = map(name -> filesize(joinpath(folder,name)),names)
+    all(==(first(lengths)),lengths) && first(lengths) in (8need,8full) ||
+        error("different or unsupported input lengths in $folder")
+    return name -> open(io -> read!(io,Vector{Float64}(undef,need)),joinpath(folder,name))
+end
+
 function shown_dst(h::StormHistory, folder=SHOWN_STORE)
+    InputStore.ready(folder)
+    values = received_reader(h,folder,("shown_early.f64","shown_late.f64"),1)
     function version(name)
         dst = copy(h.dst)
-        for (i, x) in enumerate(reinterpret(Float64, read(joinpath(folder, name)))); k = i - h.first_hour; isfinite(x) && k <= length(dst) && (dst[k] = x); end
+        for (i, x) in enumerate(values(name)); k = i - h.first_hour; isfinite(x) && 1 <= k <= length(dst) && (dst[k] = x); end
         return dst
     end
     return ShownDst(version("shown_early.f64"), version("shown_late.f64"))
@@ -127,7 +147,9 @@ end
 
 "Histories of the received view with the two versions of the shown Dst. The index is the one estimated at the end of each hour."
 function received_history(h::StormHistory, e::Union{Nothing,Estimates}, s::ShownDst=shown_dst(h), folder=REALTIME_STORE)
-    column(k) = collect(reinterpret(Float64, read(joinpath(folder, "$k.f64")))); index = copy(h.index)
+    InputStore.ready(folder)
+    values = received_reader(h,folder,ntuple(k -> "$k.f64",8),12)
+    column(k) = collect(values("$k.f64")); index = copy(h.index)
     for t in (isnothing(e) ? (1:0) : e.first:min(size(e.hourly, 2), length(index) ÷ 12)-1)
         # The live history stores station estimates only. A missing station record
         # after the first available estimate must not reveal the archived index.

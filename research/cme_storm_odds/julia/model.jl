@@ -36,14 +36,34 @@ function parameters(path,version="2.1")
     version=="1" || p[2]==p[19]==1. || error("yearly field exponent must equal one")
     p
 end
+function model_fallback(m,stop)
+    field = yearly(m,stop)
+    isfinite(field) && C.YEARLY[1]<=field<=C.YEARLY[2] ||
+        error("no usable yearly field for the model fallback")
+    field
+end
 function ranges(data,stop)
-    states = [w.state for k in keys(WEIGHTS) for w in data[k] if isfinite(w.depth) && w.closes<stop]
+    states = WindState[]
+    for k in keys(WEIGHTS)
+        n = length(states)
+        for w in data[k]
+            isfinite(w.depth) && w.closes<stop && push!(states,w.state)
+        end
+        length(states)>n || error("no $k training windows")
+    end
     inputs = (;dst=x->-x.dst,yearly_field=x->x.yearly_field,field=x->x.field,
               wind_speed=x->x.speed,southward=x->x.electric/x.speed*1000,ions=x->x.ions)
-    Dict(String(k)=>round.(quantile(filter(isfinite,map(f,states)),[.0005,.9995]);sigdigits=4) for (k,f) in pairs(inputs))
+    result = Dict{String,Vector{Float64}}()
+    for (k,f) in pairs(inputs)
+        x = filter(isfinite,map(f,states))
+        isempty(x) && error("no usable $k for the range of fit")
+        result[String(k)] = round.(quantile(x,[.0005,.9995]);sigdigits=4)
+    end
+    result
 end
 function write_model(path,p,prepared,stop)
-    ispath(path) && error("choose a new file")
+    (ispath(path) || islink(path)) && error("choose a new file")
+    fallback = model_fallback(prepared.m,hours(stop))
     z = TOML.parsefile(frozen("2.1"))
     z["note"] = "version 2.1, windows of 2010-03 to $(Dates.format(stop-Day(1),"yyyy-mm")), repaired data"
     for (k,names,values) in (("other_activity",(:log_median,OTHER...,:log_shape),p[1:9]),
@@ -54,11 +74,15 @@ function write_model(path,p,prepared,stop)
         end
     end
     z["cme_reach"]["offset"] = p[13]
-    z["fallback"] = Dict("yearly_field"=>yearly(prepared.m,hours(stop)))
+    z["fallback"] = Dict("yearly_field"=>fallback)
     z["range_of_fit"] = ranges(prepared.data,hours(stop))
-    open(path,"w") do io
+    # Publish only a verified file. Linking on the same volume atomically
+    # refuses an existing destination, including one created during the fit.
+    mktemp(dirname(abspath(path))) do tmp,io
         TOML.print(io,z;sorted=true)
+        close(io)
+        parameters(tmp)==p || error("parameters changed on disk")
+        hardlink(tmp,path)
     end
-    parameters(path)==p || error("parameters changed on disk")
     path
 end

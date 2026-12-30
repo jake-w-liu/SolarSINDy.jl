@@ -59,7 +59,7 @@ function reference_row!(R, L, i, ws, h, q, wind_run, issue, limits, W)
 end
 
 function main(out, driver_file)
-    h = stored_history(); estimates = read_estimates(); received = received_history(h, estimates); H = (h, received.late); rows = table_rows(estimates); n = length(rows)
+    estimates = read_estimates(); rows = table_rows(estimates); h = table_history(rows); received = received_history(h, estimates); H = (h, received.late); n = length(rows)
     W = reshape(collect(reinterpret(Float32, read(driver_file))), 7, n); q = SF.DEFAULT_EQUATION; runs = map(x -> SF.WindRun(q, x), H); R = fill(NaN32, 7, 4, n); L = fill(NaN32, n)
     active = allow_post2019() ? eachindex(rows) : findall(r -> last_target_hour(r.issue) < FIRST_TEST_HOUR, rows)
     each_row((ws, v, a) -> (i = active[a]; r = rows[i]; reference_row!(R, L, i, ws, r.view == 0 ? h : seen_by!(v, r), q, runs[r.view+1], r.issue, r.known, W)), length(active); state=() -> ReceivedView(received, estimates))

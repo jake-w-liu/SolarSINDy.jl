@@ -85,6 +85,7 @@ const FILES = [
     "test_static_stack_projection_precision.jl",
     "test_static_stack_serving.jl",
     "test_storm_forecaster.jl",
+    "test_storm_snapshot.jl",
     "test_storm_lambda_selection.jl",
     "test_subhourly_validation.jl",
     "test_superlearner_interval_upgrade.jl",

@@ -60,12 +60,16 @@ later_root_pressure(h, received) = sqrt.(hold_two_hours!(pick(h.p, received.p)))
 
 function main(stage, out)
     stage in ("wind", "targets", "main") || error("expected wind, targets or main")
-    h = stored_history()
+    InputStore.ready(out)
+    boundary = string(allow_post2019() ? typemax(Int) : FIRST_TEST_HOUR - 1)
+    archive = stage == "wind" ? wind_archive_id() : nothing
     # Only the preliminary, station-independent tables may omit the estimates.
     preliminary = stage != "main" && get(ENV, "STORM_ANY_START_ROWS", "0") == "1"
     estimates = preliminary ? nothing : read_estimates()
+    rows = preliminary ? table_rows() : table_rows(estimates)
+    h = table_history(rows)
     received = received_history(h, estimates); H = (h, received.late)
-    rows = preliminary ? table_rows() : table_rows(estimates); n = length(rows); mkpath(out); t0 = time(); naming = naming_workspace(); names = String[]
+    n = length(rows); mkpath(out); t0 = time(); naming = naming_workspace(); names = String[]
     # Preserve deterministic row IDs in both scopes. Unreleased rows never
     # receive a target or forecast. Rebuild all tables after release.
     active = allow_post2019() ? eachindex(rows) : findall(r -> last_target_hour(r.issue) < FIRST_TEST_HOUR, rows)
@@ -74,14 +78,18 @@ function main(stage, out)
         X = fill(NaN32, length(names), n); wind_bin = zeros(Int64, n); vb = fill(NaN32, n); W = fill(NaN32, 7, n); P = fill(NaN32, 7, n)
         driver = later_driver(h, received.late); root_pressure = later_root_pressure(h, received.late)
         each_row((ws, _, a) -> (i = active[a]; r = rows[i]; c = r.view + 1; wind_bin[i] = wind_row!(X, vb, W, P, i, ws, H[c], q, runs[c], r.issue, r.known, driver, root_pressure)), length(active))
-        write(joinpath(out, "wind_bin.i64"), wind_bin)
-        write(joinpath(out, "wind_inputs.f32"), X); write(joinpath(out, "wind_names.txt"), join(names, '\n')); write(joinpath(out, "wind_size.f32"), vb); write(joinpath(out, "wind_targets.f32"), W); write(joinpath(out, "pressure_targets.f32"), P)
+        publish_wind_table(out, archive, "wind_bin.i64"=>wind_bin, "wind_inputs.f32"=>X,
+            "wind_names.txt"=>join(names,'\n'), "wind_size.f32"=>vb,
+            "wind_targets.f32"=>W, "pressure_targets.f32"=>P, "wind_last_hour.txt"=>boundary)
     elseif stage == "targets"
         # the received view is judged on the values that users saw, in the version of the time of issue
         shown = shown_dst(h); early, late = StormHistory(h, shown.early), StormHistory(h, shown.late); Y = fill(NaN32, 7, n)
         each_row((_, _, a) -> (i = active[a]; r = rows[i]; target_row!(Y, i, r.view == 0 ? h : is_early(h, r.issue) ? early : late, r.issue)), length(active))
-        write(joinpath(out, "targets.f32"), Y); write(joinpath(out, "issues.i64"), [r.issue for r in rows]); write(joinpath(out, "known_hours.i64"), [r.known.hour for r in rows]); write(joinpath(out, "kinds.i8"), [Int8(Int(r.kind)) for r in rows]); write(joinpath(out, "views.i8"), [r.view for r in rows])
-        write(joinpath(out, "arrived.i64"), [r.kind == TableRows.dst_late ? r.moment - 60r.late : r.moment for r in rows])       # when the newest quick-look values of the row were shown (received view)
+        # In the received view this is when the last quick-look value became available.
+        arrived = [r.kind == TableRows.dst_late ? r.moment - 60r.late : r.moment for r in rows]
+        InputStore.publish(out, "targets.f32"=>Y, "issues.i64"=>[r.issue for r in rows],
+            "known_hours.i64"=>[r.known.hour for r in rows], "kinds.i8"=>[Int8(Int(r.kind)) for r in rows],
+            "views.i8"=>[r.view for r in rows], "arrived.i64"=>arrived, "targets_last_hour.txt"=>boundary)
     else
         q = SF.StormEquation(parse.(Float64, split(read(joinpath(out, "equation"), String), ','))...); runs = map(x -> SF.WindRun(q, x), H); W = reshape(collect(reinterpret(Float32, read(joinpath(out, "driver.f32")))), 7, n); spread = SF.read_wind_spread(joinpath(out, "wind_spread.txt"))
         P = reshape(collect(reinterpret(Float32, read(joinpath(out, "pressure.f32")))), 7, n); served = read(joinpath(out, "served.u8")); length(served) == n || error("served.u8 does not belong to these rows")
@@ -90,9 +98,10 @@ function main(stage, out)
         SF.main_inputs!(naming, h, q, runs[1], SF.prepare!(naming, h, q, runs[1], rows[1].issue, rows[1].known)); names = naming.inputs.names
         X = fill(NaN32, length(names), n); R = fill(NaN32, 8, n); S = fill(NaN32, 8, n); O = fill(NaN32, 8, n); level = fill(NaN32, n)
         each_row((ws, v, a) -> (i = active[a]; r = rows[i]; main_row!(X, R, S, O, level, i, ws, r.view == 0 ? h : seen_by!(v, r), q, runs[r.view+1], r.issue, r.known, W, P, served, wind_models, spread)), length(active); state=() -> ReceivedView(received, estimates))
-        write(joinpath(out, "inputs.f32"), X); write(joinpath(out, "names.txt"), join(names, '\n')); write(joinpath(out, "base.f32"), R); write(joinpath(out, "spread.f32"), S); write(joinpath(out, "second.f32"), O); write(joinpath(out, "level.f32"), level)
+        InputStore.publish(out, "inputs.f32"=>X, "names.txt"=>join(names,'\n'),
+            "base.f32"=>R, "spread.f32"=>S, "second.f32"=>O, "level.f32"=>level,
+            "main_last_hour.txt"=>boundary)
     end
-    write(joinpath(out, "$(stage)_last_hour.txt"), string(allow_post2019() ? typemax(Int) : FIRST_TEST_HOUR - 1))
     @printf("%s: %d eligible of %d rows%s in %.0f s\n", stage, length(active), n, isempty(names) ? "" : " with $(length(names)) inputs", time() - t0)
 end
 abspath(PROGRAM_FILE) == @__FILE__() && main(ARGS...)

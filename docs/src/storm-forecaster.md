@@ -40,6 +40,31 @@ Q = a\,\frac{x}{\sqrt{1 + (x/E_s)^2}}\left(\frac{P}{3\,\mathrm{nPa}}\right)^{p},
 Three constants are limits that no fit to ordinary storms can determine: ``E_s = 50`` mV/m, ``\tau_{\min} = 2.4`` h and ``\tau_2 = 80`` h. They were
 chosen on storms that the fit had not seen. The other coefficients follow from the errors one to seven hours ahead.
 
+### Integrating a five-minute bin
+
+For a term with source ``s`` and lifetime ``\tau``, the equation within one bin is ``\dot x=s-x/\tau``. Holding the measured driver fixed over the bin
+permits an exact step. With ``\Delta=1/12`` hour and ``z=\Delta/\tau``, multiplying
+the equation by ``e^{t/\tau}`` and integrating gives the endpoint. Integrating
+the resulting trajectory once more gives the bin mean.
+
+```math
+\begin{aligned}
+a &= (1-e^{-z})/z, & b&=(1-a)/z, \\
+x_{\rm end} &= x_0 e^{-z} + \Delta s a, &
+\bar{x} &= x_0 a + \Delta s b .
+\end{aligned}
+```
+
+The implementation uses a series near zero, where subtracting two nearly
+equal values would lose the contribution of the source. For a custom
+`StormEquation`, select `integration=:analytic` to use these expressions for
+both components. The original fits use `integration=:euler` with endpoint
+averaging. The default `:auto` preserves that choice unless a decay time
+can fall below one step. In that case it switches to the analytic step.
+Explicit Euler rejects those short lifetimes because a free decay could
+reverse sign. The integration method is part of the fit. Switching it on
+a trained model would also change the inputs to the fitted trees.
+
 ## The zero level
 
 Dst is counted from quiet days, and the level of these days is not the same in every month and at every hour of the day. In the values that are
@@ -104,6 +129,170 @@ The merge requires distinct spacecraft and aligned five-minute arrays.
 
 The mean field was chosen because it is closer to what independent spacecraft share. From 2016 to 2026 the hourly driving ``V B_s`` of ACE lay 0.19 mV/m from the driving that ACE, DSCOVR and the
 spacecraft Wind had in common, that of DSCOVR 0.24 mV/m, and the mean of ACE and DSCOVR 0.15 mV/m.
+
+## Forecast from a packet of observations
+
+`SolarSINDy.StormSnapshots` builds the history that was visible at a chosen
+issue time and runs the seven-hour development model locally. It makes no
+network requests and sends no alerts. Use the receipt time recorded by your
+collector. A measurement time alone cannot establish when the measurement
+became available.
+
+From the package root, save the following as `snapshot.json`. This small
+example uses only hourly Dst. Its newest value is too recent to be treated
+as settled.
+
+```json
+{
+  "schema": "SolarSINDy.snapshot.v1",
+  "issued": "2017-01-03T00:05:00Z",
+  "dst": [{
+    "received": "2017-01-03T00:05:00Z",
+    "hours": ["2017-01-02T22:00:00Z", "2017-01-02T23:00:00Z", "2017-01-03T00:00:00Z"],
+    "values": [-35.0, -25.0, -20.0]
+  }]
+}
+```
+
+```sh
+julia --project=. examples/storm_snapshot.jl snapshot.json
+```
+
+Use `-` to read standard input. With `--stream`, put one complete JSON
+object on each line. The model loads once. Each packet produces one line
+on standard output. No observations pass from one packet to the next.
+The command exits with 0 when it issued every forecast and 2 when it
+withheld at least one. Invalid input stops the command with code 1 before
+writing a result for the invalid packet. Treat codes 1 and 2 as distinct
+from quiet conditions.
+
+In JSON, use UTC times ending in `Z`, including seconds and optionally up to
+three decimal places. The Julia interface also accepts UTC `DateTime` values.
+Issue times must be multiples of five minutes. The three page lists below
+are optional. Every page needs `received`. Supply the available history
+from midnight UTC 46 days before the issue day through the issue itself.
+Pages outside that receipt window have no effect. Within the window, late
+corrections may change earlier measurements. Page order is immaterial.
+
+* Each `wind` page contains one or both of `mag` and `plasma`. These are
+  arrays in the NOAA one-minute RTSW format. Keep the original `time_tag`
+  (UTC by default), `source` and `overall_quality`. The magnetic fields
+  `bx_gsm`, `by_gsm`, `bz_gsm` and `bt` are in nT. Plasma uses
+  `proton_speed` in km/s, `proton_density` in particles per cubic centimetre,
+  and `proton_temperature` in K. The reader recognizes SOLAR1, DSCOVR,
+  IMAP and ACE. As a conservative timing rule, the minute beginning at
+  the full tag must end by receipt and at least five minutes before issue.
+  A row starting at 00:04:10 is therefore ineligible for 00:10. Identical
+  rows in one receipt count once. Conflicting copies for the same instrument,
+  minute and product leave that reading missing until a later receipt.
+  ACE field and plasma readings dated between 13:00 UTC on 12 May 2006
+  and 13:00 UTC on 13 May are omitted, including the first endpoint and
+  excluding the second. The [provider reported early time tags](https://soho.nascom.nasa.gov/sdb/ace/daily/README)
+  with only an approximate offset.
+* A `dst` page gives UTC hour starts in `hours` and Dst in nT in `values`.
+  The arrays must have equal length. A quick-look value must have matured
+  for 125 minutes from the start of its hour on the clock of the page.
+  Downloading an old page again cannot advance that clock.
+* Each `stations` page provides a configured observatory code in `station`,
+  the first UTC minute in `first`, and consecutive one-minute horizontal
+  field measurements in nT in `values`. Use the name `DST4` for the Dst4
+  series. Use `null` for missing minutes. A station can supply the latest
+  level before an hourly Dst value has matured. Simultaneous incompatible
+  station or Dst values are an error.
+
+If the collector has ACE positions, add the optional top-level array
+`ace_positions`. Each record has a UTC hour start `hour`, a receipt
+`received` and the spacecraft's GSE latitude `latitude_deg` in degrees.
+For example, a record can contain the following fields.
+
+```json
+{"hour":"2017-01-02T20:00:00Z","received":"2017-01-02T20:05:00Z","latitude_deg":2.5}
+```
+
+The position first contributes at 21:00 UTC. Each field hour uses the
+most recent position valid and received by the start of that hour. A
+revision cannot change earlier rotations. Conflicting copies at one
+receipt are an error. The reader holds a position for up to 48 hours.
+After that it needs at least 165 days of orbital history to extrapolate
+the periodic motion. It can use 200 days of history before an anchor
+up to 200 days old, so supply up to 400 additional days before the wind
+history. With insufficient data the mean rotation is used. The optional
+`input.ace_rotation` reports the latitude available at the newest field
+hour when ACE is the reported source or a possible contributor to a
+merged field. It is null without an applicable latitude.
+
+```jldoctest snapshots
+julia> using SolarSINDy.StormSnapshots, Dates
+
+julia> model = load_snapshot_model();
+
+julia> issue = DateTime(2017,1,3,0,5);
+
+julia> page = (received=issue, hours=[DateTime(2017,1,2,22), DateTime(2017,1,2,23), DateTime(2017,1,3)], values=[-35.,-25.,-20.]);
+
+julia> request = (schema="SolarSINDy.snapshot.v1", issued=issue, dst=[page]);
+
+julia> reply = forecast_snapshot(model,request);
+
+julia> (reply.status, length(reply.forecast.hourly), reply.input.ages_minutes.dst)
+("issued", 7, 65)
+
+julia> empty_reply = forecast_snapshot(model,merge(request,(dst=[],)));
+
+julia> (empty_reply.status, empty_reply.forecast)
+("withheld", nothing)
+```
+
+The response identifies the model, the issue time and the digests of the
+model and station parameters when present. `input` gives the ages in
+minutes at issue, the latest contributing spacecraft, the stations and
+receipt times for the latest station estimates, and the estimated error of
+the current ground level. A null age indicates a lost series. `wind_used`
+counts ingested rows, including later revisions, before instrument checks.
+`wind_skipped` counts rejected rows in the supplied receipt window.
+A withheld response contains `forecast: null`. An issued response gives
+the mean, 5th, 50th and 95th percentiles in nT and the probabilities of
+falling to or below `levels_nt`, in that order of thresholds, for each
+hour and for the minimum over all seven hours.
+
+### Reusing a model and history
+
+`load_snapshot_model()` verifies the packaged files. A missing or damaged
+file is an error by default. Choose `--equation` or `--no-stations` to
+omit the fitted model or station estimator explicitly. Use `--model` and
+`--stations` for other files. The optional `--fallback` permits missing
+files. A damaged model still fails verification. Check the reported method
+and digests on every result.
+
+For repeated calls in Julia, keep the model in memory.
+`snapshot = prepare_snapshot(model,request)` retains the timed history.
+Pass it to `forecast_snapshot(model,snapshot)`. To carry station estimates
+forward, collect nonmissing `snapshot.station` values and supply them as
+`previous` when preparing the next snapshot. Rebuild these estimates if the
+station parameters change. A mature Dst update supersedes the estimate for
+that hour.
+
+For repeated issues on a single UTC day, `prepare_wind_cache(day,pages; ace_positions=())`
+stores the wind history received through the start of the previous day.
+Pass the returned object as `wind_cache` and send only wind pages and
+positions received after its boundary. An overlapping receipt is an error. Revisions to old
+measurements remain valid and cause a fresh calculation when needed.
+One cache can serve several independent callers. Rebuild it at the next
+UTC day boundary. Treat the model, snapshots and cache as read-only.
+
+### Snapshot API
+
+```@docs
+SolarSINDy.StormSnapshots
+SolarSINDy.StormForecaster.ACEOrbit
+SolarSINDy.StormSnapshots.SnapshotModel
+SolarSINDy.StormSnapshots.load_snapshot_model
+SolarSINDy.StormSnapshots.prepare_wind_cache
+SolarSINDy.StormSnapshots.prepare_snapshot
+SolarSINDy.StormSnapshots.forecast_snapshot
+SolarSINDy.StormForecaster.snapshot_wind
+SolarSINDy.StormForecaster.snapshot_state
+```
 
 ## Use from Julia
 

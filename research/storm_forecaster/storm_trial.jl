@@ -83,6 +83,24 @@ const ADAPTIVE_INPUTS = ("p_15", "p_30b", "p_60b", "offset", "mean_offset")
 const GRID = (-2.3263478740408408, -1.6448536269514722, -0.6744897501960817, 0.,
                0.6744897501960817, 1.6448536269514722, 2.3263478740408408)
 
+# A positive lag carries a shift of the median. With zero lag, only the
+# upper side can change, by the indicated margin at the 95th percentile.
+function first_range(s::Start, median, offset, mean_offset; adaptive::Bool)
+    _, _, index, dst = s.ages
+    hours = fld(dst, 60)
+    if adaptive && iszero(s.error) && 0 <= index <= 10 && hours >= 1
+        lag = min(hours, 6)
+        drift = isfinite(offset) && isfinite(mean_offset) ? (mean_offset-offset)*(lag-1)/10 : 0.
+        return lag, drift
+    end
+    return 0, upper_margin(s, median)
+end
+
+function lag_knot(value, median, k, lag, drift)
+    width = hypot(value-median, GRID[k]*sqrt(lag))
+    return median + drift + sign(GRID[k])*width
+end
+
 """
 Apply the optional pressure and late-Dst trial after `points`. Supply the original
 seven-by-eight quantile matrix in nT. Return points and the seven first-hour
@@ -95,21 +113,18 @@ function adaptive(s::Start, point, q, obrien, measurements)
     all(isfinite, point) && all(isfinite, q) && all(isfinite, obrien) &&
         all(>(0), diff(q; dims=1)) || throw(ArgumentError("invalid adaptive trial input"))
     out, first = Float64.(point), Float64.(q[:, 1])
-    field, plasma, index, dst = s.ages
+    field, plasma, _, _ = s.ages
     r1, r2, r3, offset, mean_offset = Float64.(measurements)
-    hours = fld(dst, 60)
-    if iszero(s.error) && 0 <= index <= 10 && hours >= 1
-        lag = min(hours, 6)
-        drift = isfinite(offset) && isfinite(mean_offset) ? (mean_offset-offset)*(lag-1)/10 : 0.
+    lag, shift = first_range(s, q[4, 1], offset, mean_offset; adaptive=true)
+    if lag > 0
         for h in 1:7
             share = s.level > -50 ? clamp((-50-out[h])/100, 0., .5) : 0.
-            out[h] += share*(obrien[h]-out[h]) + drift*(13-h)/12
-            width = hypot(q[h, 1]-q[4, 1], GRID[h]*sqrt(lag))
-            first[h] = q[4, 1] + drift + sign(GRID[h])*width
+            out[h] += share*(obrien[h]-out[h]) + shift*(13-h)/12
+            first[h] = lag_knot(q[h, 1], q[4, 1], h, lag, shift)
         end
-    elseif !iszero(upper_margin(s, q[4, 1]))
+    elseif !iszero(shift)
         for k in 5:7
-            first[k] += (q[k, 1]-q[4, 1])/(q[6, 1]-q[4, 1])
+            first[k] += shift*(q[k, 1]-q[4, 1])/(q[6, 1]-q[4, 1])
         end
     end
     if s.level <= -50 && s.driver >= 2 && 0 <= field <= 10 && 0 <= plasma <= 10 &&

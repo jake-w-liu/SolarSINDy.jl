@@ -44,7 +44,7 @@ end
 
 "`wind` holds the driving and the pressure of the slow part (`slow_wind`)."
 function residuals!(r, c::FitCases, p, wind)
-    q = SF.StormEquation(p...); slow = SF.slow_values(q, wind...); decay = 1 - SF.STEP_HOURS / q.slow_decay; n = length(c.level)
+    q = SF.StormEquation(p...); slow = SF.slow_values(q, wind...); decay = SF.slow_multiplier(q); n = length(c.level)
     Threads.@threads :static for b in 1:Threads.nthreads()
         out = zeros(7)
         for i in b:Threads.nthreads():n
@@ -106,7 +106,7 @@ function run(folder, first, last)
     hours = fit_hours(first, last, left_out, protected)
     excluded = !isnothing(get(split_data, :leave_out, nothing)) || !isnothing(get(split_data, :leave_out_wind, nothing))
     excluded == any(!iszero, left_out) == any(!iszero, protected) || error("masks conflict with split.json")
-    h = stored_history(); r = MersenneTwister(1)
+    h = stored_history(;hours=required_archive_hours((last + SF.FORECAST_HOURS,))); r = MersenneTwister(1)
     lowest(t) = minimum(x -> isfinite(x) ? x : 999.0, (SF.hourly_dst(h, t + k) for k in 0:7))
     active = [t for t in hours if lowest(t) <= -40]
     pick(x, n) = length(x) <= n ? x : sort(shuffle(r, x)[1:n])

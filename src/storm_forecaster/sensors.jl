@@ -63,6 +63,31 @@ function check_sensor_shape(r::SensorRecords, minutes::Integer=length(r.bx))
     return nothing
 end
 
+# The provider reported that these ACE times preceded acquisition.
+# https://soho.nascom.nasa.gov/sdb/ace/daily/README (15 May 2006).
+# Keep the interval half-open. The reported offset is approximate.
+const ACE_CLOCK_START = DateTime(2006,5,12,13)
+const ACE_CLOCK_END = DateTime(2006,5,13,13)
+
+# Remove every trace of a withheld minute before repeated-value tests,
+# temperature histories and speed or density confirmations. The origin
+# dates the first minute after any retained prefix.
+function omit_early_ace!(r::SensorRecords, origin::DateTime, prefix::Int=0)
+    minute(t) = Dates.value(t) ÷ 60_000
+    first = minute(ACE_CLOCK_START) - minute(origin) + prefix + 1
+    last = minute(ACE_CLOCK_END) - minute(origin) + prefix
+    if first <= length(r.bx) && last >= 1
+        window = max(first,1):min(last,length(r.bx))
+        for key in (:bx,:by,:bz,:b,:v,:n,:t)
+            fill!(view(getfield(r,key),window),NaN)
+        end
+        for key in (:field_good,:plasma_good,:plasma_sent)
+            fill!(view(getfield(r,key),window),false)
+        end
+    end
+    return nothing
+end
+
 "Marks the values that have not changed at all for `REPEATED_VALUES` minutes or longer: the sensor or the feed hangs."
 function repeated(a::Vector{Float64}, c::Vector{Float64}, present=nothing)
     out = falses(length(a)); run = 1
@@ -126,6 +151,18 @@ function bin_means(a::Vector{Float64}, marked::AbstractVector{Bool})
     return out
 end
 
+# Only unconfirmed runs, the speed level and the accepted particle
+# fluxes persist. Neither kind of held value is ever restored across
+# chunks. The old local indices are therefore never dereferenced.
+mutable struct SensorChecks
+    level::Float64
+    age::Int
+    speeds::Vector{Tuple{Int,Int,Float64,Float64,Float64}}
+    recent::Vector{Float64}
+    densities::Vector{Tuple{Int,Float64}}
+end
+SensorChecks() = SensorChecks(NaN, SPEED_LEVEL_MEMORY_BINS + 1, Tuple{Int,Int,Float64,Float64,Float64}[], Float64[], Tuple{Int,Float64}[])
+
 """
     checked_means(records; restore_confirmed=true, temperature_scale=1.0, speed_scale=1.0)
 
@@ -140,17 +177,28 @@ With `restore_confirmed` the values that were held back are used
 once they are confirmed. Without it they stay missing, as they were for a forecast made at that time.
 """
 function checked_means(r::SensorRecords; restore_confirmed::Bool=true, temperature_scale::Real=1.0, speed_scale::Real=1.0)
+    return check_sensor_chunk(r,1,SensorChecks(),restore_confirmed,temperature_scale,speed_scale)
+end
+
+# Bins before first supply context for flag and shock checks. They have
+# already passed through the speed and density checks and must not be
+# counted again.
+function check_sensor_chunk(r,first,checks,restore_confirmed,temperature_scale,speed_scale)
+    restore_confirmed && first != 1 && throw(ArgumentError("cannot restore across wind chunks"))
     isfinite(speed_scale) && speed_scale > 0 ||
         throw(ArgumentError("speed_scale must be finite and positive"))
     field = usable_field(r); plasma = usable_plasma(r; temperature_scale); b = bin_means(r.b, field)
     v = bin_means(r.v, plasma); n = bin_means(r.n, plasma); t = bin_means(r.t, plasma)
-    hold_back_speeds!(v, n, t, b, restore_confirmed); hold_back_densities!(n, v, b, restore_confirmed)
-    return (bx=bin_means(r.bx, field), by=bin_means(r.by, field), bz=bin_means(r.bz, field), b=b, v=speed_scale .* v, n=n, t=t)
+    hold_back_speeds!(v, n, t, b, restore_confirmed, first, checks)
+    hold_back_densities!(n, v, b, restore_confirmed, first, checks)
+    measured = (bx=bin_means(r.bx, field), by=bin_means(r.by, field), bz=bin_means(r.bz, field), b=b, v=speed_scale .* v, n=n, t=t)
+    return first == 1 ? measured : map(x->x[first:end],measured)
 end
 
-function hold_back_speeds!(v, n, t, b, restore::Bool)
-    level = NaN; age = typemax(Int) ÷ 2; held = Tuple{Int,Int,Float64,Float64,Float64}[]      # bin, direction, values
-    for j in eachindex(v)
+function hold_back_speeds!(v, n, t, b, restore::Bool, first=1, checks=SensorChecks())
+    level, age, held = checks.level, checks.age, checks.speeds
+    restore && !isempty(held) && throw(ArgumentError("cannot restore an earlier speed"))
+    for j in first:length(v)
         age += 1
         if !isfinite(v[j])
             # Keep the pre-jump level and its age, but a confirmation
@@ -167,15 +215,17 @@ function hold_back_speeds!(v, n, t, b, restore::Bool)
         end
         empty!(held); level = direction != 0 || age > STEPS_PER_HOUR || !isfinite(level) ? v[j] : 0.7 * level + 0.3 * v[j]; age = 0
     end
+    checks.level, checks.age = level, min(age,SPEED_LEVEL_MEMORY_BINS+1)
     return nothing
 end
 
 const FLUX_SPIKE_RATIO = 3.0
 const FLUX_SPIKE_LEAST = 10.0       # [cm^-3 at 400 km/s]
 const FLUX_LEVEL_VALUES = 12
-function hold_back_densities!(n, v, b, restore::Bool)
-    recent = Float64[]; held = Tuple{Int,Float64}[]
-    for j in eachindex(n)
+function hold_back_densities!(n, v, b, restore::Bool, first=1, checks=SensorChecks())
+    recent, held = checks.recent, checks.densities
+    restore && !isempty(held) && throw(ArgumentError("cannot restore an earlier density"))
+    for j in first:length(n)
         if !isfinite(n[j]) || !isfinite(v[j])
             empty!(held)
             continue
@@ -294,7 +344,8 @@ Angle [degrees] by which the field of the second spacecraft is turned about the 
 five-minute bin over the day before it. It is positive when a field that points north at the first points north and to dusk at the
 second. `NaN` where fewer than six hours of common values are known, or where the two fields change too differently to say.
 """
-function field_turns(first, second)
+field_turns(first, second) = field_turns_since(first, second, 1)
+function field_turns_since(first, second, since::Int)
     axes(first.bz) == axes(first.by) == axes(second.bz) == axes(second.by) ||
         throw(DimensionMismatch("the spacecraft fields differ in length"))
     out = fill(NaN, length(first.bz))
@@ -318,7 +369,7 @@ function field_turns(first, second)
             end
         end
         # Squaring both sides can turn both into zero for weak fields.
-        if count >= TURN_LEAST_BINS && size_a > 0 && size_b > 0 &&
+        if j >= since && count >= TURN_LEAST_BINS && size_a > 0 && size_b > 0 &&
            abs(product) >= TURN_LEAST_COHERENCE * sqrt(size_a) * sqrt(size_b)
             out[j] = rad2deg(angle(product))
         end
@@ -333,16 +384,18 @@ Marks for each five-minute bin (row) the spacecraft (columns) whose field is tur
 one that disagrees with most others is left out first, and between two the later one in the `order` of preference. Resolve conflicts among established sensors first. Only those retained can disqualify a newcomer. When a comparison is no
 longer possible, for example because the other spacecraft has fallen silent, the last one counts for ten days.
 """
-function turned_fields(series::AbstractVector, order=eachindex(series); settled=nothing)
+turned_fields(series::AbstractVector, order=eachindex(series); settled=nothing) =
+    turned_fields_since(series, order, 1; settled)
+function turned_fields_since(series::AbstractVector, order, first_output::Int; settled=nothing)
     bins = length(series[1].bz); craft = length(series); out = falses(bins, craft); place = invperm(collect(order))
-    pairs = [(a, b) for a in 1:craft for b in a+1:craft]; angles = [field_turns(series[a], series[b]) for (a, b) in pairs]
+    pairs = [(a, b) for a in 1:craft for b in a+1:craft]; angles = [field_turns_since(series[a], series[b], first_output - TURN_MEMORY_BINS) for (a, b) in pairs]
     turned = falses(length(pairs)); age = zeros(Int, length(pairs))
     for j in 1:bins
         for (i, angle) in enumerate(angles)
             if isfinite(angle[j]); turned[i] = abs(angle[j]) > LARGEST_TURN_DEG; age[i] = 0
             elseif (age[i] += 1) > TURN_MEMORY_BINS; turned[i] = false; end
         end
-        any(turned) || continue
+        j >= first_output && any(turned) || continue
         conflicts = pairs[turned]
         # A field rejected by its established peers cannot veto the
         # backup that agrees with the remaining field.
@@ -532,7 +585,30 @@ hold the numbers of the spacecraft that were used, 0 without a value and `SEVERA
 in which their hour means of Bz contradicted each other. Two spacecraft cannot tell which of them is right. Their mean is still the best choice: it was nearer to the wind at a third spacecraft than either
 of them or the more southward one.
 """
-function merge_sensors(series::AbstractVector; field_order=eachindex(series), plasma_order=eachindex(series), field_settled=trues(length(series)), plasma_settled=trues(length(series)),
+merge_sensors(series::AbstractVector; kwargs...) = merge_sensors_since(series, 1; kwargs...)
+
+# An hour of mutually compatible speeds ends all earlier disputes.
+# There is always at least one undoubted established sensor, if any
+# are established. Only such a sensor can cast doubt on another one.
+# When every sensor is available and all hour means agree, one of
+# those undoubted sensors is chosen and clears every other doubt.
+# With no doubts, neither the previous speed nor comparison times
+# enter the next choice. If we find no such bin, replay from bin one.
+function speed_replay_start(series, first_output)
+    for j in first_output-1:-1:max(1,first_output-COMPARISON_MEMORY_BINS)
+        lo, hi = Inf, -Inf
+        for s in series
+            mean = isfinite(s.v[j]) ? trailing_mean(s.v,SENSOR_COMPARISON_BINS+1,0,0.12,j) : NaN
+            lo, hi = min(lo,mean), max(hi,mean)
+        end
+        0 < lo <= hi && hi-lo <= min(SPEED_AGREEMENT*lo,speed_difference(lo)) && return j+1
+    end
+    return 1
+end
+
+# Only speed doubts and field turns can affect a later bin. A daily
+# snapshot can skip all other voting before its first output bin.
+function merge_sensors_since(series::AbstractVector, first_output::Int; field_order=eachindex(series), plasma_order=eachindex(series), field_settled=trues(length(series)), plasma_settled=trues(length(series)),
                        best_density::Integer=0, look_ahead::Bool=true)
     isempty(series) && throw(ArgumentError("no spacecraft data to merge"))
     Base.require_one_based_indexing(series)
@@ -549,23 +625,28 @@ function merge_sensors(series::AbstractVector; field_order=eachindex(series), pl
     out = NamedTuple{(:bx, :by, :bz, :b, :v, :n, :t)}(ntuple(_ -> fill(NaN, bins), 7))
     field_from = zeros(Int, bins); plasma_from = zeros(Int, bins); density_from = zeros(Int, bins)
     around(a, j) = (last = look_ahead ? min(j + SENSOR_COMPARISON_BINS, bins) : j; trailing_mean(a, last - j + SENSOR_COMPARISON_BINS + 1, 0, 0.12, last))
-    turned = turned_fields(series, field_order; settled=field_settled); doubts = SpeedDoubts(n); place = invperm(plasma_order); field_used = Int[]; contradiction = 0
+    turned = turned_fields_since(series, field_order, first_output; settled=field_settled); doubts = SpeedDoubts(n); place = invperm(plasma_order); field_used = Int[]; contradiction = 0
     # Reuse work arrays across bins. The long replay repeats this
     # calculation for every overlapping three-week window.
     speeds, strengths, norths, densities, newest = ntuple(_ -> Vector{Float64}(undef, n), 5)
     scratch = sizehint!(Float64[], n)
     chosen = sizehint!(Int[], n)
-    for j in 1:bins
+    start = look_ahead ? 1 : speed_replay_start(series, first_output)
+    for j in start:bins
         for k in 1:n
             s = series[k]
             speeds[k] = around(s.v, j)
-            strengths[k] = around(s.b, j)
-            norths[k] = around(s.bz, j)
-            densities[k] = log(around(s.n, j))
             newest[k] = isfinite(s.v[j]) ? trailing_mean(s.v, NEWEST_SPEED_BINS, 0, 0.3, j) : NaN
         end
         speed_ok(k) = isfinite(series[k].v[j]) && !outvoted(k, speeds, speed_difference, scratch, plasma_settled)
         c = choose_speed!(doubts, plasma_order, place, speed_ok, speeds, newest, j; settled=plasma_settled)
+        j >= first_output || continue
+        for k in 1:n
+            s = series[k]
+            strengths[k] = around(s.b, j)
+            norths[k] = around(s.bz, j)
+            densities[k] = log(around(s.n, j))
+        end
         if c > 0; plasma_from[j] = c; out.v[j] = series[c].v[j]; out.t[j] = series[c].t[j]; end
         empty!(scratch)
         # Use the same voters to set the scale for a Bz disagreement.
@@ -621,7 +702,8 @@ end
 day of the forecast. Names must be unique after trimming whitespace and folding case.
 See [`order_of_use`](@ref). The density of `BEST_DENSITY` is used alone while its [`density_misfit`](@ref) is small.
 """
-function merge_spacecraft(names, series::AbstractVector; since::Integer=1, density_misfits::AbstractVector{<:Real}=zeros(length(names)), look_ahead::Bool=true)
+merge_spacecraft(names, series::AbstractVector; kwargs...) = merge_spacecraft_since(names, series, 1; kwargs...)
+function merge_spacecraft_since(names, series::AbstractVector, first_output::Int; since::Integer=1, density_misfits::AbstractVector{<:Real}=zeros(length(names)), look_ahead::Bool=true)
     !isempty(series) || throw(ArgumentError("no spacecraft data to merge"))
     length(series) == length(names) == length(density_misfits) ||
         throw(DimensionMismatch("expected one name and one density misfit per spacecraft"))
@@ -630,7 +712,7 @@ function merge_spacecraft(names, series::AbstractVector; since::Integer=1, densi
     allunique(names) || throw(ArgumentError("each spacecraft must appear only once"))
     fields = [s.bz for s in series]; speeds = [s.v for s in series]; field_order = order_of_use(names, FIELD_ORDER, fields; since); plasma_order = order_of_use(names, PLASMA_ORDER, speeds; since)
     best = something(findfirst(==(BEST_DENSITY), names), 0); best > 0 && !(0 <= density_misfits[best] <= LARGEST_DENSITY_MISFIT) && (best = 0)
-    return merge(merge_sensors(series; field_order, plasma_order, field_settled=settled(fields; since), plasma_settled=settled(speeds; since), best_density=best, look_ahead), (; field_order, plasma_order))
+    return merge(merge_sensors_since(series, first_output; field_order, plasma_order, field_settled=settled(fields; since), plasma_settled=settled(speeds; since), best_density=best, look_ahead), (; field_order, plasma_order))
 end
 
 """

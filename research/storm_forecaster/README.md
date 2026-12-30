@@ -68,6 +68,21 @@ before installing the library under the Julia depot on x86-64 Linux, Windows or 
 or an existing build, set `STORM_LIGHTGBM_LIBRARY` to the absolute path of the trusted shared library.
 The setup script checks the required symbols. Scoring alone requires `Pkg.instantiate()` in `native` and no LightGBM installation.
 
+For reproducibility each tree fit uses one CPU thread and a fixed
+[column-wise histogram layout](https://lightgbm.readthedocs.io/en/latest/Parameters.html#deterministic).
+Julia can fit different forecast hours in parallel. The pressure penalty
+is ten times the mean of the eligible binary weights. The trainer sums
+them exactly and rounds the final penalty once. Even a change of one
+floating-point step can change the branch used when a sensor is missing.
+Range archives use sorted keys and fixed ZIP timestamps so that fit time
+and local time zone do not change their checksums.
+
+Use a new run directory after an upgrade. Preserve the Julia version,
+environment files, shared library, code, settings and input files with
+any run that must be reproduced. Check the fitted forecasts separately
+from file identity. Different compilers and library builds can still
+change the arithmetic.
+
 The optional shell launcher `bash "$F/test/synthetic/pipeline.sh" "$F" NEW_FOLDER` runs the same Julia code.
 The synthetic run creates its own 49,380 hours of measurements, interrupts and resumes training,
 checks 4,000 forecasts, replays the range controller and exercises the refusal of damaged checkpoints.
@@ -80,7 +95,8 @@ The programs work in one folder, which `STORM_HOME` names (default: the present 
 |---|---|---|
 | `STORM_HOME` | present folder | everything below |
 | `STORM_ARCHIVE` | `$STORM_HOME/omni` | OMNI files `omni_5minYYYY.asc` from 1995 on and `omni2_all_years.dat` |
-| `STORM_ARCHIVE_STORE` | `$STORM_HOME/archive` | the same data on the time axis of their measurement (made at the first use) |
+| `STORM_ARCHIVE_STORE` | `$STORM_HOME/archive` | five-minute archive on the selected time axis and hourly Dst |
+| `STORM_ARCHIVE_AXIS` | `virtual_l1` | archive timing convention, with `measured` available for a development comparison |
 | `STORM_REALTIME_STORE` | `$STORM_HOME/realtime` | real-time wind and start values, as they were received |
 | `STORM_SHOWN_STORE` | `$STORM_HOME/shown` | hourly Dst in the versions that were shown in real time |
 | `STORM_TABLE` | `$STORM_HOME/table/` | inputs and targets of all rows |
@@ -101,7 +117,126 @@ The programs work in one folder, which `STORM_HOME` names (default: the present 
 
 The page on the storm forecaster in the manual states the conditions of use of these data.
 
+## Reconstructing UTC minutes
+
+These daily files approximate the stream available to a forecaster. Their creation times
+do not record when each measurement reached the forecast service.
+
+* ACE uses the file date, HHMM, modified Julian day and second of day. A record from
+  another date is ignored. Conflicting copies of a minute stop the build.
+* For each DSCOVR or SOLAR-1 product and UTC day, use the earliest production time
+  in the file names. A tie stops the build. Exclude backfills and DSCOVR packets flagged
+  as future at processing. [DSCOVR's operational metadata](https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ncei.swx%3Adscovr_m1m%3Bview%3Diso)
+  distinguishes old packets from backfills. For the reprocessed magnetic field,
+  [NOAA's guide](https://archive.data.noaa.gov/satellite-spaceweather/DSCOVR/docs/MAG/DSCOVR_MAG_Science_Data_ReadMe_V1.0.pdf#page=3)
+  flags a whole minute if any packet was over 35 seconds old at processing. The flag
+  gives no exact receipt time. We retain these records under the usual quality checks.
+* [NOAA's MAG averaging convention](https://www.nesdis.noaa.gov/s3/2025-01/SWFO-L1-Temporal-Spectral-Binning-ATBD.pdf#page=9)
+  labels the beginning of the minute. MAG's quality flags describe seconds. They cannot
+  be read as minute flags. The converter requires exact minute labels for gridded data.
+* [SWiPS sweeps](https://archive.data.noaa.gov/satellite-spaceweather/SWFO/docs/SWIPS/SOLAR-1_SWIPS_Provisional_Data_ReadMe_v2.1.pdf)
+  take about 60 seconds. The level 2 product enters the first minute ending at or after
+  **both** the sweep end and the final packet time. Of several sweeps in a minute,
+  prefer the latest complete, timely one. If the two UTC endpoints cannot be verified,
+  the file is skipped with a warning. The conversion fails if the supplied plasma files
+  in range give no timely, complete sample with acceptable quality.
+  Level 3 uses the UTC grid and takes precedence unless late. When available, the final
+  UTC packet must also fall by the end of its minute. A late flag records an unavailable
+  candidate even if another level supplies the minute. The [operational level 2](https://archive.data.noaa.gov/satellite-spaceweather/SWFO/SOLAR-1/SWIPS/swips-l2/2026/06/oe_swips-l2_solar1_s20260610T000000Z_e20260610T235959Z_p20260612T022421Z_pub.nc.gz)
+  and [level 3](https://archive.data.noaa.gov/satellite-spaceweather/SWFO/SOLAR-1/SWIPS/swips-l3/2026/06/oe_swips-l3_solar1_s20260610T000000Z_e20260610T235959Z_p20260612T022449Z_pub.nc.gz)
+  headers specify UTC microseconds since 1958 with leap seconds already corrected.
+  NOAA reports a factor-of-two high operational density before 29 October 2026 at
+  16:23 UT. The reconstruction retains the reported density.
+
+## Archive time axis
+
+The default `virtual_l1` simulation treats a monitor with known GSE X at
+most 180 Earth radii as if it were upstream at L1. It subtracts a
+ballistic travel time based on speed. Some near-Earth observations are
+therefore assigned to times before the spacecraft could have made them.
+In the development files this rule applies through 2006.
+
+To test the timing assumption separately, build a fresh archive using
+the reported shift of every monitor. Use a separate working directory
+for its tables and refit every model with that archive. Training requires
+the complete period from 1995 through 2019. A shorter store is for input
+diagnostics only. Keep `STORM_ALLOW_POST2019` unset.
+
+```sh
+export STORM_ARCHIVE_AXIS=measured
+export STORM_ARCHIVE_STORE="$STORM_HOME/measured"
+julia --project="$F/native" "$F/build_measured_archive.jl" "$STORM_ARCHIVE" "$STORM_ARCHIVE_STORE" 2019
+julia --project="$F/native" "$F/test/test_archive_axis.jl"
+```
+
+[OMNI's five-minute format](https://omniweb.gsfc.nasa.gov/html/omni_min_data.html)
+gives arrival times. Word 10 gives the signed shift in seconds. For
+one-based arrival bin `i`, assign the reading to `i - floor(shift/300)`.
+This rounds the estimated measurement end up to a completed five-minute
+bin. A negative shift delays the measurement. Missing shifts and readings
+outside the selected period contribute nothing. Both modes average
+collisions, carry observed bin means forward at most two bins and keep
+the ground clock and published arrival-frame GSM components unchanged.
+
+The inferred time uses an average over a bin. Word 11 gives a spread,
+which cannot establish the latest contributing observation. Neither
+mode recovers receipt times, original upstream samples or telemetry
+delays. The measured mode tests the timing of the inputs only. The
+forecast still applies its usual upstream propagation model even to
+data recorded near Earth.
+
+Each new store records its axis and checksums in `archive_axis.toml`.
+Older unmarked stores can be read only as `virtual_l1`. The measured
+store also retains `omni_timing.i32` for independent checks. Each record
+contains OMNI words 5 through 13 in order as nine native-endian Int32
+values, in original arrival order with fill codes retained. Word 12
+uses hundredths. This table never enters the forecast.
+
+The measured wind table includes `wind_axis.toml`. It records checksums
+of the archive marker and the seven wind files. Keep it with the table
+for training and replay. A missing marker or a change of archive requires
+a fresh table in a new folder.
+
+For training, an older virtual archive may be longer. Its five-minute
+records and hourly Dst must cover all active targets and the split. The
+cutoff for raw arrivals matters even near the very end of the record.
+A longer file can place later arrivals in bins before the cutoff.
+
+For a comparison that holds the last arrival fixed, use the same raw
+files and measured store as above. After building the measured table,
+start a new virtual table and fit in separate output folders.
+
+```sh
+export STORM_ARCHIVE_AXIS=virtual_l1
+export STORM_ARCHIVE_STORE="$STORM_HOME/virtual-control"
+export STORM_TABLE="$STORM_HOME/virtual-table"
+julia --project="$F/native" "$F/build_virtual_archive.jl" "$STORM_ARCHIVE" "$STORM_HOME/measured" "$STORM_ARCHIVE_STORE"
+julia --project="$F/native" "$F/test/test_archive_pair.jl"
+```
+
+The control builder reads through 2019 by default. For a shorter input
+check, append the same last year to both archive commands. The builder
+computes both clocks from one set of rows. It checks that the measured
+columns and timing table reproduce every checksum in the measured
+manifest, then stores a copy of it as `measured_reference.toml`.
+These checks cover the saved products. They do not identify unused
+raw fields. Keep the original raw files with the experiment.
+
+The virtual control and its wind table require the same checksummed
+markers as the measured run. Keep `STORM_ALLOW_POST2019` unset for
+both. Each mode reads received wind and displayed Dst through its own
+cutoff, accepting only complete groups of matching length or the full
+1995–2026 files. Older unmarked virtual archives and their tables
+remain usable without conversion.
+
+
 ## Order of the steps
+
+Use a new working folder on a filesystem that supports hard links. The
+converters stage each group of input columns together. A differing or
+incomplete group stops the build. If a process dies with an
+`.inputs-pending` marker, retain the folder and rebuild in a fresh one.
+Keep the source files, settings, fit and input columns for a run together.
 
 1. Set `STORM_HOME` to an absolute working folder. Convert the downloaded archives using the
    following commands. Each source directory holds the corresponding daily or monthly files.
@@ -116,11 +251,26 @@ The page on the storm forecaster in the manual states the conditions of use of t
 
    ```sh
    julia --project="$F/ingestion" --threads=4 "$F/ingest.jl" ace DAILY_FOLDER MINUTES/ACE
-   julia --project="$F/ingestion" "$F/ingest.jl" latitude LOCATIONS MINUTES/ACE
+   julia --project="$F/ingestion" "$F/ingest.jl" latitude-asof LOCATIONS MINUTES/ACE
    julia --project="$F/ingestion" "$F/ingest.jl" spacecraft DSCOVR DSCOVR_FILES MINUTES/DSCOVR
    julia --project="$F/ingestion" "$F/ingest.jl" spacecraft SOLAR1 SOLAR1_FILES MINUTES/SOLAR1
    julia --project="$F/native" "$F/realtime.jl" MINUTES "$STORM_HOME/realtime"
    ```
+
+   `latitude` and `latitude-asof` write the same three columns. Each hour uses
+   positions valid and published by the hour start. The source and availability
+   columns count hours from 1 August 2001 UTC, starting at one. Zero marks a
+   missing position. The monthly publication stamp is a proxy for receipt.
+   The reconstructor holds the newest latitude for 48 hours, then extrapolates
+   only a periodic component supported by earlier measurements. It falls back
+   to the mean turn when support is inadequate. It also excludes the [day of
+   early ACE time tags](https://soho.nascom.nasa.gov/sdb/ace/daily/README)
+   starting at 13:00 UTC on 12 May 2006.
+
+   For the development period, omit SOLAR1 and append
+   `--through=2019-12-31 ACE DSCOVR` to the `realtime.jl` command. Later
+   bins remain missing. Use `latitude-archive` and `--archive-orbit` together
+   only to reproduce historical two-sided interpolation in a separate folder.
 
 2. Reconstruct the two versions of the hourly index and the station series.
 
@@ -128,6 +278,10 @@ The page on the storm forecaster in the manual states the conditions of use of t
    julia --project="$F/ingestion" "$F/ingest.jl" shown KYOTO_FILE "$F" "$STORM_HOME/shown"
    julia --project="$F/ingestion" "$F/ingest.jl" stations STATE_DATA "$STORM_HOME/stations"
    ```
+
+   `stations` preserves the raw station levels. Use `stations-dev` to read
+   only 2012–2019. The historical `stations-archive` alignment uses 2021
+   measurements to shift earlier levels. Use it only for retrospective comparisons.
 
 3. Make the starting estimates at each cutoff, including estimates between late Dst pages.
    The packaged source in `src/dst_now` uses `deploy/dst_now/dstnow_parameters.txt`.
@@ -957,6 +1111,115 @@ plus 485 minutes after a storm's last issue. A delayed page delays access to the
 
 The paired experiment and the ordinary outage report use different samples. A lower error on the paired
 sample cannot override a loss in the ordinary report. These weights remain experimental.
+
+## Supplementary Julia diagnostics
+
+### Inspect the pre-2020 input stores
+
+Use the ingestion project to print the historical coverage summaries. The
+`shown` calculation compares the two rounded levels before choosing a version
+by day of the month. Station coverage uses the order in `minutes.txt` and the
+eighth column for Dst4. No later hours enter these summaries.
+
+```sh
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" ace MINUTES/ACE
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" spacecraft MINUTES/DSCOVR
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" stations "$STORM_HOME/stations"
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" shown KYOTO_FILE "$F"
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" latitude LOCATIONS
+```
+
+The latitude report fits the historical two-sided wave on records through
+December 2019 and lists long gaps, periods and residual errors. Its last
+gap can differ from the full archive, which has later observations. Append
+`CHECK.npy` to compare the file hours and filled hours separately with an
+hourly XYZ array of shape `(hours, 3)` starting at 1995-01-01 00:00 UTC.
+This report does not reconstruct positions available at forecast time.
+
+### Compare forecasts and groups of storms
+
+Keep the later assessment sealed and leave `HOLD_SCORES` unset when scoring.
+The commands below read the existing runs and stores. They write no model,
+controller state or forecast history. Use the native checks above for decisions.
+These extra tables describe the same samples and make retrospective selections explicit.
+
+To inspect the two annual exports and their time labels, run
+
+```sh
+julia --project="$F/native" "$F/diagnostics/annual_counts.jl" BASELINE_ROOT
+julia --project="$F/native" "$F/test/anchor_reference.jl" "$STORM_HOME/archive" BASELINE_ROOT
+```
+
+The inventory counts rows by run and lead and missing values by column.
+It includes only issues from 2014–2019 whose seventh target is still in that period.
+The anchor check compares `latest_dst_nt` with the archive during the first week
+of 2014, both at the issue hour and one hour earlier.
+
+For additional bootstrap tables, use one or more runs in `default` mode.
+Replace `RUN1 RUN2` with run names whose test rows are disjoint. All runs must
+use the same issue table. Each keeps its own fitted tail and reference errors.
+The interval controller follows the combined series in issue order.
+
+```sh
+julia --project="$F/native" "$F/diagnostics/collection.jl" full 2014 2019 0 BASELINE_ROOT norm
+julia --project="$F/native" "$F/diagnostics/collection.jl" outages 2014 2019 1 norm
+julia --project="$F/native" "$F/diagnostics/collection.jl" watches 2014 2019 1 RUN1 RUN2
+```
+
+`full` and `outages` return a failing status if the corresponding native comparison fails.
+The warning tables show the operating points matched on the evaluated outcomes.
+Do not use those retrospective cutoffs for live alerts. The confidence intervals use
+whole weeks, or whole storms for held-out storm reports. The diagnostic resampling
+uses the native streams. The historical implementation used different random draws
+for some intervals.
+
+Use `training` for the training years and `excluded` for a split with `leave_out` or
+`leave_out_wind`. Training diagnostics share estimates with the fitted model,
+including equation and calibration parameters. In the exclusion report, conditions
+selected on future outcomes and the lowest verified hour of each storm are descriptive.
+
+```sh
+julia --project="$F/native" "$F/diagnostics/fit_components.jl" norm
+julia --project="$F/native" "$F/diagnostics/regimes.jl" training norm 0
+julia --project="$F/native" "$F/diagnostics/regimes.jl" excluded ext200
+julia --project="$F/native" "$F/diagnostics/check_months.jl" norm 1
+julia --project="$F/native" "$F/diagnostics/size_of_errors.jl" norm
+julia --project="$F/native" "$F/diagnostics/later_wind.jl"
+```
+
+The component report reads the saved single-precision stage outputs. Wind,
+pressure and equation errors can differ in their last digits from the values
+printed during historical training before rounding. It reconstructs the training
+wind ranks and the second equation's fold coefficients, then reports errors and
+interval coverage on the run's test rows. The eighth target is the lowest level
+in the next seven hours. The fraction outside the fitted 99.8% interval uses
+the training calibration sample. Only the fit log reports this fraction.
+
+The monthly table compares six controller step sizes. The error-scale study fits
+alternative Gaussian scales on a training subset and shows the retrospective minimum
+loss over the original multipliers on each sample. Neither updates the deployed
+calibration. The wind study uses the first `19 * 365` days of five-minute archive
+measurements beginning in 1995.
+
+### Paired development diagnostics
+
+`trial_details.jl` accepts `clock`, `adaptive` or `trial` with either view. The
+`blocked` comparison requires view `1` and the private paired CSV from the earlier
+storm experiment. All four use the `norm` run for 2014–2019.
+
+```sh
+julia --project="$F/native" "$F/diagnostics/trial_details.jl" trial 1
+julia --project="$F/native" "$F/diagnostics/trial_details.jl" blocked 1 "$PRIVATE/pairs.csv" BASELINE_ROOT
+julia --project="$F/native" --check-bounds=yes "$F/test/trial_cases.jl"
+```
+
+For the before-onset Brier scores, `original` uses the unmodified forecasts.
+`historical` repeats the paired table with the original hourly probabilities
+and the candidate distribution at the two band limits. `current` uses the
+candidate distributions throughout, as in the full-hour check.
+`trial_cases.jl` uses both views of the ordinary development split. It makes
+temporary cases for `test/check_trial.jl`, which independently checks the
+clock, pressure and plasma recovery adjustments and the probability of crossing.
 
 ## Historical reference
 

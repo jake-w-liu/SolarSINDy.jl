@@ -43,6 +43,10 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     issue, kind = s.issue[r], s.kind[r]
     full = findall((kind .== 0) .& (issue .% 60 .== 0))
     allunique(issue[full]) || error("duplicate ordinary hour")
+    # The table writer marks delayed pages as outages. Only ordinary
+    # hours with a current receipt may update the controller at issue.
+    arrived = s.arrived[r]
+    all(i->arrived[i]==issue[i],full) || error("wrong receipt clock on an ordinary hour")
     names, x = features(dir,"",s.n)
     input(k) = Float64.(x[feature(names,k),r])
     level = Float64.(column(dir,"level.f32",Float32,s.n)[r])
@@ -58,9 +62,16 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     all(v -> all(x->isinteger(x) && 0<=x<=SF.AGE_LIMIT_BINS,v),bins) || error("invalid sensor age")
     ages = [ntuple(k->5Int(bins[k][i]),4) for i in eachindex(r)]
     driver, error_sd, change = input("driver_now"), input("level_error"), input("dst_change_1")
+    speed, pressure = input("v_60b"), input("p_max180")
+    # A missing index has no stated error. An infinite stated error would
+    # otherwise expand the scored interval to both physical limits.
+    optional(x) = isnan(x) || 0<=x<Inf
+    all(optional,error_sd) || error("invalid starting standard error")
+    all(v->0<=v<Inf,driver) || error("invalid current driver")
+    all(optional,speed) && all(optional,pressure) || error("invalid speed or pressure")
     sensors = map(input, StormTrial.ADAPTIVE_INPUTS)
     past = Dict{Int,Vector{Float64}}()
-    arrived = s.arrived[r]
+    trial_ranges = Dict{Int,Tuple{Int,Float64}}()
     if mode != :default
         for i in eachindex(r)
             start = StormTrial.Start(level[i],driver[i],error_sd[i],ages[i])
@@ -70,11 +81,14 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
                 original = copy(p)
                 obrien = refs[:,2,i]
                 trial = StormTrial.points(start,original,last_level[i],obrien,bias)
+                median = q[4,1,i]
+                lag,shift = StormTrial.first_range(start,median,sensors[4][i],sensors[5][i]; adaptive=mode!=:clock)
+                if kind[i]==0 && issue[i]%60==0 && (lag!=0 || !iszero(shift))
+                    trial_ranges[i] = (lag,shift)
+                end
                 if mode == :clock
                     p[:] = trial
-                    median = q[4,1,i]
-                    margin = StormTrial.upper_margin(start,median)
-                    slope = margin/(q[6,1,i]-median)
+                    slope = shift/(q[6,1,i]-median)
                     for k in 5:7
                         q[k,1,i] += (q[k,1,i]-median)*slope
                     end
@@ -164,8 +178,8 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     nominal = permutedims(z["nominal_nt"][ord,:,:],(3,2,1))
     gap = permutedims(z["gap_nt"][ord,:])
     (; dir, s, r, issue, kind, view, arrived, level, last_level, refs, equation, point, y, q,
-       full, ages, error_sd, driver, speed=input("v_60b"), pressure=input("p_max180"), nominal,
-       gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, mode, years=firstyear:lastyear)
+       full, ages, error_sd, driver, speed, pressure, nominal,
+       gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, trial_ranges, mode, years=firstyear:lastyear)
 end
 
 function replay_distribution(d,h,i)
@@ -211,8 +225,19 @@ function interval_replay(d,h;step=.01)
             revised = SF.dst_lag_distribution(raw,d.lag_inputs[i]...)
             lo[j],hi[j] = clamp(revised.values[2],-2000.,100.),clamp(revised.values[6],-2000.,100.)
         else
-            lo[j] = clamp(y[4]+w*(y[2]-y[4]),-2000.,100.)
-            hi[j] = clamp(y[4]+w*(y[6]-y[4]),-2000.,100.)
+            low,high = y[4]+w*(y[2]-y[4]),y[4]+w*(y[6]-y[4])
+            # The development trials transform the first hour after station
+            # uncertainty. The slow correction must learn from those limits.
+            if h==1 && hasproperty(d,:trial_ranges) && haskey(d.trial_ranges,i)
+                lag,shift = d.trial_ranges[i]
+                if lag>0
+                    low = StormTrial.lag_knot(low,y[4],2,lag,shift)
+                    high = StormTrial.lag_knot(high,y[4],6,lag,shift)
+                else
+                    high += shift
+                end
+            end
+            lo[j],hi[j] = clamp(low,-2000.,100.),clamp(high,-2000.,100.)
         end
         lo[j] <= hi[j] || error("invalid corrected interval")
     end

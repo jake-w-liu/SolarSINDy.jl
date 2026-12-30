@@ -52,8 +52,7 @@ function fit_quantiles(dir, d, rounds=150)
             r = findall(==(f),d.fold[use])
             o = findall(==(f),d.fold[own])
             idx = vcat(own[o], use[r], test)
-            data_parms = "num_threads=1 max_bin=63 verbose=-1"
-            with_data(X[:,use[train]], d.z[h,train], d.wt[train], data_parms) do data
+            with_data(X[:,use[train]], d.z[h,train], d.wt[train], TREE_DATA) do data
                 for (k,p) in pairs(PROBS)
                     t, v = boost(data, "$QUANTILE_SETTINGS alpha=$p", rounds, X, idx)
                     trees[f+1,k,h] = t
@@ -92,7 +91,7 @@ function widened(q, wide)
     return y
 end
 
-function calibration(d,q)
+function calibration(d,q;io=nothing)
     wide = ones(7)
     for (k,p) in pairs(PROBS)
         k == 4 && continue
@@ -120,7 +119,7 @@ function calibration(d,q)
     margin = normal_z(.999)-normal_z(.99)
     step = normal_z(.99)-normal_z(.95)
     grid = collect(0:30) .* .1
-    diffs = map(grid) do tail
+    rates = map(grid) do tail
         scale = margin*(1+tail*margin)
         misses = total = 0.
         for i in axes(q,3), h in 1:8
@@ -131,9 +130,13 @@ function calibration(d,q)
             (z < lo || z > hi) && (misses += d.wt[i])
             total += d.wt[i]
         end
-        abs(misses/total-.002)
+        misses/total
     end
-    return wide, grid[argmin(diffs)]
+    i = argmin(abs.(rates .- .002))
+    if !isnothing(io) && !hold_scores()
+        println(io,"Weighted fraction outside the fitted 99.8% interval ",rates[i])
+    end
+    return wide, grid[i]
 end
 
 function in_nt(d, rows, q, wide)
@@ -154,8 +157,29 @@ function in_nt(d, rows, q, wide)
     return permutedims(out,(3,2,1))
 end
 
+# Range files participate in the training receipt. Keep the NumPy array
+# format, but make file order and ZIP timestamps independent of the run.
+# ZIP represents local calendar fields. Convert noon on a fixed date to
+# local epoch seconds so hosts in different time zones write the same bytes.
+function write_interval_archive(path, arrays)
+    stamp = time(Base.Libc.TmStruct(0, 0, 12, 1, 0, 100, 0, 0, -1))
+    archive = ZipFile.Writer(path)
+    try
+        for name in sort!(collect(keys(arrays)))
+            member = ZipFile.addfile(archive, name * ".npy"; mtime=Float64(stamp))
+            try
+                NPZ.npzwritearray(member, arrays[name])
+            finally
+                close(member)
+            end
+        end
+    finally
+        close(archive)
+    end
+end
+
 function save_intervals(dir,d,results)
-    wide, tail = calibration(d,results.qu)
+    wide, tail = calibration(d,results.qu;io=stdout)
     println("Calibration factors ", wide, ", tail ", tail)
     # Retain the original, unspaced curves to replay the live range controller.
     full = findall(i -> d.s.kind[i] == 0 && d.s.issue[i]%60 == 0, d.test)
@@ -174,7 +198,7 @@ function save_intervals(dir,d,results)
             data["nominal_nt"] = nominal
             data["gap_nt"] = permutedims(.001 .* d.scale[1:7,r])
         end
-        NPZ.npzwrite(joinpath(dir,file*".npz"),data)
+        write_interval_archive(joinpath(dir,file*".npz"),data)
     end
 end
 

@@ -5,16 +5,17 @@ const REQUIRED = (
     simulations=(:simulationID,:modelCompletionTime,:estimatedShockArrivalTime,:isEarthGB,:cmeInputs),
     shocks=(:activityID,:versionId,:location,:eventTime))
 catalogpath(raw,kind,d) = joinpath(raw,"donki",String(kind),Dates.format(d,"yyyy-mm")*".json")
-function entries(path,kind)
+function entries(path,kind;incoming=false)
     data = JSON.parse(read(path,String);dicttype=Dict{String,Any})
     data isa AbstractVector || error("expected a catalogue list in $path")
     for x in data
         x isa AbstractDict && all(k->haskey(x,String(k)),REQUIRED[kind]) || error("missing $kind field in $path")
+        incoming && check_filing(x,kind,path)
     end
     data
 end
-function completion(s)
-    t = timestamp(s)
+completion(s) = completion(timestamp(s))
+function completion(t::DateTime)
     if t < DateTime(2014,5)
         sunday(m) = Dates.tonext(DateTime(year(t),m),Dates.Sunday;same=true)
         t += Hour(sunday(3)+Day(7) <= t < sunday(11) ? 4 : 5)
@@ -41,6 +42,64 @@ function simulation_input_id(x;logged=false)
     logged ? record_label(id) : id
 end
 
+# Historical DONKI archives can contain individual entries without usable
+# identifiers or timestamps. Count them, without discarding valid neighbours.
+# A service log has to describe a complete snapshot and is checked strictly.
+entry_time(s) = s isa AbstractString ? tryparse(DateTime,chopsuffix(s,"Z")) : nothing
+function bad_cone_clock(x)
+    t = get(x,"time21_5",nothing)
+    !isnothing(t) && isnothing(entry_time(t))
+end
+
+function analysis_number(s)
+    link = s isa AbstractString ? split(s,'/') : ()
+    length(link)>1 ? tryparse(Int,link[end-1]) : nothing
+end
+function shock_location(x,path)
+    location = x["location"]
+    isnothing(record_label(location)) && error("invalid location in $path")
+    location
+end
+
+# Validate new replies before they can replace a local catalogue. Older
+# archives retain the omission rules below. Filing times can be much later
+# than the month of an event. Missing optional times are legitimate.
+function check_filing(x,kind,path)
+    name,clock = kind==:analyses ? ("associatedCMEID","submissionTime") :
+                 kind==:simulations ? ("simulationID","modelCompletionTime") :
+                 kind==:shocks ? ("activityID","eventTime") : ("activityID","startTime")
+    isnothing(record_label(x[name])) && error("invalid $name in $path")
+    isnothing(entry_time(x[clock])) && error("invalid $clock in $path")
+    if kind in (:cmes,:analyses,:shocks)
+        version = something(x["versionId"],0)
+        version isa Integer && !(version isa Bool) && 0<=version<=typemax(Int) ||
+            error("invalid versionId in $path")
+    end
+    if kind==:cmes
+        links = x["linkedEvents"]
+        if !isnothing(links)
+            valid(e) = e isa AbstractDict && !isnothing(record_label(get(e,"activityID",nothing)))
+            links isa AbstractVector && all(valid,links) || error("invalid linkedEvents in $path")
+        end
+    elseif kind==:shocks
+        shock_location(x,path)
+    elseif kind==:analyses
+        something(analysis_number(x["link"]),0)>0 || error("invalid link in $path")
+        bad_cone_clock(x) && error("invalid time21_5 in $path")
+    elseif kind in (:simulations,:cmes_latest)
+        key = kind==:simulations ? "cmeInputs" : "cmeAnalyses"
+        cones = x[key]
+        if !isnothing(cones)
+            cones isa AbstractVector && all(c->c isa AbstractDict && !bad_cone_clock(c),cones) ||
+                error("invalid $key in $path")
+        end
+        if kind==:simulations
+            eta = x["estimatedShockArrivalTime"]
+            !isnothing(eta) && isnothing(entry_time(eta)) && error("invalid estimatedShockArrivalTime in $path")
+        end
+    end
+end
+
 function catalogue(starts,analyses,simulations; seen=DateTime(9999),logged=false)
     cones = Dict(k=>C.ConeFit[] for (k,_) in starts)
     runs = Dict(k=>C.Simulation[] for (k,_) in starts)
@@ -48,13 +107,14 @@ function catalogue(starts,analyses,simulations; seen=DateTime(9999),logged=false
     for x in analyses
         name = logged ? record_label(x["associatedCMEID"]) : x["associatedCMEID"]
         haskey(cones,name) || continue
-        link = split(something(x["link"],""),'/')
-        k = length(link)>1 ? tryparse(Int,link[end-1]) : nothing
-        if isnothing(k) || k<=0 || isnothing(x["submissionTime"])
+        k = analysis_number(x["link"])
+        filed = entry_time(x["submissionTime"])
+        if isnothing(k) || k<=0 || isnothing(filed) || bad_cone_clock(x)
+            logged && error("unreadable analysis in service log")
             skipped += 1
             continue
         end
-        c = cone(x,min(seen,timestamp(x["submissionTime"])),k)
+        c = cone(x,min(seen,filed),k)
         !isnothing(c) && push!(cones[name],c)
     end
     ids = Set{String}()
@@ -64,10 +124,20 @@ function catalogue(starts,analyses,simulations; seen=DateTime(9999),logged=false
             id in ids && continue
             push!(ids,id)
         end
-        t = min(seen,completion(x["modelCompletionTime"]))
+        ended = entry_time(x["modelCompletionTime"])
         a = x["estimatedShockArrivalTime"]
-        r = C.Simulation(t,isnothing(a) ? nothing : timestamp(a), x["isEarthGB"]===true)
-        for v in something(x["cmeInputs"],())
+        arrived = entry_time(a)
+        inputs = something(x["cmeInputs"],())
+        # Validate the whole run before adding its first cone.
+        if isnothing(ended) || (!isnothing(a) && isnothing(arrived)) ||
+           !(inputs isa Union{AbstractVector,Tuple}) || any(v->!(v isa AbstractDict) || bad_cone_clock(v),inputs)
+            logged && error("unreadable simulation in service log")
+            skipped += 1
+            continue
+        end
+        t = min(seen,completion(ended))
+        r = C.Simulation(t,arrived,x["isEarthGB"]===true)
+        for v in inputs
             name = simulation_input_id(v;logged)
             haskey(cones,name) || continue
             c = cone(v,t)
@@ -81,6 +151,7 @@ function catalogue(starts,analyses,simulations; seen=DateTime(9999),logged=false
     return (;events,order,byname=Dict(c.id=>c for c in events),times=[C.hours(c.start) for c in order],skipped)
 end
 function read_catalogue(raw,stop)
+    check_archive(raw)
     getall(k) = [x for d in months(FIRST,stop) for x in entries(catalogpath(raw,k,d),k)]
     starts = Pair{String,DateTime}[]
     names = Set{String}()
@@ -91,6 +162,7 @@ function read_catalogue(raw,stop)
         push!(starts,id=>timestamp(x["startTime"]))
     end
     cat = catalogue(starts,getall(:analyses),getall(:simulations))
+    cat.skipped>0 && @warn "Omitted unreadable DONKI catalogue entries" count=cat.skipped
     (;cat...,latest=getall(:cmes_latest))
 end
 

@@ -134,29 +134,31 @@ function changes(log)
     for path in files_in(log,r"^catalogue_\d{4}-\d\d\.jsonl$")
         latest = Dict{String,Float64}()
         batch = Dict(k=>Dict{String,Union{Nothing,Entry}}() for k in LISTS)
-        for line in eachline(path)
-            x = JSON.parse(line;dicttype=Entry)
-            k,t = x["list"],record_time(path,x["asked"])
-            k in LISTS || error("unknown catalogue channel $k")
-            fresh = !haskey(latest,k)
-            previous = get(latest,k,-Inf)
-            t>=previous || error("out-of-order catalogue changes in $path for $k")
-            fresh && push!(rows,Change(t,k,"",nothing,true))
-            t>previous && empty!(batch[k])
-            latest[k] = t
-            if get(x,"empty",false)
-                fresh && !haskey(x,"id") && !haskey(x,"entry") || error("invalid empty catalogue marker")
-                batch[k][""] = nothing
-                continue
+        open(path) do io
+            for line in eachline(io)
+                x = JSON.parse(line;dicttype=Entry)
+                k,t = x["list"],record_time(path,x["asked"])
+                k in LISTS || error("unknown catalogue channel $k")
+                fresh = !haskey(latest,k)
+                previous = get(latest,k,-Inf)
+                t>=previous || error("out-of-order catalogue changes in $path for $k")
+                fresh && push!(rows,Change(t,k,"",nothing,true))
+                t>previous && empty!(batch[k])
+                latest[k] = t
+                if get(x,"empty",false)
+                    fresh && !haskey(x,"id") && !haskey(x,"entry") || error("invalid empty catalogue marker")
+                    batch[k][""] = nothing
+                    continue
+                end
+                id,entry = x["id"],get(x,"entry",nothing)
+                id isa String && !isempty(strip(id)) && !haskey(batch[k],"") || error("bad catalogue id or contradictory empty list")
+                if haskey(batch[k],id)
+                    isequal(batch[k][id],entry) || error("conflicting catalogue changes for $k at $t")
+                    continue
+                end
+                batch[k][id] = entry
+                push!(rows,Change(t,k,id,entry,false))
             end
-            id,entry = x["id"],get(x,"entry",nothing)
-            id isa String && !isempty(strip(id)) && !haskey(batch[k],"") || error("bad catalogue id or contradictory empty list")
-            if haskey(batch[k],id)
-                isequal(batch[k][id],entry) || error("conflicting catalogue changes for $k at $t")
-                continue
-            end
-            batch[k][id] = entry
-            push!(rows,Change(t,k,id,entry,false))
         end
     end
     !isempty(rows) || error("empty catalogue record")
@@ -277,7 +279,20 @@ function logline(path,fields,values)
         println(io,join(values,','))
     end
 end
+# Build an exact half-open schedule in the service's millisecond units.
+# In particular a half-hour rehearsal includes the last 23:30 issue.
+function rehearsal_times(first,stop,step)
+    first<stop || error("rehearsal dates must increase")
+    step isa Real && !(step isa Bool) || error("invalid rehearsal step")
+    ms = Float64(step)*3_600_000
+    isfinite(ms) && 1<=ms<=2.0^53 && abs(ms-round(ms))<=2eps(ms) ||
+        error("rehearsal step must be a positive whole number of milliseconds")
+    start = DateTime(first)
+    last = Dates.value(DateTime(stop)-start)-1
+    (C.hours(start+Millisecond(t)) for t in 0:round(Int,ms):last)
+end
 function rehearse(raw,m,first,stop,folder;step=1)
+    schedule = rehearsal_times(first,stop,step)
     records = Tuple{String,String,Float64,Float64,Entry}[]
     for k in ("analyses","simulations"),d in months(max(FIRST,first-Month(1)),stop)
         for x in entries(catalogpath(raw,Symbol(k),d),Symbol(k))
@@ -291,7 +306,7 @@ function rehearse(raw,m,first,stop,folder;step=1)
     p = parameters(frozen("2.1"))
     previous = Set{Tuple{String,String}}()
     mkpath(folder)
-    for t in hours(first):step:hours(stop)-1
+    for t in schedule
         held = Dict(k=>Dict{String,Entry}() for k in LISTS)
         for (k,id,when,start,x) in records
             when<=t && start>=24*(floor(t/24)-9) && (held[k][id]=x)
@@ -341,14 +356,19 @@ function log_inventory(log)
     Dict(name=>filehash(joinpath(log,name)) for name in readdir(log)
          if occursin(r"^(catalogue|outlooks|outlook_states)_\d{4}-\d\d\.(jsonl|csv)$",name))
 end
-function audit_record(raw,first,stop,out;log=nothing)
+function audit_record(raw,first,stop,out;log=nothing,step=1)
     FIRST<=first<stop && day(first)==day(stop)==1 || error("choose increasing month boundaries")
+    if isnothing(log)
+        rehearsal_times(first,stop,step)
+    else
+        step==1 || error("step applies to a rehearsal only")
+    end
     files = inventory(raw,stop)
     publish(out) do tmp
         m = measurements(raw,stop)
         record = isnothing(log) ? joinpath(tmp,"log") : log
         if isnothing(log)
-            rehearse(raw,m,first,stop,record)
+            rehearse(raw,m,first,stop,record;step)
         end
         before = log_inventory(record)
         result = replay(m,record,first,stop)
@@ -357,8 +377,10 @@ function audit_record(raw,first,stop,out;log=nothing)
         checksums(joinpath(tmp,"record.sha256"),before)
         checksums(joinpath(tmp,"inputs.sha256"),files)
         open(joinpath(tmp,"run.toml"),"w") do io
-            TOML.print(io,Dict("first"=>string(first),"through_exclusive"=>string(stop),
-                              "command"=>isnothing(log) ? "rehearse" : "replay","julia"=>string(VERSION));sorted=true)
+            settings = Dict{String,Any}("first"=>string(first),"through_exclusive"=>string(stop),
+                    "command"=>(isnothing(log) ? "rehearse" : "replay"),"julia"=>string(VERSION))
+            step!=1 && (settings["rehearsal_step_hours"]=Float64(step))
+            TOML.print(io,settings;sorted=true)
         end
     end
 end
