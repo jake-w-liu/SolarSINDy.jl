@@ -107,8 +107,11 @@ minutes_after(h::StormHistory, time::DateTime) = Int(fld(Dates.value(time - h.or
 
 "Dst of the hour that begins `hour` hours after the origin; `NaN` when it is not in the history."
 @inline function hourly_dst(h::StormHistory, hour::Integer)
-    k = hour - h.first_hour + 1
-    return 1 <= k <= length(h.dst) ? valid_value(h.dst[k], VALID_RANGE[end]) : NaN
+    # A negative first hour is valid when the hourly series starts
+    # before the wind. Compare in signed offsets even for unsigned input.
+    typemin(Int) <= hour <= typemax(Int) || return NaN
+    offset = Int128(Int(hour)) - h.first_hour
+    return 0 <= offset < length(h.dst) ? valid_value(h.dst[Int(offset)+1], VALID_RANGE[end]) : NaN
 end
 
 """
@@ -141,10 +144,15 @@ for every finished hour.
 """
 function known_at(issue::Integer; wind_delay::Integer=5, plasma_delay::Integer=wind_delay,
                   index_delay::Integer=5, dst_delay_hours::Integer=0, level_error::Real=0.0)
-    all(>=(0), (wind_delay, plasma_delay, index_delay, dst_delay_hours)) ||
-        throw(ArgumentError("observation delays must be nonnegative"))
-    return KnownUntil(fld(issue - wind_delay, 5), fld(issue - plasma_delay, 5), fld(issue - index_delay, 5),
-                      fld(issue, 60) - 1 - dst_delay_hours, level_error)
+    typemin(Int) <= issue <= typemax(Int) || throw(ArgumentError("issue must fit in an Int"))
+    all(d -> 0 <= d <= typemax(Int), (wind_delay, plasma_delay, index_delay, dst_delay_hours)) ||
+        throw(ArgumentError("observation delays must fit in a nonnegative Int"))
+    # A delay can reach before the origin. Unsigned subtraction would
+    # wrap that cutoff into the future and admit unreceived observations.
+    t = Int(issue)
+    bin(delay) = fld(Base.checked_sub(t, Int(delay)), STEP_MINUTES)
+    hour = Base.checked_sub(fld(t, 60) - 1, Int(dst_delay_hours))
+    return KnownUntil(bin(wind_delay), bin(plasma_delay), bin(index_delay), hour, level_error)
 end
 
 const AGE_LIMIT_BINS = 5 * 288
@@ -160,6 +168,7 @@ whether its data are missing in the history or were cut off by `known`. A stream
 `NO_HOUR`) when its newest value is older than five days, for the magnetic field two days.
 """
 function newest_known(h::StormHistory, k::KnownUntil, issue::Integer)
+    issue = Int(issue)
     now = fld(issue, 5)
     function back(a, j, limit)
         j = min(j, length(a), now); j < 1 && return NO_DATA

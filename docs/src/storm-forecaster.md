@@ -74,9 +74,16 @@ all these situations, and its ranges know what a loss of data costs.
 
 ## Several spacecraft and faulty sensors
 
-Up to four spacecraft measure the wind at L1 at the same time. Their data are checked one by one and against each other before the forecast uses them.
+Up to four spacecraft measure the wind at L1 at the same time. The NOAA reader
+identifies a spacecraft by its name, ignoring case and surrounding whitespace.
+It counts duplicate records once. Conflicting copies of the same product for the
+same minute leave that measurement missing until a later update resolves it.
+The merge requires distinct spacecraft and aligned five-minute arrays.
 
-- **Each spacecraft alone.** Values that hang, impossible values and sudden jumps without a stronger magnetic field are held back. In a strong radiation storm a plasma sensor
+- **Each spacecraft alone.** The vector length may exceed the reported field strength by at most
+  5% plus 1 nT, subject to a 500 nT ceiling. This check precedes the ACE rotation,
+  which mixes the east-west and north-south components. Repeated values and sudden speed
+  jumps without a stronger magnetic field are held back. In a strong radiation storm a plasma sensor
   can report a slow wind that does not exist. Such readings are far too hot for their speed, and this gives them away. The density is moved to the scale of the archive
   with the help of its median over the last ten days, because the real-time sensors miss a part of thin wind.
   The real-time field of ACE is turned about the line to the Sun by 3 degrees plus about one degree for each degree that the spacecraft stands north of the ecliptic. Nobody has explained this error yet.
@@ -90,8 +97,10 @@ Up to four spacecraft measure the wind at L1 at the same time. Their data are ch
 - **The speed.** Two speeds contradict each other when they differ by more than 15%, both over the last hour and over the last 15 minutes. The one that more others confirm is used, and the other one stays out until it
   agrees again, for at most a day. The short time matters for a shock, which the spacecraft see one after the other: the means of the last hour then differ although both sensors are right.
 - **What is used.** The magnetic field is the mean over all spacecraft that remain. Their southward parts are averaged separately, because only the southward part
-  drives a storm and opposite signs would cancel in the mean. The speed comes from the first one in the order SOLAR-1, IMAP, ACE, DSCOVR. The density is that of IMAP, or the geometric mean of the
-  others. A spacecraft that delivered less than half as many values as the best one in the last twenty days only fills gaps.
+  drives a storm and opposite signs would cancel in the mean. Tied speeds follow the order SOLAR-1, IMAP, ACE, DSCOVR.
+  For density, IMAP takes priority when its flux agrees with the archive and it has enough history.
+  Otherwise the code uses the geometric mean of the eligible sensors.
+  A spacecraft that delivered less than half as many values as the best one in the preceding twenty days only fills gaps.
 
 The mean field was chosen because it is closer to what independent spacecraft share. From 2016 to 2026 the hourly driving ``V B_s`` of ACE lay 0.19 mV/m from the driving that ACE, DSCOVR and the
 spacecraft Wind had in common, that of DSCOVR 0.24 mV/m, and the mean of ACE and DSCOVR 0.15 mV/m.

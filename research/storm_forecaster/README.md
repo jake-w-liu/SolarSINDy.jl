@@ -108,6 +108,9 @@ The page on the storm forecaster in the manual states the conditions of use of t
    ```
 
 3. Make the starting estimates at each cutoff, including estimates between late Dst pages.
+   The packaged source in `src/dst_now` uses `deploy/dst_now/dstnow_parameters.txt`.
+   A separate source snapshot must carry its own `dstnow_parameters.txt` beside `DstNow.jl`.
+   A file alongside the module takes precedence.
 
    ```sh
    julia --project="$F/native" "$F/start_values.jl" hours src/dst_now "$STORM_HOME/stations" "$STORM_HOME/realtime"
@@ -165,14 +168,39 @@ systems. They do not require the original trainer. If a check fails, preserve
 the run and restore the matching files or rebuild in a new folder. The record
 must come from a trusted source and the inputs must remain fixed during use.
 
-The full-hour comparison reads the annual CSV files under
+The full-hour comparison checks the archive time origin and hourly Dst
+against the training record. The received view also checks both editions
+of the displayed Dst. These readings determine warning eligibility and
+the zero-level shift of the historical forecasts.
+
+The comparison reads the annual CSV files under
 `BASELINE_ROOT/A/operational/superlearner_rolling/learn_year_YYYY.csv` and the corresponding
 `C` directory. It does not require a pickle file or any preliminary conversion. Use a single run
 covering the requested years. The given split covers the 2014–2019 development comparison.
+
+If a run includes its original checksum file (for example,
+`BASELINE_ROOT/A/SHA256SUMS`), Julia verifies each requested annual CSV
+against it before scoring. The list uses `sha256sum` format with paths
+relative to the run's `operational` directory. Keep it with the trusted
+export. Older exports that contain only the CSVs still work.
+
 Each scored lead must have an issue time in the year named by its file.
 For a requested UTC hour and lead, duplicate rows within a run must agree
 on all ten reference values, including which values are missing. Julia rejects
-infinite values and conflicting rows before pairing forecasts.
+infinite values and conflicting rows before pairing forecasts. Each run
+uses its own persistence forecast as the starting Dst. To shift a run's
+forecasts onto the scored level, Julia requires the scored starting Dst
+and at least one persistence value for that run and hour. All available
+persistence values for that run and hour must agree.
+
+Interpret the annual comparison as a development check. The two historical
+mixtures include fixed components. The point calibration in
+[`deploy/inertial_sindy_calibration_split.csv`](../../deploy/inertial_sindy_calibration_split.csv)
+used targets through 20 October 2017. Rolling the mixture weights by year
+does not remove that overlap. For a separate check after the fixed point fit,
+repeat `full` with years `2018 2019`. Retain the complete 2014–2019 results.
+The outage comparisons use persistence and two physical models with two wind
+continuations each. They do not use either annual mixture.
 
 ```sh
 julia --project="$F/native" "$F/storm.jl" full norm 2014 2019 1 default BASELINE_ROOT

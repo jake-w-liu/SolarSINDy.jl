@@ -68,8 +68,12 @@ end
 "Minutes whose magnetic field can be used."
 function usable_field(r::SensorRecords)
     hanging = repeated(r.bz, r.b)
-    return [r.field_good[m] && !hanging[m] && isfinite(r.bx[m]) && isfinite(r.by[m]) && isfinite(r.bz[m]) &&
-            0.01 <= r.b[m] <= 500 && abs(r.bz[m]) <= 1.05 * r.b[m] + 1 for m in eachindex(r.bz)]
+    # A vector mean can be shorter than the mean magnitude. Apply
+    # the existing 5% plus 1 nT allowance to its length before the ACE
+    # rotation can turn an impossible By into a plausible Bz.
+    return [r.field_good[m] && !hanging[m] && 0.01 <= r.b[m] <= 500 &&
+            r.bx[m]^2 + r.by[m]^2 + r.bz[m]^2 <= min(500., 1.05 * r.b[m] + 1)^2
+            for m in eachindex(r.bz)]
 end
 
 """
@@ -79,6 +83,8 @@ Minutes whose plasma values can be used, from the flags, the possible values and
 `temperature_scale` is the temperature that the sensor usually shows in units of the one that ACE shows at the same time.
 """
 function usable_plasma(r::SensorRecords; temperature_scale::Real=1.0)
+    isfinite(temperature_scale) && temperature_scale > 0 ||
+        throw(ArgumentError("temperature_scale must be finite and positive"))
     out = falses(length(r.v)); hanging = repeated(r.v, r.n); sent = 0; flagged = 0; slow = 0; hot = 0
     possible = [r.plasma_good[m] && !hanging[m] && 200 <= r.v[m] <= 4000 && 0 < r.n[m] <= 500 && 1e3 <= r.t[m] <= 1e9 for m in eachindex(r.v)]
     is_slow(m) = possible[m] && r.v[m] < SLOW_READING_KM_S
@@ -118,6 +124,8 @@ With `restore_confirmed` the values that were held back are used
 once they are confirmed. Without it they stay missing, as they were for a forecast made at that time.
 """
 function checked_means(r::SensorRecords; restore_confirmed::Bool=true, temperature_scale::Real=1.0, speed_scale::Real=1.0)
+    isfinite(speed_scale) && speed_scale > 0 ||
+        throw(ArgumentError("speed_scale must be finite and positive"))
     field = usable_field(r); plasma = usable_plasma(r; temperature_scale); b = bin_means(r.b, field)
     v = bin_means(r.v, plasma); n = bin_means(r.n, plasma); t = bin_means(r.t, plasma)
     hold_back_speeds!(v, n, t, b, restore_confirmed); hold_back_densities!(n, v, b, restore_confirmed)
@@ -221,7 +229,12 @@ density_misfit(median_flux::Float64) = isfinite(median_flux) && median_flux > 0 
 
 "Median of the values in `a`."
 function middle_value(a)
-    s = sort(a); k = length(s)
+    return middle_value!(copy(a))
+end
+
+function middle_value!(s)
+    sort!(s)
+    k = length(s)
     return isodd(k) ? s[(k+1)÷2] : (s[k÷2] + s[k÷2+1]) / 2
 end
 
@@ -266,12 +279,17 @@ five-minute bin over the day before it. It is positive when a field that points 
 second. `NaN` where fewer than six hours of common values are known, or where the two fields change too differently to say.
 """
 function field_turns(first, second)
-    a = complex.(first.bz, first.by); b = complex.(second.bz, second.by); known = isfinite.(a) .& isfinite.(b); out = fill(NaN, length(a))
+    axes(first.bz) == axes(first.by) == axes(second.bz) == axes(second.by) ||
+        throw(DimensionMismatch("the spacecraft fields differ in length"))
+    out = fill(NaN, length(first.bz))
     product = 0.0im; size_a = 0.0; size_b = 0.0; count = 0
-    for j in eachindex(a)
+    for j in eachindex(out)
         for (i, sign) in ((j, 1), (j - TURN_WINDOW_BINS, -1))            # one bin enters the day, one leaves it
-            i >= 1 && known[i] || continue
-            product += sign * b[i] * conj(a[i]); size_a += sign * abs2(a[i]); size_b += sign * abs2(b[i]); count += sign
+            i >= 1 || continue
+            a = complex(first.bz[i], first.by[i])
+            b = complex(second.bz[i], second.by[i])
+            isfinite(a) && isfinite(b) || continue
+            product += sign * b * conj(a); size_a += sign * abs2(a); size_b += sign * abs2(b); count += sign
         end
         count >= TURN_LEAST_BINS && abs2(product) >= TURN_LEAST_COHERENCE^2 * size_a * size_b > 0 && (out[j] = rad2deg(angle(product)))
     end
@@ -339,7 +357,10 @@ for_the_mean(candidates, settled) = (known = filter(c -> settled[c], candidates)
 # the spacecraft Wind, the mean of the two 0.155. The southward parts are averaged by themselves: in the mean field opposite signs cancel, and its driving is 0.035 mV/m too small.
 "Puts the mean field of the spacecraft `used` into bin `j` of `out`."
 function mean_field!(out, series, used, j::Int)
-    for k in (:bx, :by, :bz, :b); getfield(out, k)[j] = sum(c -> getfield(series[c], k)[j], used) / length(used); end
+    out.bx[j] = sum(c -> series[c].bx[j], used) / length(used)
+    out.by[j] = sum(c -> series[c].by[j], used) / length(used)
+    out.bz[j] = sum(c -> series[c].bz[j], used) / length(used)
+    out.b[j] = sum(c -> series[c].b[j], used) / length(used)
     south = sum(c -> max(-series[c].bz[j], 0.0), used) / length(used); south > 0 && (out.bz[j] = -south)
     return nothing
 end
@@ -371,12 +392,28 @@ Number of the spacecraft whose speed is used in bin `j`, 0 for none. `usable` sa
 the means around the bin and `newest` those over the last 15 minutes. When two disagree in both, the one that more others confirm is believed, and with equal numbers the preferred one.
 The other one is in doubt until its speed is near the one in use, or for a day after the last comparison.
 """
-function choose_speed!(d::SpeedDoubts, order, place, usable, speeds, newest, j::Int)
+function choose_speed!(d::SpeedDoubts, order, place, usable, speeds, newest, j::Int; settled=nothing)
     for c in eachindex(speeds); j - d.compared[c] > COMPARISON_MEMORY_BINS && (d.doubtful[c] = false); end
-    k = findfirst(c -> usable(c) && (!d.doubtful[c] || same_speed(speeds[c], d.used)), order); k === nothing && return 0
-    used = order[k]; d.doubtful[used] = false; isfinite(speeds[used]) || return used
+    eligible(c) = usable(c) && (!d.doubtful[c] || same_speed(speeds[c], d.used))
+    k = findfirst(eligible, order)
+    k === nothing && return 0
+    preferred = order[k]
+    isfinite(speeds[preferred]) || return preferred
     agree(a, b) = same_speed(speeds[a], speeds[b]) || same_speed(newest[a], newest[b])
     confirmed(c) = count(k -> k != c && isfinite(speeds[k]) && agree(k, c), eachindex(speeds))
+    # Two agreeing sensors can contradict the preferred speed at 15%
+    # even if it passed the separate 20% outlier check. Decide which
+    # speed to use before marking any of the others as doubtful.
+    used = preferred
+    if length(speeds) >= 3
+        for c in order
+            c == preferred && continue
+            !isnothing(settled) && settled[preferred] && !settled[c] && continue
+            isfinite(speeds[c]) && !agree(preferred,c) && eligible(c) || continue
+            confirmed(c) > confirmed(used) && (used = c)
+        end
+    end
+    d.doubtful[used] = false
     for c in eachindex(speeds)
         c != used && isfinite(speeds[c]) || continue
         if agree(c, used); d.doubtful[c] = false
@@ -402,12 +439,36 @@ field_difference(b) = max(0.4 * b, 5.0)
 const LARGEST_DENSITY_RATIO = 8.0
 
 "Whether the value of the spacecraft `c` lies more than `limit(median)` from the median of two or more others that agree with each other within this limit."
-function outvoted(c::Int, values::Vector{Float64}, limit)
+function outvoted(c::Int, values::Vector{Float64}, limit, others=Float64[])
+    length(values) >= 3 || return false
     own = values[c]; isfinite(own) || return false
-    others = [values[k] for k in eachindex(values) if k != c && isfinite(values[k])]
+    empty!(others)
+    for k in eachindex(values)
+        k != c && isfinite(values[k]) && push!(others, values[k])
+    end
     length(others) < 2 && return false
-    m = middle_value(others)
-    return abs(own - m) > limit(m) && maximum(others) - minimum(others) < limit(m)
+    m = middle_value!(others)
+    return abs(own - m) > limit(m) && last(others) - first(others) < limit(m)
+end
+
+# A sensor can vote only once. Keep the supplied priority inside each
+# group, even when the caller passes an unsorted order to merge_sensors.
+function sensor_priority(order, trusted, n)
+    length(trusted) == n || throw(DimensionMismatch("expected one status per spacecraft"))
+    length(order) == n && isperm(order) || throw(ArgumentError("expected a permutation of the spacecraft"))
+    priority = collect(Int, order)
+    return issorted(priority; by=c -> !trusted[c]) ? priority : sort!(priority; by=c -> !trusted[c])
+end
+
+# sensor_priority puts all established sensors first. If none of them
+# can contribute, keep only the first usable sensor for this bin.
+function contributors!(chosen, order, trusted, usable)
+    empty!(chosen)
+    for k in order
+        !trusted[k] && !isempty(chosen) && break
+        usable(k) && push!(chosen, k)
+    end
+    return chosen
 end
 
 """
@@ -419,7 +480,8 @@ and the hour after, as far as it is known, disagrees with two or more others tha
 strength, at least 5 nT, for the strength and for Bz, and a factor of eight for the density. A field that is turned against the others is left out too; see [`turned_fields`](@ref). That comparison needs hours of data to notice a new
 fault, the one of Bz needs less than an hour while the field is strong.
 
-The field is the mean over the spacecraft that remain. The speed is that of the first one of `plasma_order` that remains. A spacecraft whose speed contradicted the one in use steps in only
+The field is the mean over the spacecraft that remain. For speed, agreement with more instruments takes priority
+over a conflicting reading earlier in `plasma_order`. A spacecraft whose speed contradicted the one in use steps in only
 when they agree again, or after a day; see [`choose_speed!`](@ref). The density is that of the spacecraft number `best_density`; without it, the geometric mean over all others whose speed is
 believed and agreed over the last hour. Spacecraft that are not marked in `field_settled` and `plasma_settled` take no part in the means and only fill gaps.
 Without `look_ahead` the hour after a bin is not looked at, as at a time of issue right after it. `field_from`, `plasma_from` and `density_from` of the result
@@ -431,41 +493,93 @@ of them or the more southward one.
 function merge_sensors(series::AbstractVector; field_order=eachindex(series), plasma_order=eachindex(series), field_settled=trues(length(series)), plasma_settled=trues(length(series)),
                        best_density::Integer=0, look_ahead::Bool=true)
     isempty(series) && throw(ArgumentError("no spacecraft data to merge"))
-    bins = length(series[1].bz); all(s -> length(s.bz) == bins && length(s.v) == bins, series) || throw(DimensionMismatch("the spacecraft series differ in length"))
-    out = (; (k => fill(NaN, bins) for k in (:bx, :by, :bz, :b, :v, :n, :t))...); field_from = zeros(Int, bins); plasma_from = zeros(Int, bins); density_from = zeros(Int, bins)
+    Base.require_one_based_indexing(series)
+    n = length(series)
+    n < SEVERAL_SPACECRAFT || throw(ArgumentError("a spacecraft number would collide with the shared source marker"))
+    0 <= best_density <= n || throw(ArgumentError("unknown density sensor"))
+    field_order = sensor_priority(field_order, field_settled, n)
+    plasma_order = sensor_priority(plasma_order, plasma_settled, n)
+    bins = length(series[1].bz)
+    for s in series, key in (:bx, :by, :bz, :b, :v, :n, :t)
+        a = getproperty(s, key)
+        axes(a) == (Base.OneTo(bins),) || throw(DimensionMismatch("expected $bins bins for $key"))
+    end
+    out = NamedTuple{(:bx, :by, :bz, :b, :v, :n, :t)}(ntuple(_ -> fill(NaN, bins), 7))
+    field_from = zeros(Int, bins); plasma_from = zeros(Int, bins); density_from = zeros(Int, bins)
     around(a, j) = (last = look_ahead ? min(j + SENSOR_COMPARISON_BINS, bins) : j; trailing_mean(a, last - j + SENSOR_COMPARISON_BINS + 1, 0, 0.12, last))
-    turned = turned_fields(series, field_order); doubts = SpeedDoubts(length(series)); place = invperm(collect(plasma_order)); field_used = Int[]; contradiction = 0
+    turned = turned_fields(series, field_order); doubts = SpeedDoubts(n); place = invperm(plasma_order); field_used = Int[]; contradiction = 0
+    # Reuse work arrays across bins. The long replay repeats this
+    # calculation for every overlapping three-week window.
+    speeds, strengths, norths, densities, newest = ntuple(_ -> Vector{Float64}(undef, n), 5)
+    scratch = sizehint!(Float64[], n)
+    chosen = sizehint!(Int[], n)
     for j in 1:bins
-        speeds = [around(s.v, j) for s in series]; strengths = [around(s.b, j) for s in series]; norths = [around(s.bz, j) for s in series]; densities = [log(around(s.n, j)) for s in series]
-        newest = [isfinite(s.v[j]) ? trailing_mean(s.v, NEWEST_SPEED_BINS, 0, 0.3, j) : NaN for s in series]
-        c = choose_speed!(doubts, plasma_order, place, c -> isfinite(series[c].v[j]) && !outvoted(c, speeds, speed_difference), speeds, newest, j)
+        for k in 1:n
+            s = series[k]
+            speeds[k] = around(s.v, j)
+            strengths[k] = around(s.b, j)
+            norths[k] = around(s.bz, j)
+            densities[k] = log(around(s.n, j))
+            newest[k] = isfinite(s.v[j]) ? trailing_mean(s.v, NEWEST_SPEED_BINS, 0, 0.3, j) : NaN
+        end
+        speed_ok(k) = isfinite(series[k].v[j]) && !outvoted(k, speeds, speed_difference, scratch)
+        c = choose_speed!(doubts, plasma_order, place, speed_ok, speeds, newest, j; settled=plasma_settled)
         if c > 0; plasma_from[j] = c; out.v[j] = series[c].v[j]; out.t[j] = series[c].t[j]; end
-        known = filter(isfinite, strengths); allowed = isempty(known) ? Inf : field_difference(middle_value(known))
-        fine = filter(c -> isfinite(series[c].bz[j]) && !turned[j, c] && !outvoted(c, strengths, field_difference) && !outvoted(c, norths, _ -> allowed), field_order)
-        if !isempty(fine)
-            field_used = for_the_mean(fine, field_settled); field_from[j] = length(field_used) == 1 ? field_used[1] : SEVERAL_SPACECRAFT; mean_field!(out, series, field_used, j)
+        empty!(scratch)
+        for b in strengths
+            isfinite(b) && push!(scratch, b)
+        end
+        allowed = isempty(scratch) ? Inf : field_difference(middle_value!(scratch))
+        field_ok(k) = isfinite(series[k].bz[j]) && !turned[j, k] &&
+                      !outvoted(k, strengths, field_difference, scratch) && !outvoted(k, norths, _ -> allowed, scratch)
+        contributors!(chosen, field_order, field_settled, field_ok)
+        if !isempty(chosen)
+            copy!(field_used, chosen)
+            field_from[j] = length(field_used) == 1 ? field_used[1] : SEVERAL_SPACECRAFT; mean_field!(out, series, field_used, j)
             least, most = extrema(c -> isfinite(norths[c]) ? norths[c] : series[c].bz[j], field_used); contradiction = most - least > allowed ? contradiction + 1 : 0
         end
         # The newest 15 minutes are enough for the speed to go on. For the mean density the last hour must agree: with the others the error of the root of the pressure rose from 0.30 to 0.40 nPa^0.5.
         apart(k) = plasma_from[j] > 0 && isfinite(speeds[k]) && isfinite(speeds[plasma_from[j]]) && !same_speed(speeds[k], speeds[plasma_from[j]])
-        dense(c) = isfinite(series[c].n[j]) && isfinite(series[c].v[j]) && !doubts.doubtful[c] && !apart(c) && !outvoted(c, speeds, speed_difference) && !outvoted(c, densities, _ -> log(LARGEST_DENSITY_RATIO))
-        chosen = best_density > 0 && dense(best_density) ? [Int(best_density)] : filter(dense, plasma_order); isempty(chosen) && continue
-        chosen = for_the_mean(chosen, plasma_settled)
+        dense(k) = isfinite(series[k].n[j]) && !doubts.doubtful[k] && !apart(k) &&
+                   speed_ok(k) && !outvoted(k, densities, _ -> log(LARGEST_DENSITY_RATIO), scratch)
+        # An otherwise preferred density sensor still needs the same
+        # observing history. Until then it can only fill a gap.
+        use_best = best_density > 0 && dense(best_density) &&
+                   (plasma_settled[best_density] || !any(c -> plasma_settled[c] && dense(c), plasma_order))
+        if use_best
+            push!(empty!(chosen), Int(best_density))
+        else
+            contributors!(chosen, plasma_order, plasma_settled, dense)
+        end
+        isempty(chosen) && continue
         if length(chosen) == 1; density_from[j] = chosen[1]; out.n[j] = series[chosen[1]].n[j]
         else; density_from[j] = SEVERAL_SPACECRAFT; out.n[j] = exp(sum(c -> log(series[c].n[j]), chosen) / length(chosen)); end
     end
     return merge(out, (; field_from, plasma_from, density_from, turned, doubtful=copy(doubts.doubtful), field_used=collect(Int, field_used), contradiction))
 end
 
+function spacecraft_name(name)
+    id = uppercase(strip(String(name)))
+    isempty(id) && throw(ArgumentError("empty spacecraft name"))
+    return id
+end
+
 """
     merge_spacecraft(names, series; since=1, density_misfits=zeros(length(names)), look_ahead=true)
 
 [`merge_sensors`](@ref) for the spacecraft `names` in the orders of preference `FIELD_ORDER` and `PLASMA_ORDER`. The series end with the
-day of the forecast; see [`order_of_use`](@ref). The density of `BEST_DENSITY` is used alone while its [`density_misfit`](@ref) is small.
+day of the forecast. Names must be unique after trimming whitespace and folding case.
+See [`order_of_use`](@ref). The density of `BEST_DENSITY` is used alone while its [`density_misfit`](@ref) is small.
 """
 function merge_spacecraft(names, series::AbstractVector; since::Integer=1, density_misfits::AbstractVector{<:Real}=zeros(length(names)), look_ahead::Bool=true)
+    !isempty(series) || throw(ArgumentError("no spacecraft data to merge"))
+    length(series) == length(names) == length(density_misfits) ||
+        throw(DimensionMismatch("expected one name and one density misfit per spacecraft"))
+    since >= 1 || throw(ArgumentError("since must be a positive bin number"))
+    names = spacecraft_name.(names)
+    allunique(names) || throw(ArgumentError("each spacecraft must appear only once"))
     fields = [s.bz for s in series]; speeds = [s.v for s in series]; field_order = order_of_use(names, FIELD_ORDER, fields; since); plasma_order = order_of_use(names, PLASMA_ORDER, speeds; since)
-    best = something(findfirst(==(BEST_DENSITY), names), 0); best > 0 && density_misfits[best] > LARGEST_DENSITY_MISFIT && (best = 0)
+    best = something(findfirst(==(BEST_DENSITY), names), 0); best > 0 && !(0 <= density_misfits[best] <= LARGEST_DENSITY_MISFIT) && (best = 0)
     return merge(merge_sensors(series; field_order, plasma_order, field_settled=settled(fields; since), plasma_settled=settled(speeds; since), best_density=best, look_ahead), (; field_order, plasma_order))
 end
 

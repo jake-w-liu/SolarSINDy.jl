@@ -112,23 +112,29 @@ Table builders use the fitted input convention. The equation-only service sets
 """
 function prepare!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, issue::Integer, limits::KnownUntil; fitted_inputs::Bool=true)
     check_wind_run(wind_run, h, q)
+    issue = Int(issue)
+    # Dates converts a minute offset to milliseconds. Reject a time
+    # that would wrap the issue or any of the seven target hours.
+    stamp = Dates.value(h.origin) + Int128(issue) * 60_000
+    Dates.value(typemin(DateTime)) <= stamp <= Dates.value(typemax(DateTime)) - FORECAST_HOURS * 3_600_000 ||
+        throw(ArgumentError("the forecast window is outside the DateTime range"))
     # The zero-level regression needs the original cutoffs, including gaps longer
     # than newest_known retains. Bound those cutoffs before looking for any data.
     latest = max(0, fld(issue, 5))
     limits = KnownUntil(clamp(limits.field, 0, latest), clamp(limits.plasma, 0, latest),
                         clamp(limits.index, 0, latest), min(limits.hour, fld(issue, 60) - 1), limits.level_error)
     known = newest_known(h, limits, issue); fill_window!(ws.window, h, known)
-    now = PresentWind(ws.window, known, Int(issue)); storm = storm_level(h, known)
+    now = PresentWind(ws.window, known, issue); storm = storm_level(h, known)
     measured, steps = newest_level(h, issue, known, storm)
     # Without a usable start, age the quiet baseline from issue throughout
     # the outage. The five-day reporting cutoff must not reset the window.
     anchor = !fitted_inputs && !isfinite(measured) ? fld(issue, 60) - 1 : known.hour
     zero = zero_level!(ws.moments, h, wind_run, limits, anchor)
-    level = start_level(ws, q, wind_run, limits, now, zero, Int(issue), measured, steps; fitted_inputs)
+    level = start_level(ws, q, wind_run, limits, now, zero, issue, measured, steps; fitted_inputs)
     clock = ClockInputs(h.origin + Minute(issue))
     ws.wind_inputs.count = 0
     size = wind_inputs!(ws.wind_inputs, ws.window, clock)
-    return IssueState(Int(issue), limits, known, now, storm, level, zero, slow_at(wind_run, limits, fld(issue, 5) - now.travel_steps), size, clock)
+    return IssueState(issue, limits, known, now, storm, level, zero, slow_at(wind_run, limits, fld(issue, 5) - now.travel_steps), size, clock)
 end
 
 "Ages in five-minute steps: of the newest field, plasma and index values and of the last hourly Dst, counted from the end of its hour."

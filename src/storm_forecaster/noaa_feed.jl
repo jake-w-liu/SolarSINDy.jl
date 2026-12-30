@@ -55,7 +55,7 @@ function _noaa_minutes(rows, fields::NTuple{N,Symbol}, origin, minutes) where N
         (time === nothing || !(source isa AbstractString) || isempty(strip(source))) && continue
         m = Dates.value(time - origin) ÷ 60_000 + 1
         1 <= m <= minutes || continue
-        key = (String(source), m)
+        key = (spacecraft_name(source), m)
         values = map(k -> json_number(feed_value(row, k)), fields)
         sample = (values, json_number(feed_value(row, :overall_quality)) == 0)
         prior = get!(samples, key, sample)
@@ -71,7 +71,8 @@ Adds the records of the two NOAA files (parsed JSON arrays) to `records`, a dict
 spacecraft to its [`SensorRecords`](@ref). Element 1 begins at the UTC minute `origin`. The rows may
 be named tuples or dictionaries with string or symbol keys. A record
 with an unknown form is skipped. Returns the numbers of records that were used and skipped.
-Within one call, identical records for a spacecraft, UTC minute and product count once. If the
+New keys use uppercase spacecraft names without surrounding whitespace. Existing unambiguous
+keys are preserved. Within one call, identical records for a spacecraft, UTC minute and product count once. If the
 measurements or quality disagree, all copies count as skipped and the product at that minute
 is marked missing. A later call can replace that minute with a corrected reading.
 
@@ -83,11 +84,19 @@ function read_noaa_records!(records::AbstractDict{String,SensorRecords}, mag, wi
     minutes >= 0 || throw(ArgumentError("negative feed length"))
     all(r -> length(r.bx) == minutes, values(records)) ||
         throw(DimensionMismatch("existing sensor records have a different duration"))
+    # Reject ambiguous state before modifying any measurement. A replay
+    # must resolve to the same instrument even if the spelling changed.
+    existing = Dict{String,String}()
+    for name in keys(records)
+        id = spacecraft_name(name)
+        haskey(existing, id) && throw(ArgumentError("repeated spacecraft in existing records"))
+        existing[id] = name
+    end
     field, nfield = _noaa_minutes(mag, (:bx_gsm, :by_gsm, :bz_gsm, :bt), origin, minutes)
     plasma, nplasma = _noaa_minutes(wind, (:proton_speed, :proton_density, :proton_temperature), origin, minutes)
     used = 0
     for ((source, m), sample) in field
-        r = get!(() -> SensorRecords(minutes), records, source)
+        r = get!(() -> SensorRecords(minutes), records, get(existing, source, source))
         data, good = something(sample, ((NaN, NaN, NaN, NaN), false))
         r.bx[m], r.by[m], r.bz[m], r.b[m] = data
         r.field_good[m] = good
@@ -95,7 +104,7 @@ function read_noaa_records!(records::AbstractDict{String,SensorRecords}, mag, wi
         used += !isnothing(sample)
     end
     for ((source, m), sample) in plasma
-        r = get!(() -> SensorRecords(minutes), records, source)
+        r = get!(() -> SensorRecords(minutes), records, get(existing, source, source))
         data, good = something(sample, ((NaN, NaN, NaN), false))
         r.v[m], r.n[m], r.t[m] = data
         r.plasma_sent[m] = true

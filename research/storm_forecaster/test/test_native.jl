@@ -331,6 +331,54 @@ end
     @test_throws ErrorException R.older_forecasts(mktempdir(),2014:2014,t)
 end
 
+@testset "Hourly control levels must match the training record" begin
+    mktempdir() do root
+        store = mkdir(joinpath(root,"archive"))
+        shown = mkdir(joinpath(root,"shown"))
+        inputs = Dict{String,String}()
+        firsthour = "history.bin"
+        for (folder,name) in ((store,firsthour),(store,"10.f64"),
+                              (shown,"shown_early.f64"),(shown,"shown_late.f64"))
+            path = joinpath(folder,name)
+            write(path, name==firsthour ? "0" : Float64[-8,-10])
+            inputs["D:\\old\\"*basename(folder)*"\\"*name] = R.digest(path)
+        end
+        # A real-time column with the same name must not override the archive.
+        inputs["elsewhere/10.f64"] = repeat("0",64)
+        file = joinpath(root,".julia-completed.json")
+        save() = write(file,R.JSON.json(Dict("inputs"=>Dict("files"=>inputs))))
+        save()
+        check(view) = R.verify_control_inputs(root,view,store,shown)
+        @test isnothing(check(0))
+        @test isnothing(check(1))
+        for name in (firsthour,"10.f64","shown_early.f64","shown_late.f64")
+            archive = name in (firsthour,"10.f64")
+            path = joinpath(archive ? store : shown,name)
+            original = read(path)
+            try
+                write(path, name==firsthour ? "1" : Float64[-8,-110])
+                @test_throws name check(1)
+                if archive
+                    @test_throws name check(0)
+                else
+                    @test isnothing(check(0))
+                end
+            finally
+                write(path,original)
+            end
+        end
+        inputs["new/shown_early.f64"] = R.digest(joinpath(shown,"shown_early.f64"))
+        save()
+        @test_throws "shown_early.f64" check(1)
+        @test isnothing(check(0))
+        # Confirm the scorer checks the level files before it pairs any CSVs.
+        inputs["new/history.bin"] = R.digest(joinpath(store,firsthour))
+        save()
+        d = (;issue=[60],full=[1],view=0,dir=root)
+        @test_throws "history.bin" R.controls(d,root)
+    end
+end
+
 @testset "Annual baseline keys and forecasts" begin
     mktempdir() do root
         years = 2014:2015
@@ -371,6 +419,76 @@ end
             @test_throws ErrorException annual(;value)
         end
     end
+end
+
+@testset "Verify available annual export checksums before pairing" begin
+    mktempdir() do root
+        name = "learn_year_2014.csv"
+        t = [R.utc_hour("2014-01-01T00:00:00Z")]
+        rows() = R.older_forecasts(root,2014:2014,t)
+        for run in ("A","C")
+            dir = mkpath(joinpath(root,run,"operational","superlearner_rolling"))
+            open(joinpath(dir,name),"w") do io
+                println(io,join((:issue_time_utc,:model_step_hours,R.OLD_COLUMNS...),','))
+                for h in R.LEADS
+                    fields = ("2014-01-01T00:00:00Z",h,-19,-33,-5,-14,fill(-20,6)...)
+                    println(io,join(fields,','))
+                end
+            end
+        end
+        bare = rows()
+        @test bare[4,1,1,1]==-14
+        for run in ("A","C")
+            file = joinpath(root,run,"operational","superlearner_rolling",name)
+            path = joinpath(root,run,"SHA256SUMS")
+            hash = R.digest(file)
+            entry = hash*"  ./superlearner_rolling/$name\n"
+            binary = uppercase(hash)*" *superlearner_rolling\\$name\r\n"
+            for line in (entry,binary)
+                write(path,line)
+                @test isequal(bare,rows())
+            end
+            write(path,entry*binary)
+            @test_throws "duplicate annual checksum" rows()
+            write(path,entry*replace(entry,hash=>repeat("0",64)))
+            @test_throws "duplicate annual checksum" rows()
+            write(path,hash*"  ./other/$name\n")
+            @test_throws "missing annual checksum" rows()
+            write(path,entry[2:end])
+            @test_throws "invalid annual checksum" rows()
+            write(path,entry)
+            original = read(file,String)
+            write(file,replace(original,",-14,"=>",86,"))
+            @test_throws "changed annual baseline" rows()
+            write(file,original)
+        end
+        @test isequal(bare,rows())
+    end
+end
+
+@testset "Each annual run uses its own persistence level" begin
+    old = fill(NaN,10,2,7,4)
+    for h in R.LEADS
+        old[:,1,h,1] .= -12.
+        old[:,2,h,1:2] .= -20.
+        old[:,2,h,3] .= h==1 ? NaN : -16.
+    end
+    old[1,2,1,2] = -25.
+    old[7,2,2,3] = NaN
+    now = [-11.,-22.,-10.,NaN]
+    moved = R.align_baselines!(copy(old),now)
+    @test moved[7,:,1,1]==[-11.,-11.]
+    @test moved[1,2,1,2]==-27.
+    @test all(isnan,moved[:,1,:,2])
+    @test moved[1,2,2,3]==-10.
+    @test isnan(moved[7,2,2,3])
+    @test all(isnan,moved[:,:,5,:])
+    @test all(isnan,moved[:,:,:,4])
+    @test_throws "missing scored start" R.align_baselines!(copy(old),fill(NaN,4))
+    old[7,2,2,3] = -20.
+    @test_throws "conflicting persistence" R.align_baselines!(copy(old),now)
+    old[7,2,:,3] .= NaN
+    @test_throws "missing persistence" R.align_baselines!(copy(old),now)
 end
 
 @testset "Paired storm and outage sensitivity" begin

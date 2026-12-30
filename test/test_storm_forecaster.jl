@@ -301,6 +301,49 @@ end
     lift = [3.0, -5, 7, 1, -9, 2, 4]; a, b = go(zeros(7)), go(lift); @test b[1][1:7] ≈ a[1][1:7] .+ lift && b[2][1:7] ≈ a[2][1:7] && b[3] ≈ a[3] .+ lift && b[1][8] <= minimum(b[1][1:7])
 end
 
+@testset "Signed offsets and representable forecast times" begin
+    h = SF.StormHistory(DateTime(2015), [fill(x,288) for x in (1.,1.,-6.,7.,444.,6.,1e5,1.8,-45.)]...,
+                        0,fill(-48.,24))
+    m = SF.equation_only_model()
+    @test SF.rolling_hour(h, UInt(50)) == SF.rolling_hour(h, 50) == -48.
+    @test isnan(SF.rolling_hour(h, UInt(50); newest_index=UInt(4)))
+    @test_throws ArgumentError SF.rolling_hour(h, 50; least=0)
+    @test isnan(SF.index_hour_mean(h, typemax(Int), 288))
+    @test isnan(SF.hourly_dst(h, typemax(UInt)))
+    for t in (0, 5, 50, 55, 60, 65, 115, 180, 600, 1440, 1445)
+        k = SF.known_at(t)
+        @test SF.newest_known(h, k, UInt(t)) == SF.newest_known(h, k, t)
+        @test isequal(SF.rolling_hour(h, UInt(t)), SF.rolling_hour(h, t))
+        @test isequal(SF.rolling_hour(h, UInt(t); newest_index=UInt(max(k.index,0))),
+                      SF.rolling_hour(h, t; newest_index=max(k.index,0)))
+    end
+    for t in (typemax(Int), typemin(Int) + 10, typemax(Int) ÷ 10_000)
+        @test_throws ArgumentError SF.forecast(m, h, t)
+    end
+    # The issue fits, but one of its seven target hours would overflow.
+    limit = SF.minutes_after(h, typemax(DateTime))
+    @test_throws ArgumentError SF.forecast(m, h, limit - 6 * 60)
+    @test SF.forecast(m, h, 60).time == DateTime(2015,1,1,1)
+end
+
+@testset "Unsigned clocks cannot reveal unreceived observations" begin
+    h = SF.StormHistory(DateTime(2015),[fill(x,288) for x in (1.,1.,-12.,13.,720.,4.,1e5,2.7,NaN)]...,
+                        0,fill(NaN,24))
+    m = SF.equation_only_model()
+    # At minute 600 a 720-minute delay ends 24 bins before origin.
+    for (t,d) in ((UInt(600),720),(600,UInt(720)),(UInt(600),UInt(720)))
+        k = SF.known_at(t;wind_delay=d,index_delay=d)
+        @test k == SF.KnownUntil(-24,-24,-24,9)
+        @test isnothing(SF.forecast_if_current(m,h,t;known=k))
+    end
+    @test SF.known_at(600;dst_delay_hours=UInt(12)).hour == -3
+    @test SF.known_at(UInt(3)) == SF.KnownUntil(-1,-1,-1,-1)
+    @test_throws ArgumentError SF.known_at(600;wind_delay=typemax(UInt))
+    for t in (UInt(60),Int128(60))
+        @test same(SF.forecast(m,h,t),SF.forecast(m,h,60))
+    end
+end
+
 @testset "wind and index that are known" begin
     s = sample_history(); h = history(s); issue = 60 * 24 * 38
     k = SF.known_at(issue); @test (k.field, k.plasma, k.index, k.hour) == (12 * 24 * 38 - 1, 12 * 24 * 38 - 1, 12 * 24 * 38 - 1, 24 * 38 - 1)
@@ -516,6 +559,97 @@ end
     end
 end
 
+@testset "A missing speed and a receipt cutoff preserve the same slow current" begin
+    # The slow run remembers the strongest field since the last speed.
+    # Here that peak precedes the restart by six days. It must survive
+    # even if the five-day display limit has already expired.
+    n = 12 * 288
+    last_speed = n - 8 * 288
+    columns = [fill(x,n) for x in (1.,1.,2.,6.,510.,4.,1e5,2.5,-105.)]
+    columns[3][last_speed+1:last_speed+72] .= -30.
+    columns[4][last_speed+1:last_speed+72] .= 55.
+    columns[3][end-95:end] .= -22.
+    columns[4][end-95:end] .= 22.1
+    all_known = SF.KnownUntil(n,n,n,n÷12-1)
+    for first_gap in (1,last_speed+1)
+        h = SF.StormHistory(DateTime(2015),columns...,0,fill(-108.,n÷12))
+        for key in (:v,:n,:t,:p)
+            getfield(h,key)[first_gap:end] .= NaN
+        end
+        for model in (SF.equation_only_model(), SF.load_storm_model(joinpath(@__DIR__,"..","deploy","storm_forecaster")))
+            wind_run = SF.WindRun(model.equation,h)
+            issue(k) = SF.forecast_if_current(model,h,5n; known=k,wind_run)
+            uninterrupted = issue(all_known)
+            @test uninterrupted.ages == (0,7200,0,0)
+            for cutoff in (last_speed+1440,last_speed+1441,n-2*288,n-85)
+                k = SF.KnownUntil(n,cutoff,n,n÷12-1)
+                # Running the same recurrence on identical visible
+                # samples must reproduce every output exactly.
+                @test SF.slow_at(wind_run,k,n-12) == SF.slow_at(wind_run,all_known,n-12)
+                @test same(issue(k),uninterrupted)
+            end
+        end
+    end
+
+    # A cutoff before the 20-day slow-current window must also preserve
+    # the peak. Ignore later speeds even when present in the history.
+    n = 24 * 288
+    h = SF.StormHistory(DateTime(2015),[fill(x,n) for x in (1.,1.,2.,6.,510.,4.,1e5,2.5,-105.)]...,
+                        0,fill(-108.,n÷12))
+    h.b[290:350] .= 55.
+    h.bz[end-95:end] .= -22.
+    h.b[end-95:end] .= 22.1
+    partial = SF.KnownUntil(n,200,n,n÷12-1)
+    full = SF.KnownUntil(n,n,n,n÷12-1)
+    cut = deepcopy(h)
+    cut.v[201:end] .= NaN
+    cut.p[201:end] .= NaN
+    original = SF.WindRun(Q0,h)
+    masked = SF.WindRun(Q0,cut)
+    for j in n-14:n
+        # The full run subtracts the decayed prefix. The restart begins
+        # at zero, so allow rounding across 5760 five-minute steps.
+        @test SF.slow_at(original,partial,j) ≈ SF.slow_at(masked,full,j) rtol=1e-12
+    end
+end
+
+@testset "A history ending before issue and its explicit gaps agree" begin
+    # Wind stops six hours before issue. A shorter stored history must
+    # still let the slow current decay until the issue time.
+    n = 8 * 288
+    columns = [fill(x,n) for x in (1.,1.,2.,6.,510.,4.,1e5,2.5,-105.)]
+    columns[3][end-215:end] .= -22.
+    columns[4][end-215:end] .= 22.1
+    function make(m,pad,hour)
+        data = [vcat(x[1:m],fill(NaN,pad)) for x in columns]
+        SF.StormHistory(DateTime(2015),data...,0,fill(-108.,hour+1))
+    end
+    h, padded = make(n,0,n÷12-1),make(n,72,n÷12-1)
+    for model in (SF.equation_only_model(),SF.load_storm_model(joinpath(@__DIR__,"..","deploy","storm_forecaster")))
+        for minutes in (60,61,360)
+            t = 5n + minutes
+            a = SF.forecast_if_current(model,h,t)
+            b = SF.forecast_if_current(model,padded,t)
+            @test a.ages == b.ages == (minutes,minutes,minutes,minutes)
+            @test same(a,b)
+        end
+    end
+
+    # Dst can be current when the five-minute history ended earlier.
+    # With ten bins of travel, the first two wind bins of the hour
+    # complete its entire driver history at Earth.
+    for missing in (1,9,10,11)
+        before = n-missing
+        a = make(before,0,n÷12-1)
+        b = make(before,missing,n÷12-1)
+        k = SF.KnownUntil(before,before,before,n÷12-1)
+        zero(h) = SF.zero_level!(zeros(5,6),h,SF.WindRun(Q0,h),k,k.hour)
+        @test zero(a) == zero(b)
+        @test same(SF.forecast_if_current(SF.equation_only_model(),a,5n; known=k),
+                   SF.forecast_if_current(SF.equation_only_model(),b,5n; known=k))
+    end
+end
+
 @testset "lost data" begin
     s = sample_history(); m = SF.equation_only_model(Q0); issue = 60 * 24 * 37 + 360; full = SF.forecast(m, history(s), issue); j = fld(issue, 5)
     @test full.level < -40 && full.lowest < -60
@@ -574,6 +708,128 @@ records(n; v=400.0, b=6.0, density=5.0) = (r = SF.SensorRecords(n); g = Mersenne
     @test SF.checked_means(r; speed_scale=1.025).v == 1.025 .* m.v && SF.checked_means(r; speed_scale=1.025).n == m.n
     hot = records(600; v=320.0); hot.t .= 2e5; @test all(isnan, SF.checked_means(hot; speed_scale=1.04).v)
     dense = records(600); dense.n[301:305] .= 60; n = SF.checked_means(dense).n; @test isnan(n[61]) && isfinite(n[62]) && isfinite(SF.checked_means(dense).v[61])
+end
+
+@testset "Independent spacecraft and consistent bin axes" begin
+    craft(v,b=2.,n=5.) = (bx=ones(48),by=ones(48),bz=ones(48),b=fill(b,48),v=fill(v,48),n=fill(n,48),t=fill(8e4,48))
+    streams=[craft(400.),craft(410.)]
+    # A repeated source must never gain a second vote or the weight of two independent instruments.
+    for names in (["ACE","ACE"],["ACE"," ace "],[" ","IMAP"])
+        @test_throws ArgumentError SF.merge_spacecraft(names,streams)
+    end
+    @test_throws DimensionMismatch SF.merge_spacecraft(["ACE"],streams)
+    @test_throws DimensionMismatch SF.merge_spacecraft(["ACE","DSCOVR"],streams;density_misfits=[0.])
+    @test_throws ArgumentError SF.merge_spacecraft(["ACE","DSCOVR"],streams;since=0)
+    @test_throws ArgumentError SF.merge_sensors(streams;best_density=3)
+    @test_throws ArgumentError SF.merge_sensors(streams;field_order=[1,1])
+    @test_throws ArgumentError SF.merge_sensors(streams;plasma_order=[1])
+    @test_throws DimensionMismatch SF.merge_sensors(streams;plasma_settled=trues(3))
+    @test_throws DimensionMismatch SF.merge_sensors(streams;field_settled=trues(1))
+    for key in keys(streams[1])
+        bad = merge(streams[1],NamedTuple{(key,)}((zeros(49),)))
+        @test_throws DimensionMismatch SF.merge_sensors([bad,streams[2]])
+    end
+    # A new sensor can fill a gap after the first established one has stopped.
+    fresh,old = craft(410.),craft(400.)
+    old.v[end] = NaN
+    m = SF.merge_sensors([fresh,old];plasma_settled=[false,true])
+    @test all(==(2),m.plasma_from[1:end-1]) && m.plasma_from[end] == 1
+    @test all(==(400.),m.v[1:end-1]) && m.v[end]==410.
+    # An unquantified density error does not establish a preferred density sensor.
+    prefer = [craft(400.,2.,4.),craft(410.,2.,9.)]
+    for bad in (Inf,NaN,-.1)
+        m = SF.merge_spacecraft(["ACE","IMAP"],prefer;density_misfits=[0.,bad])
+        @test m.n[end] ≈ 6 && m.density_from[end]==SF.SEVERAL_SPACECRAFT
+    end
+    for bad in (0.,-1.,Inf,NaN)
+        @test_throws ArgumentError SF.checked_means(SF.SensorRecords(10);speed_scale=bad)
+        @test_throws ArgumentError SF.checked_means(SF.SensorRecords(10);temperature_scale=bad)
+    end
+end
+
+@testset "One NOAA source has one vote per product and UTC minute" begin
+    origin=DateTime(2015)
+    a=(source="ACE",time_tag=string(origin),overall_quality=0,bx_gsm=0.,by_gsm=1.,bz_gsm=-4.,bt=5.)
+    b=merge(a,(source=" ace ",))
+    c=merge(a,(source="Ace",bz_gsm=4.))
+    for batch in ([a,b,c],[c,a,b])
+        rec=Dict{String,SF.SensorRecords}()
+        @test SF.read_noaa_records!(rec,batch,[],origin,5)==(0,3)
+        @test length(rec)==1 && haskey(rec,"ACE") && !rec["ACE"].field_good[1] && isnan(rec["ACE"].bz[1])
+        @test SF.read_noaa_records!(rec,[b,a],[],origin,5)==(1,1)
+        @test rec["ACE"].field_good[1] && rec["ACE"].bz[1]==-4.
+    end
+    # A pre-existing key persists across batches. Ambiguous keys fail
+    # before a later correction can partly overwrite the input.
+    x=SF.SensorRecords(5)
+    existing=Dict("Ace"=>x)
+    @test SF.read_noaa_records!(existing,[a],[],origin,5)==(1,0)
+    @test length(existing)==1 && x.bz[1]==-4.
+    existing["ACE"]=SF.SensorRecords(5)
+    @test_throws ArgumentError SF.read_noaa_records!(existing,[c],[],origin,5)
+    @test x.bz[1]==-4. && isnan(existing["ACE"].bz[1])
+end
+
+@testset "Every measured field component must fit the reported magnitude" begin
+    # ACE's rotation mixes By into Bz. A corrupt By must not create
+    # a false southward field in a minute with a plausible Bz.
+    origin = DateTime(2015,1,1)
+    sample(j) = (source="ACE",time_tag=string(origin+Minute(j-1)),overall_quality=0,
+                 bx_gsm=0.,by_gsm=3.,bz_gsm=-4. - j/100,bt=5.)
+    for bad in ((bx_gsm=-9999.,), (by_gsm=-999.,), (bx_gsm=5.,by_gsm=5.),
+                (bx_gsm=Inf,), (by_gsm=NaN,), (bz_gsm=-999.,))
+        rows = [merge(sample(i),isodd((i-1)÷5) ? bad : (;)) for i in 1:15]
+        rows[3] = merge(rows[3],bad)
+        records = Dict{String,SF.SensorRecords}()
+        SF.read_noaa_records!(records,rows,[],origin,15)
+        r = records["ACE"]
+        @test findall(SF.usable_field(r)) == [1,2,4,5,11,12,13,14,15]
+        bins = SF.checked_means(r)
+        @test all(isnan, (bins.bx[2],bins.by[2],bins.bz[2],bins.b[2]))
+        SF.turn_back!(bins.by,bins.bz,fill(90.,3))
+        @test isequal(bins.bz,[3.,NaN,3.])
+    end
+end
+
+@testset "A majority can overrule the preferred speed" begin
+    # A 75 km/s difference exceeds 15% of 437.5 km/s, but stays below
+    # the separate outlier limit of 20% of 400 km/s.
+    n = 48
+    craft(v) = (bx=ones(n),by=ones(n),bz=ones(n),b=fill(2.,n),
+                v=fill(v,n),n=fill(5.,n),t=fill(8e4,n))
+    for ahead in (false,true), order in ([1,2,3],[3,2,1])
+        series = [craft(400.) for _ in 1:3]
+        series[order[1]].v .= 475.
+        m = SF.merge_sensors(series; plasma_order=order,look_ahead=ahead)
+        @test m.v[end] == 400. && m.plasma_from[end] == order[2]
+        @test m.doubtful[order] == [true,false,false]
+        # A single dissenting speed cannot break a tie. Nor can a
+        # shock confirmed by the last 15 minutes trigger a switch.
+        series[order[3]].v .= NaN
+        @test SF.merge_sensors(series;plasma_order=order,look_ahead=ahead).v[end] == 475.
+        for i in order[2:3]
+            series[i].v .= 400.
+            series[i].v[end-2:end] .= 475.
+        end
+        series[order[1]].v[1:end-3] .= 500.
+        a = SF.merge_sensors(series;plasma_order=order,look_ahead=ahead)
+        @test a.v[end] == 475. && !any(a.doubtful)
+    end
+end
+
+@testset "A new density sensor fills gaps only" begin
+    n = 22 * 288
+    craft() = (bx=ones(n),by=ones(n),bz=ones(n),b=fill(2.,n),
+               v=fill(400.,n),n=fill(4.,n),t=fill(8e4,n))
+    stable, new = craft(), craft()
+    stable.n[end-1] = NaN
+    new.v[1:end-300] .= NaN
+    new.n .= 25.
+    m = SF.merge_spacecraft(["ACE","IMAP"],[stable,new];look_ahead=false)
+    @test m.plasma_from[end-2:end] == [1,1,1]
+    @test m.density_from[end-2:end] == [1,2,1]
+    @test m.n[end-2:end] == [4.,25.,4.]
+    @test SF.dynamic_pressure(m.n[end],m.v[end]) ≈ 1.28
 end
 
 @testset "density scale" begin

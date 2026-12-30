@@ -60,25 +60,31 @@ end
 # A replay can move to another machine and does not require the trainer,
 # source checkout or shared library. Check the local files it consumes,
 # never open paths supplied by a training record.
-function verify_archive_inputs(inputs,store,activity)
+function verify_archive_inputs(inputs,store,activity; hourly_only=false)
+    label = hourly_only ? "full-hour" : "ground"
     # Archive and real-time wind use identical basenames. Match the parent
     # of the unique archive marker, even when replaying on another OS.
     keys_here = [split(k,('/','\\')) for k in keys(inputs) if endswith(k,"history.bin")]
     filter!(p -> last(p)=="history.bin",keys_here)
-    length(keys_here)==1 || error("missing or ambiguous ground input history.bin")
+    length(keys_here)==1 || error("missing or ambiguous $label input history.bin")
     parent = only(keys_here)[1:end-1]
-    sources = activity ? ["history.bin"; ["$i.f64" for i in 1:10]] : ["history.bin","9.f64","10.f64"]
+    sources = if hourly_only
+        ["history.bin","10.f64"]
+    elseif activity
+        ["history.bin"; ["$i.f64" for i in 1:10]]
+    else
+        ["history.bin","9.f64","10.f64"]
+    end
     for name in sources
         matches = [v for (k,v) in inputs if split(k,('/','\\'))==[parent;name]]
         path = joinpath(store,name)
         length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
-            error("missing, ambiguous or changed ground input $name")
+            error("missing, ambiguous or changed $label input $name")
     end
     return nothing
 end
 
-function verify_replay_files(dir, through="references"; ground=false, activity=false)
-    specification(dir)  # Respect the date boundary before reading forecasts.
+function training_record(dir)
     lock = joinpath(dir,".chain.lock")
     (ispath(lock) || islink(lock)) && error("training lock present in $dir")
     records = [joinpath(dir,f) for f in (".julia-completed.json",".completed.json")]
@@ -88,6 +94,30 @@ function verify_replay_files(dir, through="references"; ground=false, activity=f
         error("expected exactly one training record in $dir")
     record = only(active)
     saved = JSON.parsefile(record;dicttype=Dict{String,Any})
+    return saved,record==first(records)
+end
+
+# The hourly Dst determines both the warning sample and the zero-level
+# shift of every historical forecast. It must belong to the same run.
+function verify_control_inputs(dir,view,store,shown)
+    view in (0,1) || error("invalid control view")
+    saved,_ = training_record(dir)
+    inputs = saved["inputs"]["files"]
+    verify_archive_inputs(inputs,store,false; hourly_only=true)
+    if view==1
+        for name in ("shown_early.f64","shown_late.f64")
+            matches = [v for (k,v) in inputs if last(split(k,('/','\\')))==name]
+            path = joinpath(shown,name)
+            length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
+                error("missing, ambiguous or changed full-hour input $name")
+        end
+    end
+    return nothing
+end
+
+function verify_replay_files(dir, through="references"; ground=false, activity=false)
+    specification(dir)  # Respect the date boundary before reading forecasts.
+    saved,native = training_record(dir)
     inputs = saved["inputs"]["files"]
     for name in ("split.json","issues.i64","kinds.i8","views.i8","arrived.i64","known_hours.i64","targets.f32")
         matches = [v for (k,v) in inputs if last(split(k,('/','\\')))==name]
@@ -101,7 +131,7 @@ function verify_replay_files(dir, through="references"; ground=false, activity=f
     end
     steps = saved["steps"]
     for (i,(stage,files)) in pairs(STAGES)
-        if record==first(records)
+        if native
             steps isa AbstractVector && length(steps)>=i || error("incomplete training at $stage")
             steps[i]["stage"]==stage || error("wrong training stage order at $stage")
             expected = steps[i]["outputs"]

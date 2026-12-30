@@ -19,10 +19,64 @@ mutable struct SlowWind
 end
 SlowWind() = SlowWind(SpeedKeeper(), NaN, FIELD_FILL_BINS, NaN, PRESSURE_FILL_BINS)
 
+# A restart of the slow current must preserve the uninterrupted speed
+# estimate, even when the last measurement is too old to display. Keep
+# one last speed bin and one peak of the rolling field means per day, so
+# an outage that spans years does not require rereading every sample.
+const SPEED_DAY_BINS = 24 * STEPS_PER_HOUR
+struct SpeedDay
+    last_speed::Int
+    peak::Float64
+end
+
+function speed_days(h::StormHistory)
+    days = Vector{SpeedDay}(undef, bin_count(h) ÷ SPEED_DAY_BINS)
+    last = 0
+    for d in eachindex(days)
+        peak = 0.
+        for i in (d-1)*SPEED_DAY_BINS+1:d*SPEED_DAY_BINS
+            isfinite(h.v[i]) && (last = i)
+            b = hour_mean(h.b,i)
+            isfinite(b) && (peak = max(peak,b))
+        end
+        days[d] = SpeedDay(last, peak)
+    end
+    return days
+end
+
+function slow_keeper(h::StormHistory, days::Vector{SpeedDay}, j::Int, field::Int, plasma::Int)
+    # Read complete days only within the respective receipt cutoff.
+    stop = clamp(plasma,0,j)
+    d = stop ÷ SPEED_DAY_BINS
+    last = d == 0 ? 0 : days[d].last_speed
+    for i in stop:-1:d*SPEED_DAY_BINS+1
+        if isfinite(h.v[i])
+            last = i
+            break
+        end
+    end
+    peak = 0.
+    i = last + 1
+    last_field = clamp(field,0,j)
+    # A trailing hour can still have enough samples for a mean for a
+    # few bins past the last field. Handle both partial days directly.
+    while i <= min(j,last_field+STEPS_PER_HOUR-1)
+        if (i-1) % SPEED_DAY_BINS == 0 && i+SPEED_DAY_BINS-1 <= last_field
+            peak = max(peak,days[(i-1)÷SPEED_DAY_BINS+1].peak)
+            i += SPEED_DAY_BINS
+        else
+            b = hour_mean(h.b,i,last_field)
+            isfinite(b) && (peak = max(peak,b))
+            i += 1
+        end
+    end
+    return last == 0 ? SpeedKeeper(NaN,SPEED_MEMORY_BINS+j,peak) : SpeedKeeper(h.v[last],j-last,peak)
+end
+
 "State at the end of bin `j` when the field is known up to bin `field` and the plasma up to bin `plasma`."
-function SlowWind(h::StormHistory, j::Int, field::Int, plasma::Int)
+function SlowWind(h::StormHistory, j::Int, field::Int, plasma::Int, days::Vector{SpeedDay}=speed_days(h))
     bz, bz_age = last_value(h.bz, min(j, field), FIELD_FILL_BINS); p, p_age = last_value(h.p, min(j, plasma), PRESSURE_FILL_BINS)
-    return SlowWind(speed_keeper(h, j, plasma, field), bz, bz_age + max(j - field, 0), p, p_age + max(j - plasma, 0))
+    return SlowWind(slow_keeper(h, days, j, field, plasma), bz, bz_age + max(j - field, 0), p, p_age + max(j - plasma, 0))
 end
 
 "Driving [mV/m] and pressure [nPa] in bin `j`, from the field up to bin `field` and the plasma up to bin `plasma`."
@@ -44,6 +98,10 @@ end
 const DRIVEN_TRAVEL_STEPS = 10                 # usual time from L1 to Earth
 const MEASURED_MEMORY_STEPS = 120.0
 
+# A clock hour is complete at Earth when the wind driving its last
+# step has arrived. Its last L1 measurement predates that step.
+driven_hour_count(bins) = (bins + DRIVEN_TRAVEL_STEPS) ÷ STEPS_PER_HOUR
+
 wind_revisions(h::StormHistory) = (h.bz.revision, h.b.revision, h.v.revision, h.p.revision)
 
 """
@@ -62,8 +120,10 @@ struct WindRun
     driven::Vector{Float64}
     measured::Vector{Float64}
     revisions::NTuple{4,UInt64}
+    speed_days::Vector{SpeedDay}
 end
-WindRun(q, h, value, decay, driven, measured) = WindRun(q, h, value, decay, driven, measured, wind_revisions(h))
+WindRun(q, h, value, decay, driven, measured, revisions=wind_revisions(h)) =
+    WindRun(q, h, value, decay, driven, measured, revisions, speed_days(h))
 function WindRun(q::StormEquation, h::StormHistory)
     check_history_shape(h)
     driver, pressure = slow_wind(h); value = slow_values(q, driver, pressure)
@@ -85,7 +145,8 @@ function check_wind_run(run::WindRun, h::StormHistory, q::StormEquation)
     n = bin_count(h)
     run.equation == q || throw(ArgumentError("wind run uses a different storm equation"))
     source.origin == h.origin && length(run.value) == n &&
-        length(run.driven) == length(run.measured) == n ÷ STEPS_PER_HOUR ||
+        length(run.driven) == length(run.measured) == driven_hour_count(n) &&
+        length(run.speed_days) == n ÷ SPEED_DAY_BINS ||
         throw(ArgumentError("wind run uses a different time axis or has incomplete arrays"))
     # Repeated forecasts normally share these arrays. Also accept exact
     # copies, including missing measurements in the same bins.
@@ -99,7 +160,7 @@ end
 
 "Hourly means of the index from the wind alone and the share of measured wind; the wind of a step reaches Earth `DRIVEN_TRAVEL_STEPS` steps later."
 function driven_hours(q::StormEquation, h::StormHistory, driver::Vector{Float64}, pressure::Vector{Float64}, slow::Vector{Float64})
-    hours = length(driver) ÷ STEPS_PER_HOUR; index = zeros(hours); measured = zeros(hours); x = 0.0; y = 0.0; share = 0.0
+    hours = driven_hour_count(length(driver)); index = zeros(hours); measured = zeros(hours); x = 0.0; y = 0.0; share = 0.0
     @inbounds for t in 1:hours
         for j in STEPS_PER_HOUR*(t-1)+1-DRIVEN_TRAVEL_STEPS:STEPS_PER_HOUR*t-DRIVEN_TRAVEL_STEPS
             j >= 1 || (index[t] += pressure_level(q, QUIET_PRESSURE_NPA) / STEPS_PER_HOUR; continue)
@@ -135,12 +196,16 @@ Slow part at the end of bin `j` for a run that began with zero 20 days earlier. 
 there on the run continues as over missing data, so that a stream that has ended and one whose data are missing give the same value.
 """
 function slow_at(s::WindRun, limits::KnownUntil, j::Integer)
-    j = clamp(j, 0, length(s.value)); j == 0 && return 0.0
-    first = j - SLOW_MEMORY_BINS; known = min(limits.field, limits.plasma, j); start = max(known, first, 0)
+    j <= 0 && return 0.0
+    # A history may end several hours before issue. Stop taking
+    # measurements there, but continue the equation through bin j.
+    field = clamp(limits.field, 0, length(s.value))
+    plasma = clamp(limits.plasma, 0, length(s.value))
+    first = j - SLOW_MEMORY_BINS; known = min(field, plasma, j); start = max(known, first, 0)
     y = start == max(first, 0) ? 0.0 : slow_since(s.value, s.decay, first, start)
     start == j && return y
-    w = start == 0 ? SlowWind() : SlowWind(s.history, start, limits.field, limits.plasma)
-    for i in start+1:j; y = slow_step(s.equation, y, next!(w, s.history, i, limits.field, limits.plasma)...); end
+    w = start == 0 ? SlowWind() : SlowWind(s.history, start, field, plasma, s.speed_days)
+    for i in start+1:j; y = slow_step(s.equation, y, next!(w, s.history, i, field, plasma)...); end
     return y
 end
 

@@ -27,7 +27,8 @@ Mean of the minute-scale index over a clock hour, from the bins up to `newest`. 
 at the end of the hour that are not known yet.
 """
 @inline function index_hour_mean(h::StormHistory, hour::Integer, newest::Integer)
-    last = 12 * (hour + 1); known = min(last, newest, length(h.index))
+    0 <= hour < cld(length(h.index), 12) || return NaN
+    last = 12 * (Int(hour) + 1); known = min(last, Int(newest), length(h.index))
     total = 0.0; count = 0; newest_value = NaN
     @inbounds for j in max(last - 11, 1):known
         x = IndexReadings(h.index)[j]
@@ -77,7 +78,12 @@ interpolated between the centres of the clock hours. Only bins up to `newest_ind
 """
 function rolling_hour(h::StormHistory, minute::Integer; newest_index::Integer=length(h.index),
                       newest_hour::Integer=typemax(Int) ÷ 120, least::Integer=5)
+    # The first partial hour begins before bin one. Unsigned
+    # subtraction would wrap and turn observed bins into an empty range.
+    minute = Int(minute)
+    newest_index, newest_hour = Int(newest_index), Int(newest_hour)
     before = fld(minute, 60) - 1                       # clock hour that ends at or before `minute`
+    least > 0 || throw(ArgumentError("least must be positive"))
     if mod(minute, 60) == 0 && before <= newest_hour
         d = hourly_dst(h, before)
         isfinite(d) && return d

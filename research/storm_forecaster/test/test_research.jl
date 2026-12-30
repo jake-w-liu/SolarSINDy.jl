@@ -135,6 +135,28 @@ end
     end
 end
 
+module StartBuilder
+const ARGS = ["hours", normpath(joinpath(Main.research,"..","..","src","dst_now"))]
+include(joinpath(Main.research,"start_values.jl"))
+end
+@testset "Station builder resolves the matching parameter file" begin
+    source = StartBuilder.ARGS[2]
+    deployed = joinpath(research,"..","..","deploy","dst_now","dstnow_parameters.txt")
+    expected = StartBuilder.load_parameters(deployed)
+    actual = StartBuilder.station_parameters(source)
+    @test actual.stations == expected.stations
+    @test actual.array == expected.array
+    mktempdir() do folder
+        # A different module must supply its own parameters.
+        @test_throws SystemError StartBuilder.station_parameters(folder)
+        file = joinpath(folder,"dstnow_parameters.txt")
+        cp(deployed,file)
+        @test StartBuilder.station_parameters(folder).scalar == expected.scalar
+        write(file,"unknown entry")
+        @test_throws "unknown entry" StartBuilder.station_parameters(folder)
+    end
+end
+
 module Fitted
 include(joinpath(Main.research, "fit_equation.jl"))
 end

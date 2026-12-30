@@ -61,12 +61,24 @@ function start_report_before()
     return 1440 * Dates.value(stop - Date(1995))
 end
 
+# Private snapshots may keep their own parameters alongside the module.
+# Only this checkout's source may use this checkout's deployed parameters.
+function station_parameters(module_folder)
+    name = "dstnow_parameters.txt"
+    file = joinpath(module_folder, name)
+    root = normpath(joinpath(@__DIR__, "..", ".."))
+    if !ispath(file) && !islink(file) && samefile(module_folder, joinpath(root, "src", "dst_now"))
+        file = joinpath(root, "deploy", "dst_now", name)
+    end
+    return load_parameters(file)
+end
+
 function main(stage, module_folder, folder, out)
     stage in ("hours", "rows") || throw(ArgumentError("start_values: expected hours or rows"))
     # The development snapshot can end exactly at the issue boundary. Preserve row IDs without
     # generating any estimate for the later forecast years until they are explicitly enabled.
     before = get(ENV, "STORM_ALLOW_POST2019", "0") == "1" ? typemax(Int) : 1440 * Dates.value(Date(2020) - Date(1995))
-    par = load_parameters(joinpath(module_folder, "dstnow_parameters.txt")); names = String.(split(readline(joinpath(folder, "minutes.txt"))))
+    par = station_parameters(module_folder); names = String.(split(readline(joinpath(folder, "minutes.txt"))))
     minutes = read_start_minutes(folder)
     h = stored_history(); versions = shown_dst(h); shown(hour, moment) = shown_at(h, versions, hour, moment); mkpath(out)
     if stage == "hours"
@@ -108,4 +120,4 @@ function report(E, h, dst, hours)
         @printf("%d: estimates in %.1f%% of the hours, rms error %.2f nT, stated %.2f; Dst <= -50: %.2f (%d hours), stated %.2f\n", y, 100length(ok) / length(z), rms(first.(ok)), rms(last.(ok)), rms(first.(low)), length(low), rms(last.(low)))
     end
 end
-main(ARGS...)
+abspath(PROGRAM_FILE) == @__FILE__() && main(ARGS...)

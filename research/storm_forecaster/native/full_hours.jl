@@ -1,6 +1,6 @@
 # Read the two earlier operational forecasts directly from their annual CSVs.
 # The historical baselines have their own zero level. Apply the same shift
-# to every method, and require a complete set of years before scoring.
+# to every method in one run, and require all years before scoring.
 const OLD_COLUMNS = (:superlearner_e,:superlearner_e_lo_nt,:superlearner_e_hi_nt,
                      :static_stack,:direct_gbm,:t1r_analog,:persistence,:climatology,:burton,:obrien)
 const CONTROLS = ("last","OBrien","OBrien predicted","Burton","Burton predicted",
@@ -14,18 +14,48 @@ function utc_hour(x)
     h
 end
 
+# The archive script writes checksums from each run's operational directory.
+# An older CSV-only export has no such file. Never open a path from the list.
+function annual_checksums(run)
+    path = joinpath(run,"SHA256SUMS")
+    ispath(path) || islink(path) || return nothing
+    isfile(path) || error("invalid annual checksum file $path")
+    hashes = Dict{String,String}()
+    for line in eachline(path)
+        isempty(line) && continue
+        record = match(r"^([0-9a-fA-F]{64}) [ *](.+)$",line)
+        isnothing(record) && error("invalid annual checksum record in $path")
+        key = chopprefix(replace(record[2],'\\'=>'/'),"./")
+        haskey(hashes,key) && error("duplicate annual checksum for $key in $path")
+        hashes[key] = lowercase(record[1])
+    end
+    return hashes
+end
+
+function annual_source(file,hashes)
+    isnothing(hashes) && return file
+    key = "superlearner_rolling/"*basename(file)
+    haskey(hashes,key) || error("missing annual checksum for $file")
+    bytes = read(file)
+    bytes2hex(sha256(bytes))==hashes[key] || error("changed annual baseline $file")
+    return bytes  # Parse the exact bytes checked above.
+end
+
 function older_forecasts(folder,years,t)
     old = fill(NaN,10,2,7,length(t))
     done = falses(2,7,length(t))
     index = Dict(hour=>i for (i,hour) in pairs(t))
-    for (b,name) in pairs(("A","C")), y in years
+    names = ("A","C")
+    checksums = map(name->annual_checksums(joinpath(folder,name)),names)
+    for (b,name) in pairs(names), y in years
         file = joinpath(folder,name,"operational","superlearner_rolling","learn_year_$y.csv")
         isfile(file) || error("missing full-hour baseline $file")
         fields = [:issue_time_utc,:model_step_hours,OLD_COLUMNS...]
         types = Dict{Symbol,Type}(k=>Float64 for k in OLD_COLUMNS)
         types[:issue_time_utc] = String
         types[:model_step_hours] = Int
-        rows = CSV.File(file; select=fields, types, ntasks=1, strict=true)
+        source = annual_source(file,checksums[b])
+        rows = CSV.File(source; select=fields, types, ntasks=1, strict=true)
         present = Set{Int}()
         for row in rows
             h = row.model_step_hours
@@ -55,10 +85,32 @@ function older_forecasts(folder,years,t)
     return old
 end
 
+# Each export predicts a change from its own last Dst. An issue or its
+# one-hour lead can be present in only one of the two exports.
+function align_baselines!(old,now)
+    for j in eachindex(now), b in axes(old,2)
+        forecasts = @view old[:,b,:,j]
+        any(isfinite,forecasts) || continue
+        isfinite(now[j]) || error("missing scored start level at hour index $j")
+        start = NaN
+        for h in LEADS
+            level = forecasts[7,h]   # persistence
+            isfinite(level) || continue
+            isfinite(start) && start!=level &&
+                error("conflicting persistence levels for run $b at hour index $j")
+            start = level
+        end
+        isfinite(start) || error("missing persistence level for run $b at hour index $j")
+        forecasts .+= now[j]-start
+    end
+    return old
+end
+
 function controls(d,folder)
     t = d.issue[d.full] .÷ 60 .- 1
     isempty(t) && error("empty full-hour assessment")
     require_assessment(maximum(t)+7)
+    verify_control_inputs(d.dir,d.view,STORE,SHOWN_STORE)
     old = older_forecasts(folder,d.years,t)
     firsthour = number(STORE,"history.bin")
     now = column(STORE,"10.f64",Float64)[t .- firsthour .+ 1]
@@ -69,10 +121,7 @@ function controls(d,folder)
             isfinite(v) && isfinite(now[i]) && (now[i]=v)
         end
     end
-    for j in eachindex(t)
-        delta = now[j]-old[7,1,1,j]
-        isfinite(delta) && (old[:,:,:,j] .+= delta)
-    end
+    align_baselines!(old,now)
     choices = ((1,1),(1,2),(4,1),(5,1),(5,2),(6,1),(7,1),(8,1),(9,1),(10,1))
     grid = fill(NaN,length(t),length(CONTROLS),7)
     for h in LEADS
