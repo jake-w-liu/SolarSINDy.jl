@@ -62,12 +62,6 @@ end
 # never open paths supplied by a training record.
 function verify_archive_inputs(inputs,store,activity; hourly_only=false)
     label = hourly_only ? "full-hour" : "ground"
-    # Archive and real-time wind use identical basenames. Match the parent
-    # of the unique archive marker, even when replaying on another OS.
-    keys_here = [split(k,('/','\\')) for k in keys(inputs) if endswith(k,"history.bin")]
-    filter!(p -> last(p)=="history.bin",keys_here)
-    length(keys_here)==1 || error("missing or ambiguous $label input history.bin")
-    parent = only(keys_here)[1:end-1]
     sources = if hourly_only
         ["history.bin","10.f64"]
     elseif activity
@@ -75,6 +69,16 @@ function verify_archive_inputs(inputs,store,activity; hourly_only=false)
     else
         ["history.bin","9.f64","10.f64"]
     end
+    return verify_source_group(inputs,store,"history.bin",sources,label)
+end
+
+function verify_source_group(inputs,store,marker,sources,label)
+    # Archive and real-time wind use identical basenames. Match the parent
+    # of the unique marker, even when replaying on another OS.
+    keys_here = [split(k,('/','\\')) for k in keys(inputs) if endswith(k,marker)]
+    filter!(p -> last(p)==marker,keys_here)
+    length(keys_here)==1 || error("missing or ambiguous $label input $marker")
+    parent = only(keys_here)[1:end-1]
     for name in sources
         matches = [v for (k,v) in inputs if split(k,('/','\\'))==[parent;name]]
         path = joinpath(store,name)
@@ -88,7 +92,9 @@ function training_record(dir)
     lock = joinpath(dir,".chain.lock")
     (ispath(lock) || islink(lock)) && error("training lock present in $dir")
     records = [joinpath(dir,f) for f in (".julia-completed.json",".completed.json")]
-    any(p -> ispath(p*".tmp") || islink(p*".tmp"),records) && error("incomplete training record")
+    # run_chain.py uses .completed.tmp before committing .completed.json.
+    pending = [records .* ".tmp"; joinpath(dir,".completed.tmp")]
+    any(p -> ispath(p) || islink(p),pending) && error("incomplete training record")
     active = filter(p -> ispath(p) || islink(p),records)
     length(active)==1 && isfile(only(active)) && !islink(only(active)) ||
         error("expected exactly one training record in $dir")
@@ -130,9 +136,12 @@ function verify_replay_files(dir, through="references"; ground=false, activity=f
         verify_archive_inputs(inputs,STORE,activity)
     end
     steps = saved["steps"]
+    if native
+        steps isa AbstractVector && length(steps)<=length(STAGES) || error("invalid native stage count")
+    end
     for (i,(stage,files)) in pairs(STAGES)
         if native
-            steps isa AbstractVector && length(steps)>=i || error("incomplete training at $stage")
+            length(steps)>=i || error("incomplete training at $stage")
             steps[i]["stage"]==stage || error("wrong training stage order at $stage")
             expected = steps[i]["outputs"]
         else
@@ -159,6 +168,9 @@ function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), 
         preflight(dir,bounds)
         state = joinpath(dir,".julia-completed.json")
         tmp = state*".tmp"
+        legacy = joinpath(dir,".completed.json")
+        any(p->ispath(p) || islink(p),(legacy,legacy*".tmp",joinpath(dir,".completed.tmp"))) &&
+            error("conflicting or incomplete historical training record")
         (ispath(tmp) || islink(tmp) || islink(state)) && error("linked or incomplete training state")
         before = chain_inputs(dir)
         done = Any[]
@@ -189,7 +201,15 @@ function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), 
                 println("Training ",stage)
                 flush(stdout)
                 stagefn(stage,dir,bounds)
-                push!(done,Dict("stage"=>stage, "outputs"=>stage_files(dir,files)))
+                # Check the inputs and prior outputs before committing.
+                # A failed stage must leave only its verified prefix.
+                for (j,previous) in pairs(done)
+                    stage_files(dir,last(STAGES[j])) == previous["outputs"] ||
+                        error("changed stage output during training, discard the run")
+                end
+                outputs = stage_files(dir,files)
+                chain_inputs(dir) == before || error("inputs changed during training, discard the run")
+                push!(done,Dict("stage"=>stage, "outputs"=>outputs))
                 open(tmp,"w") do io
                     JSON.print(io,Dict("inputs"=>before,"steps"=>done))
                     flush(io)
@@ -198,7 +218,6 @@ function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), 
             end
             stage == stop && break
         end
-        chain_inputs(dir) == before || error("inputs changed during training, discard the run")
         println("Verified through ",last(done)["stage"])
     finally
         rm(lock)

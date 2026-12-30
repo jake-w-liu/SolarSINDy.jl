@@ -2,6 +2,7 @@
 # its embargo and all seven outcomes must settle before any of its weights apply.
 const BLOCK_FIRST = 60*(24Dates.value(Date(2014)-Date(1995))+1)
 const BLOCK_LAST = 60*(FIRST_TEST_HOUR-7)
+block_hour(t) = t isa Real && BLOCK_FIRST <= t <= BLOCK_LAST && t%60==0
 function regime(f,p,i)
     all(a->0<=a<=7200,(f,p,i)) || error("invalid outage age")
     i==7200 ? 5 : i>60 ? 6 : f==7200 ? 3 : f>420 ? 2 : p>420 ? 4 : 1
@@ -39,7 +40,7 @@ function past_storms(file)
     grid(key) = reshape(collect(getproperty(frame,key)),7,6,n)
     minute = grid(:issue_min)
     t = minute[1,1,:]
-    all(BLOCK_FIRST .<= t .<= BLOCK_LAST) && all(>(0),diff(t)) &&
+    all(block_hour,t) && all(>(0),diff(t)) &&
         all(minute .== reshape(t,1,1,n)) && all(grid(:lead_h) .== 1:7) &&
         all(grid(:scenario) .== reshape(1:6,1,6)) || error("misaligned paired storm grid")
     function initial(key)

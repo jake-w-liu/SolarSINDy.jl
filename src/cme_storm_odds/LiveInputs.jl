@@ -40,12 +40,21 @@ const CACHE = joinpath(tempdir(), "cme-storm-odds")
 "UTC time such as 2026-12-22T12:35Z, 2026-12-22 12:35:10.000 or 2026-12-22T14:35:10+02:00; `nothing` if the text is no time."
 function utc(s)
     s isa AbstractString || return nothing
-    m = match(r"^\s*(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(:\d\d)?(?:\.\d*)?\s*(?:Z|UTC|([+-])(\d\d):?(\d\d))?\s*$", s)
+    m = match(r"^\s*([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2})(?:(:[0-9]{2})(?:\.([0-9]+))?)?\s*(?:Z|UTC|([+-])([0-9]{2}):?([0-9]{2}))?\s*$", s)
     m === nothing && return nothing
     t = tryparse(DateTime, m[1] * "T" * m[2] * something(m[3], ":00"))
-    (t === nothing || m[4] === nothing) && return t
-    shift = Hour(parse(Int, m[5])) + Minute(parse(Int, m[6]))
-    return m[4] == "+" ? t - shift : t + shift
+    t === nothing && return nothing
+    if m[4] !== nothing
+        # DateTime has millisecond resolution. Never round a filing into an earlier issue.
+        fraction = m[4]
+        ms = parse(Int, rpad(first(fraction, 3), 3, '0'))
+        t += Millisecond(ms + any(!=('0'), Iterators.drop(fraction, 3)))
+    end
+    m[5] === nothing && return t
+    h, minute = parse(Int, m[6]), parse(Int, m[7])
+    h <= 23 && minute <= 59 || return nothing
+    shift = Hour(h) + Minute(minute)
+    return m[5] == "+" ? t - shift : t + shift
 end
 "Finite number given as a number or as text, otherwise `NaN`."
 function number(x)
@@ -120,7 +129,7 @@ end
 
 known_speed(v) = isfinite(v) ? v : 600.0
 "Name of an entry without blanks at its ends."
-label(x, otherwise) = (name = strip(string(something(x, otherwise))); isempty(name) ? otherwise : String(name))
+label(x, otherwise) = x isa AbstractString && !isempty(strip(x)) ? String(strip(x)) : otherwise
 
 "Median distance that a CME travels between its first sight and 21.5 solar radii (14,700 analyses, 90 % between 13 and 26 solar radii), in km."
 const FIRST_LEG = 18.0 * 695_700
@@ -132,7 +141,7 @@ Turns the parsed answers of the DONKI services `CMEAnalysis` (with `version=ALL`
 `WSAEnlilSimulations` into catalogue entries. The name of an entry carries the time of the first sight.
 With `fetched` (time of the download) everything in the answer counts as known at that time at the latest.
 Every entry is read on its own; what cannot be read is named in `problems`, and `unread` counts the CMEs and
-runs of which nothing could be used. `analyses` and `runs` are the numbers of entries in the two lists.
+runs of which nothing could be used, plus entries with no CME identifier. `analyses` and `runs` are the numbers of entries in the two lists.
 
 Two times are checked because a wrong year would let the CME disappear from every window: the time at 21.5
 solar radii must lie 0 to 30 hours after the first sight, a simulated arrival 5 to 124 hours after the launch of
@@ -142,6 +151,7 @@ Outside these limits the speed of the CME alone gives the time, unless the time 
 function read_donki(analyses, simulations; fetched::Union{DateTime,Nothing}=nothing)
     cones, runs, starts = Dict{String,Vector{ConeFit}}(), Dict{String,Vector{Simulation}}(), Dict{String,DateTime}()
     problems, broken, incomplete, early, unnumbered = String[], Set{String}(), Ref(0), Ref(0), Ref(0)
+    unnamed = Ref(0)
     seen_by(t) = fetched === nothing ? t : min(t, fetched)
     function attempt(job, name)
         try
@@ -158,17 +168,18 @@ function read_donki(analyses, simulations; fetched::Union{DateTime,Nothing}=noth
             return
         end
         values, t21 = number.(raw[1:4]), utc(raw[5]); leg = Second(round(Int, FIRST_LEG / max(known_speed(values[1]), 50.0)))
-        start = get!(() -> first_sight(id, x, t21, leg, known, problems), starts, id)
+        start = get(() -> first_sight(id, x, t21, leg, known, problems), starts, id)
         if values[1] >= 50 && !(t21 !== nothing && start <= t21 <= start + Hour(30))
             push!(problems, "$id: time at 21.5 solar radii ($(raw[5])) does not lie 0 to 30 hours after the first sight, the time expected from the speed is used")
             t21 = start + leg
         end
         fit = ConeFit(known, values..., something(t21, start); marked=yes(entry(x, :isMostAccurate)), shock_front=entry(x, :featureCode) == "SH", analysis, version)
+        starts[id] = start   # Only a usable cone can establish the first sight.
         push!(get!(cones, id, ConeFit[]), fit)
     end
-    listed = records("CME analyses", analyses, problems, broken)
-    for a in listed
-        id = label(entry(a, :associatedCMEID), "analysis without the name of a CME")
+    function add_analysis!(a)
+        id = label(entry(a, :associatedCMEID), nothing)
+        id === nothing && (unnamed[] += 1; return)
         attempt(id) do
             filed, link = utc(entry(a, :submissionTime)), match(r"CMEAnalysis/(\d{1,9})(?!\d)", string(entry(a, :link)))
             filed === nothing && error("analysis without a usable filing time")
@@ -176,38 +187,64 @@ function read_donki(analyses, simulations; fetched::Union{DateTime,Nothing}=noth
             add_cone!(a, id, seen_by(filed), link === nothing ? 10^9 + unnumbered[] : parse(Int, link[1]), whole(entry(a, :versionId), 0))
         end
     end
-    names = Set{String}(); computed = records("CME simulations", simulations, problems, broken)
-    for r in computed
-        name = label(entry(r, :simulationID), "run without a name")
-        name in names && continue
-        entry(r, :simulationID) === nothing || push!(names, name)
+    names = Set{String}()
+    function add_run!(r)
+        run_id = label(entry(r, :simulationID), nothing)
+        run_id !== nothing && run_id in names && return
+        name = something(run_id, "run without a name")
         attempt(name) do
             finished = utc(entry(r, :modelCompletionTime))
             finished === nothing && error("no usable completion time")
             finished < DateTime(2014, 5, 1) && (early[] += 1; return)      # filed in US Eastern time, which is not handled here
             fetched !== nothing && finished > fetched + Hour(2) && error("the run ends in the future ($finished)")
-            inputs = [(label(something(entry(x, :CMEID), entry(x, :cmeid), Some(nothing)), "CME without a name"), x) for x in records("inputs of $name", something(entry(r, :cmeInputs), ()), problems, broken)]
-            launches = filter(!isnothing, [get(() -> utc(first(id, 19)), starts, id) for (id, _) in inputs])
+            inputs = records("inputs of $name", something(entry(r, :cmeInputs), ()), problems, broken)
+            known = seen_by(finished + RUN_DELAY)
+            ids = String[]
+            for x in inputs
+                id = label(entry(x, :CMEID), label(entry(x, :cmeid), nothing))
+                id === nothing && (unnamed[] += 1; continue)
+                attempt(id) do
+                    add_cone!(x, id, known, 0, 0)
+                    push!(ids, id)
+                end
+            end
+            isempty(ids) && return
+            launches = filter(!isnothing, [get(() -> utc(first(id, 19)), starts, id) for id in ids])
             given = entry(r, :estimatedShockArrivalTime)
             hit, arrival = occursin(r"\d", string(given)), utc(given)
             if hit && !isempty(launches) && !(arrival !== nothing && maximum(launches) + Hour(5) <= arrival <= maximum(launches) + Hour(124))
                 push!(problems, "$name: simulated arrival ($given) does not lie 5 to 124 hours after the launch, the time expected from the speed is used")
                 arrival = nothing
             end
-            run = Simulation(seen_by(finished + RUN_DELAY), arrival, yes(entry(r, :isEarthGB)), hit)
-            for (id, x) in inputs
-                attempt(id) do
-                    add_cone!(x, id, run.known, 0, 0)
-                    push!(get!(runs, id, Simulation[]), run)
-                end
+            run = Simulation(known, arrival, yes(entry(r, :isEarthGB)), hit)
+            for id in unique(ids)
+                push!(get!(runs, id, Simulation[]), run)
             end
+            run_id === nothing || push!(names, run_id)
         end
     end
+    # Both analyses and simulation inputs can supply a first sight. An entry
+    # filed later must not change this time in an earlier forecast.
+    listed = records("CME analyses", analyses, problems, broken)
+    computed = records("CME simulations", simulations, problems, broken)
+    queue = Tuple{DateTime,Symbol,Dict{Symbol,Any}}[]
+    for a in listed
+        t = utc(entry(a, :submissionTime))
+        push!(queue, (something(t, typemax(DateTime)), :analysis, a))
+    end
+    for r in computed
+        t = utc(entry(r, :modelCompletionTime))
+        push!(queue, (t === nothing ? typemax(DateTime) : t + RUN_DELAY, :run, r))
+    end
+    for (_, kind, x) in sort!(queue; by=first, alg=MergeSort)
+        kind === :analysis ? add_analysis!(x) : add_run!(x)
+    end
+    unnamed[] > 0 && push!(problems, "$(unnamed[]) catalogue entries without a CME identifier skipped")
     incomplete[] > 0 && push!(problems, "$(incomplete[]) sets of cone values without speed, direction, width or time skipped")
     unnumbered[] > 0 && push!(problems, "$(unnumbered[]) analyses without a number, each is taken as an analysis of its own")
     early[] > 0 && push!(problems, "$(early[]) simulation runs with a completion time before May 2014 skipped")
     cmes = CME[CME(id, starts[id], c, get(runs, id, Simulation[])) for (id, c) in cones]
-    return (; cmes=sort!(cmes; by=c -> (c.start, c.id)), problems=unique!(problems), unread=length(setdiff(broken, keys(cones))), analyses=length(listed), runs=length(computed))
+    return (; cmes=sort!(cmes; by=c -> (c.start, c.id)), problems=unique!(problems), unread=unnamed[] + length(setdiff(broken, keys(cones))), analyses=length(listed), runs=length(computed))
 end
 
 # ------------------------------------------------------------------------------------ state near the Earth
@@ -241,13 +278,17 @@ function read_kyoto_month(text::AbstractString)
 end
 
 "Hourly mean of the magnetic field magnitude (nT) of a yearly OMNI file: year, day of the year and hour in the columns 1 to 3, field in column 9, 999.9 = missing."
-function read_omni_year(text::AbstractString)
+function read_omni_year(text::AbstractString; expected_year=nothing)
     stamps, values = DateTime[], Float64[]
     for line in eachline(IOBuffer(text))
         c = split(line; limit=10)
         length(c) >= 9 || continue
         year, day, hour, b = tryparse(Int, c[1]), tryparse(Int, c[2]), tryparse(Int, c[3]), tryparse(Float64, c[9])
-        any(isnothing, (year, day, hour, b)) || !(1963 <= year <= 2100 && 1 <= day <= 366 && 0 <= hour <= 23 && 0 <= b < 300) || (push!(stamps, DateTime(year) + Day(day - 1) + Hour(hour)); push!(values, b))
+        any(isnothing, (year, day, hour, b)) && continue
+        expected_year === nothing || year == expected_year || continue
+        1963 <= year <= 2100 && 1 <= day <= daysinyear(year) && 0 <= hour <= 23 && 0 <= b < 300 || continue
+        push!(stamps, DateTime(year) + Day(day - 1) + Hour(hour))
+        push!(values, b)
     end
     return HourlySeries(stamps, values)
 end
@@ -256,33 +297,37 @@ end
 const ION_BACKGROUND = 10.0
 "Number of equal values in a row that shows a hanging instrument."
 const STUCK = 10
+noaa_cadence(key) = key === :p7 ? Minute(5) : Minute(1)
 
 """
 One quantity from the records of NOAA as (stamps, values), one spacecraft only. The active spacecraft comes first; if
 it has less than a third of the valid values that another one has in the last four hours, that one stands in.
-For each series, count a repeated timestamp once and omit conflicting measurements before testing for a stuck instrument.
+When building a state, a spacecraft with released hourly coverage takes precedence over one with none.
+For each series, count each sampling interval once and omit conflicting measurements before testing for a stuck instrument.
 A value that comes
 $STUCK times in a row or more is left out, because the instrument hangs: in real measurements no value came more than three times in a row.
 For the ions this holds above the background, $ION_BACKGROUND particles per cm² s sr MeV. A record whose southward or
 northward field is larger than its total field is left out as well. With `parts`, for example `(:bx_gsm, :by_gsm, :bz_gsm)`, the
 result holds these quantities of the chosen records in place of the first one, `(stamps, bx, by, bz)`.
 """
-function noaa_series(name, answer, key, issue, problems, newest; flag=:overall_quality, parts=())
+function noaa_series(name, answer, key, issue, problems, newest; flag=:overall_quality, parts=(), usable=nothing)
     stamps, values, craft, impossible, more = DateTime[], Float64[], String[], 0, NTuple{length(parts),Float64}[]
     lo, hi = PHYSICAL[key === :p7 ? :ion_flux : key === :proton_speed ? :wind_speed : key === :bt ? :field : :bz]
     seen = Dict{Tuple{String,DateTime},Int}()
     conflict = BitVector()
     for r in records(name, answer, problems)
         t, v = utc(entry(r, :time_tag)), number(entry(r, key))
-        (t === nothing || !(issue - Day(9) <= t <= issue) || isnan(v) || is_fill(v) || number(get(r, flag, 0)) != 0) && continue
-        contradictory = key in (:bt, :bz_gsm) && abs(number(entry(r, :bz_gsm))) > number(entry(r, :bt)) + 1
+        (t === nothing || !(issue - Day(9) <= t <= issue) || isnan(v) || (is_fill(v) && !(key === :proton_speed && v == 999)) || number(get(r, flag, 0)) != 0) && continue
+        checked = key === :bt ? (:bx_gsm, :by_gsm, :bz_gsm) : (:bz_gsm,)
+        contradictory = key in (:bt, :bz_gsm) && any(p -> abs(number(entry(r, p))) > number(entry(r, :bt)) + 1, checked)
         lo <= v <= hi && !contradictory || (impossible += 1; continue)
         # Active measurements form one series. Each alternate spacecraft
         # has a separate series and can still cover an ambiguous active time.
         s = get(r, :active, true) in (true, "true") ? "" : string(entry(r, :source))
         components = map(p -> number(entry(r, p)), parts)
-        i = get!(seen, (s, t), length(stamps) + 1)
+        i = get!(seen, (s, floor(t, noaa_cadence(key))), length(stamps) + 1)
         if i <= length(stamps)
+            stamps[i] = max(stamps[i], t)
             (isequal(values[i], v) && isequal(more[i], components)) || (conflict[i] = true)
             continue
         end
@@ -291,8 +336,8 @@ function noaa_series(name, answer, key, issue, problems, newest; flag=:overall_q
     end
     if any(conflict)
         times = count(conflict)
-        unit = times == 1 ? "timestamp" : "timestamps"
-        push!(problems, "$name: conflicting measurements at $times $unit left out")
+        unit = times == 1 ? "interval" : "intervals"
+        push!(problems, "$name: conflicting measurements in $times sampling $unit left out")
     end
     impossible > 0 && push!(problems, "$name: $impossible impossible values left out (outside $lo to $hi$(key in (:bt, :bz_gsm) ? " or with a component larger than the total field" : ""))")
     # hanging instruments first, so that another spacecraft can stand in for them
@@ -310,21 +355,43 @@ function noaa_series(name, answer, key, issue, problems, newest; flag=:overall_q
         end
     end
     fresh(s) = count(i -> craft[i] == s && !hanging[i] && stamps[i] > issue - Hour(4), eachindex(stamps))
-    best = isempty(craft) ? "" : argmax(fresh, sort!(unique(craft)))
-    use = 3fresh("") >= fresh(best) ? "" : best
+    function choose(names)
+        isempty(names) && return ""
+        best = argmax(fresh, names)
+        return "" in names && 3fresh("") >= fresh(best) ? "" : best
+    end
+    function samples(s)
+        k = sort!(findall(i -> craft[i] == s && !hanging[i], eachindex(craft)); by=i -> stamps[i])
+        isempty(k) && return nothing
+        if !isempty(parts) && any(v -> all(isfinite, v), more[k])
+            return (stamps[k], (getindex.(more[k], j) for j in eachindex(parts))...)
+        end
+        return stamps[k], values[k]
+    end
+    names = sort!(unique(craft))
+    use = choose(names)
+    x = samples(use)
+    if usable !== nothing && length(names) > 1 && !usable(x)
+        # Current minutes can outnumber a backup's observations before
+        # the first complete hour from the active instrument is released.
+        ready = filter(s -> s != use && usable(samples(s)), names)
+        if !isempty(ready)
+            use = choose(ready)
+            x = samples(use)
+        end
+    end
     append!(problems, get(remarks, "", String[]))
-    use == "" || append!(push!(problems, "$name: the spacecraft marked as active gives no or few values, those of $use are used"), get(remarks, use, String[]))
-    k = sort!(findall(i -> craft[i] == use && !hanging[i], eachindex(craft)); by=i -> stamps[i])
-    if isempty(k)
+    use == "" || append!(push!(problems, "$name: the spacecraft marked as active gives no or few usable values, those of $use are used"), get(remarks, use, String[]))
+    if x === nothing
         push!(problems, "$name: no valid value, input treated as missing")
         return nothing
     end
-    newest[name] = maximum(stamps[k])
+    newest[name] = last(x[1])
     issue - newest[name] > Hour(3) && push!(problems, "$name: newest value is from $(newest[name]), older than three hours")
-    isempty(parts) && return stamps[k], values[k]
-    any(v -> all(isfinite, v), more[k]) && return (stamps[k], (getindex.(more[k], j) for j in eachindex(parts))...)
-    push!(problems, "$name: the records hold no components, the mean of the strengths of single minutes stands in, which is a little too large")
-    return stamps[k], values[k]
+    if !isempty(parts) && length(x) == 2
+        push!(problems, "$name: the records hold no components, the mean of the strengths of single minutes stands in, which is a little too large")
+    end
+    return x
 end
 
 """
@@ -340,7 +407,18 @@ function read_state(issue::DateTime; wind=nothing, field=nothing, ions=nothing, 
     function series(name, quantity, answer, key; options...)
         haskey(given, quantity) && return guarded(() -> cleaned(quantity, given[quantity], issue, problems), name, problems)
         answer === nothing && (push!(problems, "$name: source not available, input treated as missing"); return nothing)
-        return guarded(() -> noaa_series(name, answer, key, issue, problems, newest; options...), name, problems)
+        return guarded(name, problems) do
+            cadence = noaa_cadence(key)
+            function usable(x)
+                h = cleaned(quantity, x, issue, String[]; cadence)
+                if quantity === :bz
+                    return count(isfinite, CMEStormOdds.complete_hours(h, issue, 3)) >= 2
+                end
+                return isfinite(CMEStormOdds.newest_mean(h, issue; back=quantity === :ion_flux ? 9 : 4))
+            end
+            x = noaa_series(name, answer, key, issue, problems, newest; usable, options...)
+            cleaned(quantity, x, issue, problems; cadence)
+        end
     end
     wind_speed, total = series("solar wind speed", :wind_speed, wind, :proton_speed), series("solar wind field", :field, field, :bt; parts=(:bx_gsm, :by_gsm, :bz_gsm))
     bz, ion_flux = series("southward field", :bz, field, :bz_gsm), series("ions", :ion_flux, ions, :p7; flag=:dsflag_p7)
@@ -351,22 +429,39 @@ end
 
 "Hourly Dst of the monthly files and of the last week. The week comes last because its values are the newest."
 function dst_series(issue, week, months, problems, newest)
-    stamps, values = DateTime[], Float64[]
+    function add!(table, t, v)
+        t === nothing && return
+        issue - Day(400) <= t <= issue && t == floor(t, Hour) || return
+        PHYSICAL.dst[1] <= v <= PHYSICAL.dst[2] && !is_fill(v) || return
+        table[t] = get(table, t, v) == v ? v : NaN
+    end
+    function resolve!(table, name)
+        conflicts = count(isnan, values(table))
+        if conflicts > 0
+            push!(problems, "$name: conflicting reports for $conflicts hours left out")
+            filter!(pair -> !isnan(last(pair)), table)
+        end
+        isempty(table) && push!(problems, "$name: source not available")
+    end
+    monthly, weekly = Dict{DateTime,Float64}(), Dict{DateTime,Float64}()
     for text in months
         m = read_kyoto_month(text)
-        append!(stamps, m.stamps); append!(values, m.values); append!(problems, "Dst of a month: " .* m.problems)
+        append!(problems, "Dst of a month: " .* m.problems)
+        for (t, v) in zip(m.stamps, m.values)
+            add!(monthly, t, v)
+        end
     end
-    isempty(stamps) && push!(problems, "Dst of the last month: source not available")
-    before = length(stamps)
     for r in records("Dst of the last week", week, problems)
-        t, v = utc(entry(r, :time_tag)), number(entry(r, :dst))
-        t === nothing || isnan(v) || is_fill(v) || (push!(stamps, t); push!(values, v))
+        add!(weekly, utc(entry(r, :time_tag)), number(entry(r, :dst)))
     end
-    length(stamps) == before && push!(problems, "Dst of the last week: source not available")
-    k = findall(t -> issue - Day(400) <= t <= issue, stamps)
-    isempty(k) && return nothing
-    newest["Dst"] = maximum(stamps[k])
-    return HourlySeries(stamps[k], values[k])
+    resolve!(monthly, "Dst of the last month")
+    resolve!(weekly, "Dst of the last week")
+    # Only a valid, unambiguous weekly value can replace the monthly one.
+    merge!(monthly, weekly)
+    isempty(monthly) && return nothing
+    stamps = sort!(collect(keys(monthly)))
+    newest["Dst"] = last(stamps)
+    return HourlySeries(stamps, [monthly[t] for t in stamps])
 end
 
 "Result of `job`, or `nothing` if it fails; the reason goes to `problems`."
@@ -402,12 +497,22 @@ end
 "Results of `job` for all arguments, worked on at the same time. An error takes the place of a result."
 together(job, arguments) = asyncmap(x -> try job(x) catch err; err isa InterruptException ? rethrow() : err end, arguments)
 
+"Write a complete text atomically, even when two requests have the same destination."
+function write_text(path, text)
+    target = abspath(path)
+    isdir(target) && error("$target is a directory")
+    mktemp(mkpath(dirname(target))) do tmp, io
+        write(io, text) == ncodeunits(text) || error("short write to $target")
+        close(io)
+        Base.Filesystem.rename(tmp, target)
+    end
+end
+
 "Keeps a text in a folder (`nothing`: do not keep it), never half a file. A full disk must not cost the forecast."
 function keep(folder, name, text, problems)
     (folder === nothing || !(text isa AbstractString)) && return
     try
-        path = joinpath(mkpath(folder), name)
-        write(path * ".part", text); Base.Filesystem.rename(path * ".part", path)
+        write_text(joinpath(folder, name), text)
     catch err
         err isa InterruptException && rethrow()
         push!(problems, "$name could not be kept: $(reason(err))")
@@ -421,16 +526,27 @@ is used and named; without one a damaged text is returned as it is, because part
 """
 function cached_text(text_of, url, cache, name, hours_valid, problems; good)
     path = cache === nothing ? "" : joinpath(cache, name)
-    old = isfile(path) ? read(path, String) : ""
-    usable = !isempty(old) && good(old)
-    usable && -60 < time() - mtime(path) < 3600hours_valid && return old              # a date in the future says nothing about the age
+    old, modified = "", 0.
+    if isfile(path)
+        try
+            old, modified = open(io -> (read(io, String), mtime(io)), path)
+        catch err
+            err isa InterruptException && rethrow()
+            push!(problems, "$name: cached file unreadable ($(reason(err)))")
+        end
+    end
+    age = time() - modified
+    # A clock rollback invalidates the fallback too. The date must belong to
+    # the bytes read, even if a concurrent refresh has already replaced them.
+    usable = !isempty(old) && age > -60 && good(old)
+    usable && hours_valid > 0 && age < 3600hours_valid && return old
     text = try text_of(url) catch err; err isa InterruptException ? rethrow() : err end
     if text isa AbstractString && good(text)
         keep(cache, name, text, problems)
         return text
     end
     usable || return text isa Exception ? throw(text) : text
-    push!(problems, "$name: $(text isa Exception ? reason(text) : "the answer is damaged"); the copy of $(Dates.unix2datetime(round(mtime(path)))) is used")
+    push!(problems, "$name: $(text isa Exception ? reason(text) : "the answer is damaged"); the copy of $(Dates.unix2datetime(round(modified))) is used")
     return old
 end
 
@@ -541,12 +657,15 @@ function dst_month(text_of, month::Date, issue, cache, problems)
     m, short = Dates.format(month, "yyyymm"), Dates.format(month, "yymm")
     places = ["dst_realtime", "dst_provisional"]
     month < Date(issue) - Day(75) && reverse!(places)
-    readable(text) = !isempty(read_kyoto_month(text).stamps)
+    matches(table) = !isempty(table.stamps) && all(t -> firstdayofmonth(Date(t)) == month, table.stamps)
+    good(text) = (table = read_kyoto_month(text); matches(table) && isempty(table.problems))
     failures = String[]
     for place in places
         try
-            text = cached_text(text_of, KYOTO * "$place/$m/dst$short.for.request", cache, "$place-$m.txt", place == "dst_provisional" ? 24 * 14 : 6, problems; good=x -> isempty(read_kyoto_month(x).problems))
-            readable(text) && return text
+            text = cached_text(text_of, KYOTO * "$place/$m/dst$short.for.request", cache, "$place-$m.txt", place == "dst_provisional" ? 24 * 14 : 6, problems; good)
+            table = read_kyoto_month(text)
+            matches(table) && return text
+            isempty(table.stamps) || push!(problems, "Dst of $m: wrong month in the answer from $place")
             push!(failures, "$place holds no table of Dst")
         catch err
             err isa InterruptException && rethrow()
@@ -560,8 +679,14 @@ end
 "Mean field of the year that ends 45 days before the issue, from the yearly OMNI files; `NaN` if fewer than half of the hours can be read."
 function yearly_field_now(text_of, issue, cache, problems)
     first_year, last_year = Dates.year(issue - Day(410)), Dates.year(issue - Day(45))
-    usable(text) = count(isfinite, read_omni_year(text).values) > 100
-    files = together(y -> read_omni_year(cached_text(text_of, OMNI * "omni2_$y.dat", cache, "omni2_$y.dat", 24 * 10, problems; good=usable)), first_year:last_year)
+    files = together(first_year:last_year) do y
+        rows(text) = read_omni_year(text; expected_year=y)
+        usable(text) = count(isfinite, rows(text).values) > 100
+        text = cached_text(text_of, OMNI * "omni2_$y.dat", cache, "omni2_$y.dat", 24 * 10, problems; good=usable)
+        file = rows(text)
+        isempty(file.values) && error("no usable rows for year $y")
+        file
+    end
     for (y, f) in zip(first_year:last_year, files)
         f isa Exception && push!(problems, "yearly field: OMNI file of $y: $(reason(f))")
     end
@@ -652,12 +777,15 @@ end
 
 "Small answers of all sources in the usual form, for `prepare`."
 function invented_answer(url; stop=0.0)
-    minutes(form) = "[" * join([form(DateTime(2026, 1, 10, 9) + Minute(k), k) for k in 0:179], ",") * "]"
+    # Wind and field samples cover one minute, EPAM ions five minutes.
+    # Give the parser one measurement per actual sampling interval.
+    samples(key, form) = "[" * join([form(DateTime(2026, 1, 10, 9) + Minute(k), k)
+        for k in 0:Dates.value(noaa_cadence(key)):179], ",") * "]"
     occursin("CMEAnalysis", url) && return """[{"associatedCMEID":"2026-01-09T10:00:00-CME-001","submissionTime":"2026-01-09T14:00Z","link":"https://x/CMEAnalysis/1/-1","versionId":1,"speed":900.0,"latitude":5.0,"longitude":3.0,"halfAngle":40.0,"time21_5":"2026-01-09T13:00Z","isMostAccurate":true,"featureCode":"LE"}]"""
     occursin("WSAEnlil", url) && return """[{"simulationID":"WSA-ENLIL/1/1","modelCompletionTime":"2026-01-09T15:00Z","estimatedShockArrivalTime":"2026-01-11T15:00Z","isEarthGB":false,"cmeInputs":[{"cmeid":"2026-01-09T10:00:00-CME-001","speed":900.0,"latitude":5.0,"longitude":3.0,"halfAngle":40.0,"time21_5":"2026-01-09T13:00Z"}]}]"""
-    occursin("rtsw_wind", url) && return minutes((t, k) -> """{"time_tag":"$t","active":true,"source":"SOLAR1","proton_speed":$(400 + k % 7),"overall_quality":0}""")
-    occursin("rtsw_mag", url) && return minutes((t, k) -> """{"time_tag":"$t","active":true,"source":"SOLAR1","bt":$(5 + k % 7 / 10),"bx_gsm":4.0,"by_gsm":-2.0,"bz_gsm":$(k % 7 / 10 - 1),"overall_quality":0}""")
-    occursin("epam", url) && return minutes((t, k) -> """{"time_tag":"$t","dsflag_p7":0,"p7":$(0.2 + k % 7 / 100)}""")
+    occursin("rtsw_wind", url) && return samples(:proton_speed, (t, k) -> """{"time_tag":"$t","active":true,"source":"SOLAR1","proton_speed":$(400 + k % 7),"overall_quality":0}""")
+    occursin("rtsw_mag", url) && return samples(:bt, (t, k) -> """{"time_tag":"$t","active":true,"source":"SOLAR1","bt":$(5 + k % 7 / 10),"bx_gsm":4.0,"by_gsm":-2.0,"bz_gsm":$(k % 7 / 10 - 1),"overall_quality":0}""")
+    occursin("epam", url) && return samples(:p7, (t, k) -> """{"time_tag":"$t","dsflag_p7":0,"p7":$(0.2 + k % 7 / 100)}""")
     occursin("kyoto-dst", url) && return "[" * join(["""{"time_tag":"$(DateTime(2026, 1, 9) + Hour(k))","dst":$(-10 - k % 5)}""" for k in 0:35], ",") * "]"
     if occursin("omni2", url)
         year = match(r"(\d{4})\.dat", url)[1]

@@ -10,11 +10,13 @@ include("native/regression.jl")
 include("native/calibration.jl")
 include("native/ranges.jl")
 include("native/chain.jl")
+include("native/verification.jl")
 include("native/station.jl")
 include("native/activity.jl")
 include("native/ground.jl")
 include("native/replay.jl")
 include("native/full_hours.jl")
+include("native/onset_priority.jl")
 include("native/blocks.jl")
 include("native/sensitivity.jl")
 include("native/watches.jl")
@@ -76,7 +78,6 @@ function cli(args)
         subprocess("build_table.jl",args[1],abspath(args[2]))
     elseif length(args)==3 && args[1]=="verify"
         dir = checked_run(args[2])
-        verify_replay_files(dir)
         subprocess("check_package.jl",dir,abspath(args[3]))
     elseif length(args)==4 && args[1]=="sensitivity"
         sensitivity(checked_run(args[2]),Symbol(args[3]),abspath(args[4]))
@@ -87,12 +88,13 @@ function cli(args)
         outage = outage_check(d).passed
         full = full_check(d,abspath(args[3])).passed
         return outage && full
-    elseif length(args)>=6 && args[1] in ("outages","outages-all","full","assess","watches")
+    elseif length(args)>=6 && args[1] in ("outages","outages-all","full","assess","watches","onset-priority")
         stage = args[1]
         outages_only = stage in ("outages","outages-all")
         n = outages_only || stage=="watches" ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
-            error("provide the baseline CSV root for full or assess")
+            error("provide the baseline CSV root for full, assess or onset-priority")
+        stage=="onset-priority" && priority_period(parse(Int,args[3]),parse(Int,args[4]),Symbol(args[6]))
         station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition = replay_options(args[n+1:end])
         d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
                    station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition)
@@ -103,6 +105,10 @@ function cli(args)
         plasma_relaxation && println("Plasma relaxation enabled")
         plasma_partition && println("Seventh-hour plasma partition enabled")
         isnothing(station_model) || println("Station model ",station_model.checksum)
+        if stage=="onset-priority"
+            priority_report(d,abspath(args[7]))
+            return true
+        end
         if stage=="watches"
             watch_rates(d)
             return true
@@ -120,6 +126,7 @@ function cli(args)
             storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
+            storm.jl onset-priority NAME FIRST_YEAR LAST_YEAR VIEW default|recovery BASELINE_ROOT [replay options]
             storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition]
             storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition]
             storm.jl sensitivity NAME MODE BASELINE_ROOT

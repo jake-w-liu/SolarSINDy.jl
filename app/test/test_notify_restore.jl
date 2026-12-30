@@ -20,6 +20,41 @@
     end
 end
 
+@testset "An unchanged poll saves a delivered level after storage recovers" begin
+    for stale in (false, true)
+        mktempdir() do directory
+            path = joinpath(directory, "alert.json")
+            old = joinpath(directory, "previous.json")
+            sent = Any[]
+            poll(level, blind) = maybe_notify!((level=level, stale=blind, reasons=String[]);
+                url="https://example.invalid", state_path=path,
+                post_fn=(u,h,b)->push!(sent, JSON.parse(b)))
+            reset_notify!()
+            try
+                _SEEN_DATA[] = true
+                @test !poll(0, false).fired
+                mv(path, old)
+                mkdir(path)
+                delivered = @test_logs (:warn, r"could not persist alert state") poll(3, stale)
+                @test delivered.fired && length(sent) == 1
+                held = @test_logs poll(3, stale)
+                @test !held.fired && length(sent) == 1
+                mv(path, joinpath(directory, "unavailable"))
+                mv(old, path)
+                @test JSON.parse(read(path, String)).level == 0
+                @test !poll(3, stale).fired
+                saved = JSON.parse(read(path, String))
+                @test saved.level == 3 && saved.stale == stale
+                reset_notify!()
+                @test !poll(3, stale).fired
+                @test length(sent) == 1
+            finally
+                reset_notify!()
+            end
+        end
+    end
+end
+
 @testset "alert restoration waits for complete persisted state" begin
     mktempdir() do directory
         path = joinpath(directory, "alert-state.json")
@@ -64,6 +99,27 @@ end
         finally
             isready(release) || istaskdone(restoring) || put!(release, nothing)
             wait(restoring)
+            reset_notify!()
+        end
+    end
+end
+
+@testset "A transient read error need not discard a saved alert" begin
+    mktempdir() do dir
+        path = joinpath(dir, "state.json")
+        write(path, JSON.json((level=3, stale=false, seen_data=true)))
+        reset_notify!()
+        try
+            calls = Ref(0)
+            function read_once(file, kind)
+                calls[] += 1
+                calls[] == 1 && error("temporary read failure")
+                return read(file, kind)
+            end
+            ctx = @test_logs _load_alert_state!(path; read_fn=read_once)
+            @test calls[] == 2
+            @test ctx.level[] == 3 && ctx.recovery_after[] === nothing
+        finally
             reset_notify!()
         end
     end

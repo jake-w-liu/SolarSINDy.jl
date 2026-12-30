@@ -7,6 +7,148 @@ using Test, Dates, Random
 using SolarSINDy.DstNow
 const N = DstNow
 const PAR = load_parameters(joinpath(@__DIR__, "..", "deploy", "dst_now", "dstnow_parameters.txt"))
+@testset "Reject incomplete or inconsistent station fits before use" begin
+    raw = read(joinpath(@__DIR__, "..", "deploy", "dst_now", "dstnow_parameters.txt"), String)
+    txt = replace(raw, "\r\n" => "\n")
+    mktempdir() do dir
+        file = joinpath(dir, "candidate.txt")
+        function candidate(input)
+            write(file, input)
+            return load_parameters(file)
+        end
+        fit = candidate("# test copy\n\n" * txt)
+        @test fit.stations == PAR.stations && fit.core == PAR.core
+        @test fit.scalar == PAR.scalar && fit.array == PAR.array
+        @test isfinite(N.relative_variance(fit, [1, 2, 3], :sym))
+        for (old, new) in (
+                ("KNY ASP", "KNY KNY"), ("core HON", "core HON HON"),
+                ("matrix lon 1 12", "matrix lon 1 12 0"),
+                ("matrix b_dst 1 60", "matrix b_other 1 60"),
+                ("scalar tau 5", "scalar tau NaN"), ("scalar r0 30", "scalar r0 0"),
+                ("scalar q90_sym 1.621818119", "scalar q90_sym -1"),
+                ("scalar n_sym 364099", "scalar n_sym 0"),
+                ("scalar ridge 0.0003", "scalar ridge -1"),
+                ("scalar yy_dst 2510040.242", "scalar yy_dst 0.001"),
+                ("1 2 3 4 6 9 12 18", "1 1 3 4 6 9 12 18"),
+                ("1 2 4 8\n", "1 4 2 8\n"),
+                ("21.6 27.9 5.6", "Inf 27.9 5.6"),
+                ("21.6 27.9 5.6", "91 27.9 5.6"),
+                ("matrix var_sym", "matrix extra"),
+                ("matrix hour_sd 10 5", "matrix hour_sd 11 5"),
+                ("symmetric A_dst 60", "symmetric A_dst 61"))
+            @test occursin(old, txt)
+            @test_throws ArgumentError candidate(replace(txt, old => new; count=1))
+        end
+        for extra in ("stations X", "core X", "matrix m 0 1", "scalar tau 5", "scalar lon 30",
+                      "matrix m 1 9000000000\n1", "symmetric m 9000000000", "matrix m 1 2\n1 a")
+            @test_throws ArgumentError candidate(txt * "\n" * extra * "\n")
+        end
+        @test_throws ArgumentError candidate(first(txt, first(findfirst("matrix hour_sd", txt)) - 1))
+    end
+end
+
+@testset "Centred spikes and interpolated hours" begin
+    # Directly sort the original neighbours. Suppressing one spike must
+    # never affect the next minute's median.
+    function reference(x, limit)
+        out = copy(x)
+        for i in eachindex(x)
+            usable = sort!(filter(isfinite, x[max(1,i-2):min(end,i+2)]))
+            length(usable) < 3 && continue
+            lo = (length(usable) + 1) ÷ 2
+            hi = length(usable) ÷ 2 + 1
+            middle = (usable[lo] + usable[hi]) / 2
+            abs(x[i] - middle) > limit && (out[i] = NaN)
+        end
+        return out
+    end
+    choices = (NaN, -61., 0., 60., 61.)
+    for row in Iterators.product(ntuple(_ -> choices, 5)...)
+        x = collect(row)
+        @test isequal(N.discard_spikes!(copy(x), 60.), reference(x, 60.))
+    end
+    for x in (Float64[], [NaN], [0., 60.], [0., NaN, 61., 61., 0., 0., 0.])
+        @test isequal(clean_dst4(x), reference(x, 40.))
+        @test isequal(clean_station(x), reference(x, 60.))
+    end
+    @test N.fill_gaps([NaN, -2., NaN, NaN, -8., NaN], 7.) == [-2., -2., -4., -6., -8., -8.]
+    @test N.fill_gaps(fill(NaN, 60), 7.) == fill(7., 60)
+    @test isempty(N.fill_gaps(Float64[], 7.))
+end
+
+@testset "Order, receipt times and gaps in the input feeds" begin
+    t = DateTime(2016, 1, 1)
+    at = t + Hour(3)
+    h = t + Hour(1)
+    q = QuickLookStore()
+    update!(q, at, [t, t, h, at], Any[-7, -7, true, missing])
+    @test length(q.values) == 1 && q.values[t][1] == -7 && N.received_at(q, t) == at
+    original = deepcopy(q)
+    for page in ([t, h, h], [h, t, h])
+        @test_throws ArgumentError update!(q, at + Minute(1), page, [-1., -3., -50.])
+        @test q.values == original.values && q.received == original.received
+    end
+    @test_throws ArgumentError update!(q, at, [h, t], [1, -80])
+    @test q.values == original.values && q.received == original.received
+    update!(q, at + Minute(1), [t, h], [-60, -3])
+    @test q.values[t][1] == -60 && q.values[h][1] == -3
+    update!(q, at, [h, t], [17, 28])
+    @test q.values[t][1] == -60 && q.values[h][1] == -3
+    @test_throws DimensionMismatch update!(q, at, [t], Int[])
+
+    stamps = t .+ Second.([44, 8, 44, 51, 85, 90])
+    data = [2., -250., 2., NaN, -3., -14.]
+    for order in (1:6, 6:-1:1, [6, 1, 5, 2, 4, 3])
+        @test minute_grid(t, t + Second(89), stamps[order], data[order]) == [2., -3.]
+        @test minute_grid(t, t + Second(43), stamps[order], data[order]) == [-250.]
+    end
+    @test_throws ArgumentError minute_grid(t, at, [t, t], [1., -100.])
+    @test_throws DimensionMismatch minute_grid(t, at, [t, h], [1.])
+    @test_throws ArgumentError minute_grid(t, t - Millisecond(1), DateTime[], Float64[])
+    @test_throws ArgumentError minute_grid(t + Second(1), at, [h], [1.])
+    @test all(isnan, minute_grid(t, h, [t, h, missing], Any[true, missing, 7]))
+    @test minute_grid(t, t, [t, h, h], [5., -11., 40.]) == [5.]
+
+    # A separate plasma packet may have the same clock as the field packet.
+    samples = [t, t, t + Minute(15), t + Minute(15) + Millisecond(1), t + Day(5)]
+    v = [400., NaN, NaN, NaN, NaN]
+    density = [5., NaN, 8., 8., 8.]
+    bz = [NaN, -10., -12., -50., -80.]
+    w = wind_arrivals(t, samples, v, density, bz; distance=1.44e6)
+    @test w[1] == [60., 75.]
+    @test w[2] ≈ [4., 4.8]
+    @test w[3][1] ≈ sqrt(1.6726e-6 * 1.16 * 5.) * 400 && isnan(w[3][2])
+    @test isequal(w, wind_arrivals(t, reverse(samples), reverse(v), reverse(density), reverse(bz); distance=1.44e6))
+    @test wind_arrivals(t, samples, v, density, bz; asof=t)[2] == [4.]
+    for (speed, dens, field) in (([400., 700.], [5., 5.], [-1., -1.]),
+                                 ([400., 400.], [5., 7.], [-1., -1.]),
+                                 ([400., 400.], [5., 5.], [-1., -4.]))
+        @test_throws ArgumentError wind_arrivals(t, [t, t], speed, dens, field)
+    end
+    @test_throws DimensionMismatch wind_arrivals(t, [t], [300., 200.], [1.], [-20.])
+    for d in (NaN, Inf, -1., 0., true)
+        @test_throws ArgumentError wind_arrivals(t, [t], [400.], [5.], [-20.]; distance=d)
+    end
+end
+
+@testset "The numerical interface keeps each hour once at the latest visible receipt" begin
+    state(h, v, a) = N.State(PAR, 360, String[], Vector{Float64}[], nothing, h, v, a)
+    for order in (1:6, 6:-1:1, [5, 4, 1, 3, 2, 6])
+        h = [1, 1, 1, 1, 1, 1]
+        v = [-14., -230., -80., -81., -14., 999.]
+        age = [160., 140., 110., 110., 160., 360.]
+        s = state(h[order], v[order], age[order])
+        @test s.newest == 2 && s.ref[2] == -14. && isempty(s.young)
+    end
+    @test_throws ArgumentError state([1, 1], [-230., -14.], [140., 140.])
+    @test_throws DimensionMismatch state([1, 1], [-14.], [160., 140.])
+    @test_throws ArgumentError nowcast(PAR, Inf, String[], Vector{Float64}[], nothing, Int[], Float64[], Float64[])
+    s = state([0, 1, 1, 1, 1], [-2., -12., -20., -20., -45.], [300., 80., 100., 100., 301.])
+    @test s.ref[1] == -2 && s.young == [(2, -20., 100.)]
+    s = state([0, 1, 1, 1, 1], Any[-2., true, NaN, missing, -5.], [300., 300., 160., 90., 301.])
+    @test s.newest == 1 && isnan(s.ref[2]) && isempty(s.young)
+end
+
 const T0 = DateTime(2030, 3, 1)
 const CORE = PAR.core
 lat(s) = PAR.glat[findfirst(==(s), PAR.stations)]
@@ -40,6 +182,25 @@ const NOW_Q = 26 * 1440 + 13 * 60 + 25.5           # day 26, 13:25:30
 const NOW_S = 26 * 1440 + 12 * 60 + 40.5           # in the main phase of the storm
 
 @testset "DstNow" begin
+    @testset "Discarded days cannot change a station estimate" begin
+        t = floor(Int, NOW_S)
+        observations, store, _ = world(t; D=STORM)
+        issue_time = T0 + Minute(t)
+        base = nowcast(PAR, issue_time, T0, observations, store)
+        @test base.status == "ok"
+        for days in (20, 100)
+            padded = Dict(s => [fill(NaN, days * 1440); x] for (s, x) in observations)
+            r = nowcast(PAR, issue_time, T0 - Day(days), padded, store)
+            @test r.status == base.status
+            @test r.hour == base.hour + 24days
+            @test r.minutes == base.minutes .+ 1440days
+            @test isequal(r.index_dst, base.index_dst)
+            @test isequal(r.index_sym, base.index_sym)
+            @test isequal(r.last, base.last)
+            @test isequal(r.running, base.running)
+            @test r.sd_sym == base.sd_sym && r.half90_sym == base.half90_sym
+        end
+    end
     @testset "small tools, by hand" begin
         @test N.nanmedian([3.0, NaN, 1.0, 10.0]) == 3.0
         @test N.nanmedian([4.0, 1.0, 3.0, 2.0]) == 2.5

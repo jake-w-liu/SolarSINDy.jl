@@ -375,9 +375,19 @@ Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer;
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                   ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false)
+    return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition))
+end
+
+# Return the level used to build level_minus_dst, before the display
+# cap. Both entry points use a single preparation and forecast.
+function forecast_and_level(m::StormModel,h::StormHistory,issue::Integer;
+                            known::KnownUntil=known_at(issue),widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
+                            wind_run::WindRun=WindRun(m.equation,h),workspace::Workspace=Workspace(),kwargs...)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known; fitted_inputs=!isempty(m.corrections))
     predict_wind!(workspace, m, s)
-    return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response, ground_model, index_gap, plasma_partition)
+    f = complete_forecast(m,h,wind_run,s,widths,workspace;kwargs...)
+    return f,s.level
 end
 
 const CURRENT_LIMIT_MINUTES = 6 * 60
@@ -397,19 +407,22 @@ All remaining keywords go to `forecast` when a forecast can be issued.
 """
 function forecast_if_current(m::StormModel, h::StormHistory, issue::Integer;
                              known::KnownUntil=known_at(issue), kwargs...)
+    current_inputs(h,issue,known) || return nothing
+    # The quiet-level fit also needs older observations inside the original limits.
+    return forecast(m,h,Int(issue);known,kwargs...)
+end
+
+function current_inputs(h::StormHistory, issue::Integer, known::KnownUntil)
     0 <= issue <= typemax(Int) || throw(ArgumentError("issue must be a nonnegative minute"))
     check_history_shape(h)
     t = Int(issue)
     k = newest_known(h, known, t)
     earliest = t - CURRENT_LIMIT_MINUTES
     # The missing-bin marker is zero, which might itself lie in the last six hours.
-    usable = (k.field != NO_DATA && STEP_MINUTES * k.field >= earliest) ||
+    return (k.field != NO_DATA && STEP_MINUTES * k.field >= earliest) ||
              (k.hour != NO_HOUR && 60 * (k.hour + 1) >= earliest) ||
              (k.index != NO_DATA && STEP_MINUTES * k.index >= earliest &&
               isfinite(storm_level(h,k).level))
-    usable || return nothing
-    # The quiet-level fit also needs older observations inside the original limits.
-    return forecast(m, h, t; known, kwargs...)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."

@@ -342,9 +342,9 @@ function api_handler(path::AbstractString, query::AbstractString, log_path::Abst
         end
         return json_response(build_history(get_log(log_path), hours))
     elseif path == "/api/alerts"
-        df = get_log(log_path)
+        df = _alert_log(log_path)
         snap = swpc_snapshot_cached_or_refresh()
-        status = build_status(df)
+        status = _alert_status(df)
         # An active outage sentinel forces the stale/unknown flag and adds an explicit reason, so a
         # dead or unloaded daemon (which the live layers cannot report) is not read as "quiet".
         # `compose_alert_state` is the same rule the webhook loop delivers on, so the endpoint and
@@ -427,13 +427,13 @@ function make_handler(log_path::AbstractString)
                 # healthy deployment while the daemon was failing to issue, and the six-cycle
                 # issuance dead-man reads exactly this field.
                 readable = !ok || log_parse_state(log_path).readable
-                cycle_complete = ok && readable && _valid_live_cycle(cycle)
                 superseded = ok ? try
                     serving_cycle(get_log(log_path)).superseded
                 catch e
                     e isa InterruptException && rethrow()
                     nothing
                 end : nothing
+                cycle_complete = ok && readable && superseded !== true && _valid_live_cycle(cycle)
                 cycle_state = ok && nrow(cycle) > 0 ? _cycle_staleness(cycle) : nothing
                 cycle_stale = cycle_state !== nothing && (
                     cycle_state.stale || cycle_state.expired || cycle_state.invalid_future

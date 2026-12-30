@@ -1181,6 +1181,57 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         end
     end
 
+    @eval @testset "Repeated fields must describe the same served forecast" begin
+        issue = now(UTC) - Minute(10)
+        function fixture(t)
+            rows = live_cycle_fixture(t; served_model=CURRENT_OPERATIONAL_SERVED_MODEL_VERSION,
+                superlearner_status="ok", observations=-125., served_pred=-140.,
+                served_lo=-155., served_hi=-125., superlearner_pred=-140.)
+            rows.superlearner_ci05_nt = copy(rows.served_pred_dst_ci05_nt)
+            rows.superlearner_ci95_nt = copy(rows.served_pred_dst_ci95_nt)
+            rows.sub_hourly_pred_dst_nt = copy(rows.served_pred_dst_nt)
+            rows.sub_hourly_pred_dst_ci05_nt = copy(rows.served_pred_dst_ci05_nt)
+            rows.sub_hourly_pred_dst_ci95_nt = copy(rows.served_pred_dst_ci95_nt)
+            return rows
+        end
+        current = fixture(issue)
+        @test _valid_live_cycle(current) && nrow(verified_rows(current)) == 4
+        for col in (:superlearner_pred_dst_nt, :superlearner_ci05_nt, :superlearner_ci95_nt,
+                    :sub_hourly_pred_dst_nt, :sub_hourly_pred_dst_ci05_nt, :sub_hourly_pred_dst_ci95_nt)
+            inconsistent = copy(current)
+            inconsistent[1, col] -= 1.
+            @test !_valid_live_cycle(inconsistent)
+            @test nrow(verified_rows(inconsistent)) == 3
+        end
+        changed = copy(current)
+        changed.served_pred_dst_nt .= -10.
+        changed.served_pred_dst_ci05_nt .= -20.
+        changed.served_pred_dst_ci95_nt .= 0.
+        @test !build_status(changed).available && !build_forecast(changed).available
+        previous = fixture(issue - Hour(1))
+        status = build_status(vcat(previous, changed))
+        @test status.available && status.superseded_cycle_incomplete && status.threat.level == 3
+        @test status.forecast_issue_utc == jdt(issue - Hour(1))
+        @test status.calibration.n_verified == 4
+    end
+
+    @eval @testset "Fallback rows also check the sub-hourly forecast when recorded" begin
+        for status in ("fallback:deployment_absent", nothing)
+            rows = live_cycle_fixture(now(UTC) - Minute(10);
+                served_model=STACK_OPERATIONAL_SERVED_MODEL_VERSION, superlearner_status=status)
+            @test _valid_live_cycle(rows)
+            rows.sub_hourly_pred_dst_nt = copy(rows.served_pred_dst_nt)
+            rows.sub_hourly_pred_dst_ci05_nt = copy(rows.served_pred_dst_ci05_nt)
+            rows.sub_hourly_pred_dst_ci95_nt = copy(rows.served_pred_dst_ci95_nt)
+            @test _valid_live_cycle(rows)
+            for col in (:sub_hourly_pred_dst_nt, :sub_hourly_pred_dst_ci05_nt, :sub_hourly_pred_dst_ci95_nt)
+                bad = copy(rows)
+                bad[1, col] -= 1.
+                @test !_valid_live_cycle(bad)
+            end
+        end
+    end
+
     @eval @testset "a per-row-coherent cycle is served; an incoherent one is not" begin
         issue = now(UTC) - Minute(10)
         mixed_labels = [CURRENT_OPERATIONAL_SERVED_MODEL_VERSION, CURRENT_OPERATIONAL_SERVED_MODEL_VERSION,
@@ -3771,6 +3822,277 @@ esac
         @test r.fired == true && r.kind == "restored"         # fresh quiet cycle -> restored notice
         @test length(calls) == 2 && occursin("restored", lowercase(calls[end].text))
         @test _LAST_ALERT_STALE[] == false && _LAST_ALERT_LEVEL[] == 0
+        reset_notify!()
+    end
+
+    @eval @testset "Changing a locked warning at the same decision time cannot clear it" begin
+        mktempdir() do dir
+            reset_notify!()
+            path = joinpath(dir, "log.csv")
+            state = joinpath(dir, "state.json")
+            sent = Any[]
+            poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
+                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing, dbdt_fn=()->nothing)
+            issue = now(UTC) - Minute(10)
+            quiet(t) = live_cycle_fixture(t; served_pred=-10., served_lo=-20., served_hi=0.)
+            write_cycle_csv(path, quiet(issue - Hour(1)))
+            @test !poll().result.fired
+            watch = quiet(issue)
+            watch.served_pred_dst_ci05_nt[3] = -140.
+            write_cycle_csv(path, watch)
+            @test poll().result.kind == "elevated"
+            reset_notify!()
+            write_cycle_csv(path, quiet(issue))
+            @test poll().result.kind == "stale_onset"
+            @test !poll().result.fired
+            write_cycle_csv(path, quiet(issue + Second(1)))
+            @test poll().result.kind == "restored"
+            @test [p.kind for p in sent] == ["elevated", "stale_onset", "restored"]
+            reset_notify!()
+        end
+    end
+
+    @eval @testset "A single horizon can regress without moving the newest issue time" begin
+        mktempdir() do dir
+            reset_notify!()
+            path = joinpath(dir, "log.csv")
+            state = joinpath(dir, "state.json")
+            sent = Any[]
+            poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
+                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing, dbdt_fn=()->nothing)
+            hour = floor(now(UTC) - Hour(1), Hour)
+            last_issue = hour + Minute(20)
+            first_issue = last_issue - Minute(1)
+            product(t, x) = live_cycle_fixture(t; vintage=hour, anchor_time=hour - Hour(1),
+                served_pred=x, served_lo=x-8., served_hi=x+8.)
+            function log_cycle(t, x)
+                f = product(last_issue, -10.)
+                f[3, :] = product(t, x)[3, :]
+                write_cycle_csv(path, f[[4, 2, 1, 3], :])
+                @test build_status(get_log(path)).forecast_issue_utc == jdt(last_issue)
+            end
+            log_cycle(first_issue - Minute(1), -10.)
+            @test !poll().result.fired
+            log_cycle(first_issue, -140.)
+            @test poll().result.kind == "elevated"
+            reset_notify!()
+            log_cycle(first_issue - Millisecond(1), -10.)
+            @test poll().result.kind == "stale_onset"
+            @test !poll().result.fired
+            log_cycle(first_issue + Millisecond(1), -10.)
+            @test poll().result.kind == "restored"
+            @test [p.kind for p in sent] == ["elevated", "stale_onset", "restored"]
+            reset_notify!()
+        end
+    end
+
+    @eval @testset "Unreadable alert history cannot authorize an old quiet recovery" begin
+        for empty_first in (false, true)
+            mktempdir() do dir
+                reset_notify!()
+                path = joinpath(dir, "log.csv")
+                state = joinpath(dir, "state.json")
+                sent = Any[]
+                post = (u,h,b)->push!(sent, JSON.parse(b))
+                poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
+                    post_fn=post, snapshot_fn=()->nothing, dbdt_fn=()->nothing)
+                old = live_cycle_fixture(now(UTC) - Hour(1);
+                    served_pred=-10., served_lo=-20., served_hi=0.)
+                write(state, "{")
+                empty_first ? write_empty_log(path) : write_cycle_csv(path, old)
+                first = @test_logs (:warn, r"could not load persisted alert state") poll()
+                @test !first.result.fired && first.state.stale
+                after = parse_dt(JSON.parse(read(state, String)).recovery_after_utc)
+                @test after isa DateTime
+                reset_notify!()
+                write_cycle_csv(path, old)
+                again = poll()
+                @test !again.result.fired && again.state.stale && isempty(sent)
+                issue = after + Hour(1)
+                quiet = compute_alert_state((available=true, forecast_issue_utc=jdt(issue),
+                    threat=(level=0, watch=false)), nothing, nothing)
+                restored = maybe_notify!(quiet; url="https://example.invalid", state_path=state,
+                    post_fn=post, reference=issue + Minute(1))
+                @test restored.kind == "restored" && !restored.stale
+                @test only(sent).kind == "restored"
+                @test JSON.parse(read(state, String)).recovery_after_utc === nothing
+                reset_notify!()
+            end
+        end
+    end
+
+    @eval @testset "An earlier issue in the same hour cannot clear a delivered warning" begin
+        mktempdir() do dir
+            reset_notify!()
+            path = joinpath(dir, "log.csv")
+            state = joinpath(dir, "state.json")
+            sent = Any[]
+            poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
+                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing, dbdt_fn=()->nothing)
+            issue = floor(now(UTC) - Hour(1), Hour) + Minute(20) + Millisecond(731)
+            product(t, x) = live_cycle_fixture(t; served_pred=x, served_lo=x-8., served_hi=x+8.)
+            write_cycle_csv(path, product(issue - Minute(4), -10.))
+            @test !poll().result.fired
+            write_cycle_csv(path, product(issue, -140.))
+            @test poll().result.kind == "elevated"
+            @test JSON.parse(read(state, String)).latest_issue_utc == jdt(issue)
+            reset_notify!()
+            write_cycle_csv(path, product(issue - Millisecond(1), -10.))
+            @test poll().result.kind == "stale_onset"
+            @test !poll().result.fired
+            write_cycle_csv(path, product(issue, -140.))
+            @test poll().result.kind == "restored"
+            write_cycle_csv(path, product(issue + Millisecond(1), -10.))
+            @test poll().result.kind == "allclear"
+            @test [p.kind for p in sent] == ["elevated", "stale_onset", "restored", "allclear"]
+            reset_notify!()
+        end
+    end
+
+    @eval @testset "A log rollback cannot clear a more recent Dst alert" begin
+        mktempdir() do dir
+            reset_notify!()
+            path = joinpath(dir, "log.csv")
+            state = joinpath(dir, "state.json")
+            sent = Any[]
+            poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
+                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing,
+                dbdt_fn=()->nothing)
+            issue = now(UTC) - Minute(10)
+            old = live_cycle_fixture(issue - Hour(2); served_pred=-10., served_lo=-20., served_hi=0.)
+            storm(t) = live_cycle_fixture(t; served_pred=-140., served_lo=-155., served_hi=-125.)
+            write_cycle_csv(path, old)
+            @test !poll().result.fired
+            write_cycle_csv(path, storm(issue - Hour(1)))
+            @test poll().result.kind == "elevated"
+            write_cycle_csv(path, storm(issue))
+            @test !poll().result.fired
+            @test JSON.parse(read(state, String)).latest_issue_hour_utc == jdt(floor(issue, Hour))
+            reset_notify!()
+            write_cycle_csv(path, old)
+            damaged = poll()
+            @test damaged.result.kind == "stale_onset" && damaged.state.stale
+            @test any(occursin("earlier issue hour", reason) for reason in damaged.state.reasons)
+            reset_notify!()
+            @test !poll().result.fired
+            write_cycle_csv(path, storm(issue))
+            @test poll().result.kind == "restored"
+            @test [p.kind for p in sent] == ["elevated", "stale_onset", "restored"]
+            @test sent[end].level == 3
+            reset_notify!()
+        end
+    end
+
+    @eval @testset "An undated append cannot hide a broken update" begin
+        mktempdir() do dir
+            reset_notify!()
+            path = joinpath(dir, "log.csv")
+            state = joinpath(dir, "state.json")
+            sent = Any[]
+            poll(level) = notify_cycle!(path; url="https://example.invalid", state_path=state,
+                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing,
+                dbdt_fn=()->(available=true, current_tier=(level=level, label="mock"), current_dbdt=3.))
+            health() = JSON.parse(String(make_handler(path)(HTTP.Request("GET", "/api/health")).body))
+            issue = now(UTC) - Minute(10)
+            quiet(t) = live_cycle_fixture(t; served_pred=-10., served_lo=-20., served_hi=0.)
+            old = quiet(issue - Hour(1))
+            write_cycle_csv(path, old)
+            @test !poll(0).result.fired
+            @test poll(3).result.kind == "elevated"
+            broken = quiet(issue)
+            broken.issue_time_utc_dt = fill(missing, nrow(broken))
+            write_cycle_csv(path, vcat(old, broken))
+            fc = build_forecast(get_log(path))
+            @test fc.available && fc.superseded_cycle_incomplete
+            interrupted = health()
+            @test interrupted.status == "incomplete" && !interrupted.cycle_complete
+            @test poll(0).result.kind == "stale_onset"
+            # An older undated fragment must not prevent a later clean issue.
+            write_cycle_csv(path, vcat(old, broken, quiet(issue)))
+            @test health().cycle_complete
+            @test poll(0).result.kind == "restored"
+            @test [p.kind for p in sent] == ["elevated", "stale_onset", "restored"]
+            reset_notify!()
+        end
+    end
+
+    @eval @testset "An earlier quiet forecast cannot clear an alert during a partial update" begin
+        mktempdir() do dir
+            reset_notify!()
+            path = joinpath(dir, "log.csv")
+            state = joinpath(dir, "state.json")
+            sent = Any[]
+            function poll(level)
+                ground = level === nothing ? nothing :
+                    (available=true, current_tier=(level=level, label="mock"), current_dbdt=3.)
+                notify_cycle!(path; url="https://example.invalid", state_path=state,
+                    post_fn=(u,h,b)->push!(sent, JSON.parse(b)),
+                    snapshot_fn=()->nothing, dbdt_fn=()->ground)
+            end
+            issue = now(UTC) - Minute(10)
+            quiet(t) = live_cycle_fixture(t; served_pred=-10., served_lo=-20., served_hi=0.)
+            old, current = quiet(issue - Hour(1)), quiet(issue)
+            write_cycle_csv(path, old)
+            @test !poll(0).result.fired
+            write_cycle_csv(path, vcat(old, current[1:2, :]))
+            @test !poll(0).result.fired
+            @test poll(3).result.kind == "elevated"
+            @test !poll(nothing).result.fired
+            @test build_forecast(get_log(path)).superseded_cycle_incomplete
+            blind = poll(0)
+            @test blind.state.stale && blind.result.kind == "stale_onset"
+            @test !occursin("all clear", lowercase(sent[end].text))
+            reset_notify!()
+            @test !poll(0).result.fired
+            @test poll(4).result.kind == "stale_escalation"
+            write_cycle_csv(path, vcat(old, current))
+            @test poll(0).result.kind == "restored"
+            @test [p.kind for p in sent] == ["elevated", "stale_onset", "stale_escalation", "restored"]
+            reset_notify!()
+        end
+    end
+
+    @eval @testset "A cached forecast cannot clear an alert through a log outage" begin
+        for problem in (:rotation, :malformed), restart in (false, true)
+            reset_notify!()
+            mktempdir() do dir
+                path = joinpath(dir, "forecasts.csv")
+                state = joinpath(dir, "alert.json")
+                sent = Any[]
+                function poll(level)
+                    ground = (available=true, current_tier=(level=level, label="mock"), current_dbdt=2.0)
+                    notify_cycle!(path; url="https://example.invalid", state_path=state,
+                        post_fn=(u,h,b)->push!(sent, JSON.parse(b)),
+                        snapshot_fn=()->nothing, dbdt_fn=()->ground)
+                end
+                fresh = live_cycle_fixture(now(UTC) - Minute(15);
+                    served_model=CURRENT_OPERATIONAL_SERVED_MODEL_VERSION, superlearner_status="ok",
+                    served_pred=-10., served_lo=-20., served_hi=0.)
+                write_cycle_csv(path, fresh)
+                @test !poll(0).result.fired
+                @test poll(3).result.kind == "elevated"
+                if problem == :rotation
+                    mv(path, path * ".old")
+                else
+                    write(path, "issue_time_utc,target_time_utc\n\"unterminated,2016-04-10T00:00:00\n")
+                end
+                if restart
+                    reset_notify!()
+                    _LOG_CACHE[] = nothing
+                    _LOG_PARSE_FAILURE[] = nothing
+                end
+                blind = poll(0)
+                @test blind.state.stale && blind.result.kind == "stale_onset"
+                @test !poll(0).result.fired
+                @test !build_status(_alert_log(path)).available
+                if !restart
+                    @test build_forecast(get_log(path)).available
+                end
+                write_cycle_csv(path, fresh)
+                @test poll(0).result.kind == "restored"
+                @test [x.kind for x in sent] == ["elevated", "stale_onset", "restored"]
+            end
+        end
         reset_notify!()
     end
 

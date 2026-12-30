@@ -30,7 +30,7 @@ includes the input hashes, run settings and SHA-256 checksums of the outputs.
 | `tables` | Four pairs of CSV files of windows and CMEs. Row numbers begin at one. Times are hours since 1 January 2000 UTC. |
 | `fit` | A research fit of version 2.1 in `research_only.toml`. It has no annual approval. |
 | `score` | Annual predictions on all eligible windows from 2023 and paired skill comparisons with 27-day block intervals. |
-| `historical-score` | The same corrected data with the original numerical treatment of constant predictors in the comparison regression. |
+| `historical-score` | Reproduce the earlier window cutoffs and treatment of constant predictors in the comparison regression. |
 | `refit` | `candidate.toml` only after data, fit, physical, previous-year and file checks pass. A failure exits unsuccessfully. |
 | `all` | Tables, annual refit and scores together. |
 
@@ -49,8 +49,18 @@ well as coefficients.
 Every fit here uses the corrected cone bounds, ACE averages and field exclusions. A predictor
 that never varies in a training group is omitted from the comparison regression. Dividing a
 rounding error by the old scale floor of 10⁻⁹ could otherwise shift a prediction at a different
-lead time. The historical branch is for reproduction. The deployed storm model has no such
-standardization step.
+lead time. The deployed storm model has no such standardization step.
+
+`historical-score` preserves earlier input conventions for reproduction only. At a time
+between [five-minute OMNI timestamps](https://omniweb.gsfc.nasa.gov/html/omni_min_data.html)
+it could include measurements from the unfinished interval. It also used a small time offset
+at the Dst boundary. All current fits and scores require the entire OMNI interval to have
+ended by issue and allow an additional hour after an hourly Dst interval ends. These checks
+affect the inputs to the fit. The SYM-H outcome windows are unchanged.
+
+For daily ACE files, the historical branch also retains the original component-by-component
+means and limits. A magnitude computed that way could combine three disjoint sets of minutes.
+Current fits require 20 minutes with all three valid magnetic components in the same hour.
 
 ### Replay the service record
 
@@ -585,9 +595,10 @@ and the change is only 0.03 of its standard error.
 
 - **The real-time field had a wrong direction in 17 periods.** The section above gives the numbers.
 - **Values stand in that were not public at the time.** Where hours of ACE are missing, the values of the OMNI set in
-  steps of five minutes take their place. They were measured before the time of issue but published weeks later. This
-  concerns 10.5 % of the `random`, 8.3 % of the `catalogue`, 8.6 % of the `realtime` and 10.3 % of the `daily` times of
-  issue. The service has other spacecraft for such hours.
+  steps of five minutes take their place. Publication followed weeks later. At the earlier window cutoffs this
+  affected 10.5 % of the `random`, 8.3 % of the `catalogue`, 8.6 % of the `realtime` and 10.3 % of the `daily`
+  issue times. Some of the five-minute averages also extended past issue. Current fits use only completed
+  intervals. The service has other spacecraft for such hours.
 - **Dst is the later, corrected one.** The service reads the first published values, which can differ from it.
 - **The catalogue changes without notice.** The mark for the most accurate analysis and the code of the measured feature
   can change without a new time of filing. Between a copy of July 2026 and one of December 2026 the code had changed in

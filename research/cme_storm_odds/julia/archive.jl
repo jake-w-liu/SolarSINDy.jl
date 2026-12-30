@@ -23,12 +23,13 @@ function lastmean(x)
 end
 const NO_FILE = "# the source has no file for this time"
 const COLUMNS = (epam=(10, (15,), (:ions,)), swepam=(7, (9,), (:speed,)), mag=(7, (9,10,11), (:by,:bz,:bt)))
-ace(path,kind,d,daily) = open(io->ace_rows(io,path,kind,d,daily),path)
-function ace_rows(io,path,kind,d,daily)
+ace(path,kind,d,daily;historical=false) = open(io->ace_rows(io,path,kind,d,daily;historical),path)
+function ace_rows(io,path,kind,d,daily;historical=false)
     status, cols, names = COLUMNS[kind]
     daily && kind == :mag && (cols = (8,9,10))
     rate = daily ? (kind == :epam ? 12 : 60) : 1
     n = 24 * (daily ? rate : daysinmonth(d))
+    lo,hi = kind==:mag ? C.PHYSICAL.bz : kind==:swepam ? C.PHYSICAL.wind_speed : C.PHYSICAL.ion_flux
     values = fill(NaN,n,length(cols))
     seen = falses(n)
     made = DateTime(d+Day(1))
@@ -59,6 +60,9 @@ function ace_rows(io,path,kind,d,daily)
         for (j,col) in pairs(cols)
             v = parse(Float64,a[col])
             isfinite(v) || error("nonfinite ACE value in $path")
+            if daily && !historical
+                lo<=v<=hi && (!C.is_fill(v) || (kind==:swepam && v==999)) || continue
+            end
             a[status]=="0" && v >= (kind==:epam ? 0 : -899.9) && (values[i,j]=v)
         end
     end
@@ -68,10 +72,21 @@ function ace_rows(io,path,kind,d,daily)
     end
     whole = clamp(fld(Dates.value(made-DateTime(d)),3600000),0,24)
     i >= rate*whole && i>0 || error("truncated ACE day $path")
-    avg = [[validmean(@view(values[h*rate+1:(h+1)*rate,j]); minimum=rate÷3) for h in 0:23] for j in eachindex(cols)]
+    averages() = [[validmean(@view(values[h*rate+1:(h+1)*rate,j]); minimum=rate÷3) for h in 0:23] for j in eachindex(cols)]
+    avg = averages()
     if kind == :mag
+        # Keep the individual components for southward field and diagnostics.
+        # The vector magnitude requires 20 complete, simultaneous minutes.
         bx,by,bz = avg
-        return (;by,bz,bt=sqrt.(bx.^2 .+ by.^2 .+ bz.^2))
+        if !historical
+            for v in eachrow(values)
+                hypot(v...)<=C.PHYSICAL.field[2] || fill!(v,NaN)
+            end
+            bx,vy,vz = averages()
+        else
+            vy,vz = by,bz
+        end
+        return (;by,bz,bt=sqrt.(bx.^2 .+ vy.^2 .+ vz.^2))
     end
     NamedTuple{names}(Tuple(avg))
 end
@@ -124,7 +139,7 @@ function series(parts,first,rate)
     NamedTuple{keys(parts[1])}(Tuple(Series(hours(first),rate,reduce(vcat,[x[k] for x in parts])) for k in keys(parts[1])))
 end
 months(first,stop) = first:Month(1):stop-Month(1)
-function measurements(raw,stop)
+function measurements(raw,stop;historical=false)
     last = year(stop-Day(1))
     hourly = series([omni(joinpath(raw,"omni","omni2_$y.dat"),y,false) for y in 2009:last],Date(2009),1)
     five = series([omni(joinpath(raw,"omni","omni_5min$y.asc"),y,true) for y in 2010:last],FIRST,12)
@@ -132,7 +147,7 @@ function measurements(raw,stop)
     for kind in keys(COLUMNS)
         parts = [ace(acepath(raw,kind,d,false),kind,d,false) for d in months(FIRST,min(stop,CHANGE))]
         for d in CHANGE:Day(1):stop-Day(1)
-            push!(parts,ace(acepath(raw,kind,d,true),kind,d,true))
+            push!(parts,ace(acepath(raw,kind,d,true),kind,d,true;historical))
         end
         ac = merge(ac,series(parts,FIRST,1))
     end

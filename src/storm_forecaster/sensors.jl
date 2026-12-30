@@ -55,11 +55,22 @@ end
 "Empty records for `minutes` minutes."
 SensorRecords(minutes::Integer) = SensorRecords((fill(NaN, minutes) for _ in 1:7)..., (fill(false, minutes) for _ in 1:3)...)
 
+# A caller can resize any column after construction. Catch this before
+# accepting measurements or partly overwriting an existing minute.
+function check_sensor_shape(r::SensorRecords, minutes::Integer=length(r.bx))
+    all(i -> length(getfield(r, i)) == minutes, 1:fieldcount(SensorRecords)) ||
+        throw(DimensionMismatch("the one-minute series differ in length"))
+    return nothing
+end
+
 "Marks the values that have not changed at all for `REPEATED_VALUES` minutes or longer: the sensor or the feed hangs."
-function repeated(a::Vector{Float64}, c::Vector{Float64})
+function repeated(a::Vector{Float64}, c::Vector{Float64}, present=nothing)
     out = falses(length(a)); run = 1
     for m in 2:length(a)
-        run = isfinite(a[m]) && a[m] == a[m-1] && c[m] == c[m-1] ? run + 1 : 1
+        # An absent reading can neither confirm a stuck sensor nor
+        # extend its run into the first measurement after a gap.
+        available = isnothing(present) || (present[m-1] && present[m])
+        run = available && isfinite(a[m]) && a[m] == a[m-1] && c[m] == c[m-1] ? run + 1 : 1
         run >= REPEATED_VALUES && (out[m] = true)
     end
     return out
@@ -67,6 +78,7 @@ end
 
 "Minutes whose magnetic field can be used."
 function usable_field(r::SensorRecords)
+    check_sensor_shape(r)
     hanging = repeated(r.bz, r.b)
     # A vector mean can be shorter than the mean magnitude. Apply
     # the existing 5% plus 1 nT allowance to its length before the ACE
@@ -83,15 +95,19 @@ Minutes whose plasma values can be used, from the flags, the possible values and
 `temperature_scale` is the temperature that the sensor usually shows in units of the one that ACE shows at the same time.
 """
 function usable_plasma(r::SensorRecords; temperature_scale::Real=1.0)
+    check_sensor_shape(r)
     isfinite(temperature_scale) && temperature_scale > 0 ||
         throw(ArgumentError("temperature_scale must be finite and positive"))
-    out = falses(length(r.v)); hanging = repeated(r.v, r.n); sent = 0; flagged = 0; slow = 0; hot = 0
-    possible = [r.plasma_good[m] && !hanging[m] && 200 <= r.v[m] <= 4000 && 0 < r.n[m] <= 500 && 1e3 <= r.t[m] <= 1e9 for m in eachindex(r.v)]
+    out = falses(length(r.v)); hanging = repeated(r.v, r.n, r.plasma_sent); sent = 0; flagged = 0; slow = 0; hot = 0
+    possible = [r.plasma_sent[m] && r.plasma_good[m] && !hanging[m] && 200 <= r.v[m] <= 4000 && 0 < r.n[m] <= 500 && 1e3 <= r.t[m] <= 1e9 for m in eachindex(r.v)]
     is_slow(m) = possible[m] && r.v[m] < SLOW_READING_KM_S
     hotter(m, times) = r.t[m] > times * temperature_scale * usual_temperature(r.v[m]); is_hot(m) = is_slow(m) && hotter(m, HOT_READING)
+    # A missing speed cannot vouch for another record. The
+    # real-time replay treats it as a failed report too.
+    failed(i) = !r.plasma_good[i] || !isfinite(r.v[i])
     for m in eachindex(r.v), (i, sign) in ((m - FLAG_WINDOW_MIN, -1), (m, 1))              # one minute leaves the hour, one enters it
         i >= 1 || continue
-        sent += sign * r.plasma_sent[i]; flagged += sign * (r.plasma_sent[i] && !r.plasma_good[i]); slow += sign * is_slow(i); hot += sign * is_hot(i)
+        sent += sign * r.plasma_sent[i]; flagged += sign * (r.plasma_sent[i] && failed(i)); slow += sign * is_slow(i); hot += sign * is_hot(i)
         i == m && (out[m] = possible[m] && flagged <= LARGEST_FLAGGED_SHARE * sent && !(2hot > slow && is_slow(m)) && !(r.v[m] < 500 && hotter(m, IMPOSSIBLY_HOT_READING)))
     end
     return out
@@ -283,27 +299,41 @@ function field_turns(first, second)
         throw(DimensionMismatch("the spacecraft fields differ in length"))
     out = fill(NaN, length(first.bz))
     product = 0.0im; size_a = 0.0; size_b = 0.0; count = 0
+    nonzero_a = nonzero_b = 0
     for j in eachindex(out)
-        for (i, sign) in ((j, 1), (j - TURN_WINDOW_BINS, -1))            # one bin enters the day, one leaves it
+        for (i, sign) in ((j - TURN_WINDOW_BINS, -1), (j, 1))            # one bin enters the day, one leaves it
             i >= 1 || continue
             a = complex(first.bz[i], first.by[i])
             b = complex(second.bz[i], second.by[i])
             isfinite(a) && isfinite(b) || continue
             product += sign * b * conj(a); size_a += sign * abs2(a); size_b += sign * abs2(b); count += sign
+            nonzero_a += sign * !iszero(a)
+            nonzero_b += sign * !iszero(b)
+            # Clear residuals when the last nonzero vector leaves,
+            # before a weak new reading enters the same window.
+            if sign < 0 && (nonzero_a == 0 || nonzero_b == 0)
+                nonzero_a == 0 && (size_a = 0.0)
+                nonzero_b == 0 && (size_b = 0.0)
+                product = 0.0im
+            end
         end
-        count >= TURN_LEAST_BINS && abs2(product) >= TURN_LEAST_COHERENCE^2 * size_a * size_b > 0 && (out[j] = rad2deg(angle(product)))
+        # Squaring both sides can turn both into zero for weak fields.
+        if count >= TURN_LEAST_BINS && size_a > 0 && size_b > 0 &&
+           abs(product) >= TURN_LEAST_COHERENCE * sqrt(size_a) * sqrt(size_b)
+            out[j] = rad2deg(angle(product))
+        end
     end
     return out
 end
 
 """
-    turned_fields(series, order=eachindex(series))
+    turned_fields(series, order=eachindex(series); settled=nothing)
 
 Marks for each five-minute bin (row) the spacecraft (columns) whose field is turned against the others by more than `LARGEST_TURN_DEG`. The
-one that disagrees with most others is left out first, and between two the later one in the `order` of preference. When a comparison is no
+one that disagrees with most others is left out first, and between two the later one in the `order` of preference. Resolve conflicts among established sensors first. Only those retained can disqualify a newcomer. When a comparison is no
 longer possible, for example because the other spacecraft has fallen silent, the last one counts for ten days.
 """
-function turned_fields(series::AbstractVector, order=eachindex(series))
+function turned_fields(series::AbstractVector, order=eachindex(series); settled=nothing)
     bins = length(series[1].bz); craft = length(series); out = falses(bins, craft); place = invperm(collect(order))
     pairs = [(a, b) for a in 1:craft for b in a+1:craft]; angles = [field_turns(series[a], series[b]) for (a, b) in pairs]
     turned = falses(length(pairs)); age = zeros(Int, length(pairs))
@@ -314,8 +344,17 @@ function turned_fields(series::AbstractVector, order=eachindex(series))
         end
         any(turned) || continue
         conflicts = pairs[turned]
+        # A field rejected by its established peers cannot veto the
+        # backup that agrees with the remaining field.
+        established(c) = isnothing(settled) || (settled[c[1]] && settled[c[2]])
         while !isempty(conflicts)
-            k = argmax(k -> (count(c -> k in c, conflicts), place[k]), 1:craft)
+            resolve_peers = any(established, conflicts)
+            function rank(k)
+                disagreements = count(c -> k in c && (!resolve_peers || established(c)), conflicts)
+                newcomer = disagreements > 0 && !isnothing(settled) && !settled[k]
+                return (newcomer, disagreements, place[k])
+            end
+            k = argmax(rank, 1:craft)
             out[j, k] = true; filter!(c -> !(k in c), conflicts)
         end
     end
@@ -385,6 +424,9 @@ mutable struct SpeedDoubts
     used::Float64
 end
 SpeedDoubts(craft::Integer) = SpeedDoubts(fill(false, craft), fill(-COMPARISON_MEMORY_BINS - 1, craft), NaN)
+# A new sensor may fill a gap. Its agreement with other newcomers
+# cannot reject a measurement from an established sensor.
+can_vote(settled, voter, candidate) = isnothing(settled) || !settled[candidate] || settled[voter]
 same_speed(a, b) = abs(a - b) <= SPEED_AGREEMENT * (a + b) / 2
 
 """
@@ -400,7 +442,7 @@ function choose_speed!(d::SpeedDoubts, order, place, usable, speeds, newest, j::
     preferred = order[k]
     isfinite(speeds[preferred]) || return preferred
     agree(a, b) = same_speed(speeds[a], speeds[b]) || same_speed(newest[a], newest[b])
-    confirmed(c) = count(k -> k != c && isfinite(speeds[k]) && agree(k, c), eachindex(speeds))
+    confirmed(c) = count(k -> k != c && can_vote(settled, k, c) && isfinite(speeds[k]) && agree(k, c), eachindex(speeds))
     # Two agreeing sensors can contradict the preferred speed at 15%
     # even if it passed the separate 20% outlier check. Decide which
     # speed to use before marking any of the others as doubtful.
@@ -415,7 +457,7 @@ function choose_speed!(d::SpeedDoubts, order, place, usable, speeds, newest, j::
     end
     d.doubtful[used] = false
     for c in eachindex(speeds)
-        c != used && isfinite(speeds[c]) || continue
+        c != used && can_vote(settled, used, c) && isfinite(speeds[c]) || continue
         if agree(c, used); d.doubtful[c] = false
         elseif !d.doubtful[c]; d.doubtful[c] = (confirmed(used), place[c]) > (confirmed(c), place[used]); end
         d.compared[c] = j
@@ -439,12 +481,12 @@ field_difference(b) = max(0.4 * b, 5.0)
 const LARGEST_DENSITY_RATIO = 8.0
 
 "Whether the value of the spacecraft `c` lies more than `limit(median)` from the median of two or more others that agree with each other within this limit."
-function outvoted(c::Int, values::Vector{Float64}, limit, others=Float64[])
+function outvoted(c::Int, values::Vector{Float64}, limit, others=Float64[], settled=nothing)
     length(values) >= 3 || return false
     own = values[c]; isfinite(own) || return false
     empty!(others)
     for k in eachindex(values)
-        k != c && isfinite(values[k]) && push!(others, values[k])
+        k != c && can_vote(settled, k, c) && isfinite(values[k]) && push!(others, values[k])
     end
     length(others) < 2 && return false
     m = middle_value!(others)
@@ -483,7 +525,7 @@ fault, the one of Bz needs less than an hour while the field is strong.
 The field is the mean over the spacecraft that remain. For speed, agreement with more instruments takes priority
 over a conflicting reading earlier in `plasma_order`. A spacecraft whose speed contradicted the one in use steps in only
 when they agree again, or after a day; see [`choose_speed!`](@ref). The density is that of the spacecraft number `best_density`; without it, the geometric mean over all others whose speed is
-believed and agreed over the last hour. Spacecraft that are not marked in `field_settled` and `plasma_settled` take no part in the means and only fill gaps.
+believed and agreed over the last hour. Spacecraft that are not marked in `field_settled` and `plasma_settled` only fill gaps and cannot outvote established sensors.
 Without `look_ahead` the hour after a bin is not looked at, as at a time of issue right after it. `field_from`, `plasma_from` and `density_from` of the result
 hold the numbers of the spacecraft that were used, 0 without a value and `SEVERAL_SPACECRAFT` for a mean, `turned` the marks of the turned fields, and
 `doubtful` the spacecraft whose speed is in doubt at the end. `field_used` are the numbers of the spacecraft that gave the last field, and `contradiction` counts the bins in a row up to this one
@@ -507,7 +549,7 @@ function merge_sensors(series::AbstractVector; field_order=eachindex(series), pl
     out = NamedTuple{(:bx, :by, :bz, :b, :v, :n, :t)}(ntuple(_ -> fill(NaN, bins), 7))
     field_from = zeros(Int, bins); plasma_from = zeros(Int, bins); density_from = zeros(Int, bins)
     around(a, j) = (last = look_ahead ? min(j + SENSOR_COMPARISON_BINS, bins) : j; trailing_mean(a, last - j + SENSOR_COMPARISON_BINS + 1, 0, 0.12, last))
-    turned = turned_fields(series, field_order); doubts = SpeedDoubts(n); place = invperm(plasma_order); field_used = Int[]; contradiction = 0
+    turned = turned_fields(series, field_order; settled=field_settled); doubts = SpeedDoubts(n); place = invperm(plasma_order); field_used = Int[]; contradiction = 0
     # Reuse work arrays across bins. The long replay repeats this
     # calculation for every overlapping three-week window.
     speeds, strengths, norths, densities, newest = ntuple(_ -> Vector{Float64}(undef, n), 5)
@@ -522,26 +564,34 @@ function merge_sensors(series::AbstractVector; field_order=eachindex(series), pl
             densities[k] = log(around(s.n, j))
             newest[k] = isfinite(s.v[j]) ? trailing_mean(s.v, NEWEST_SPEED_BINS, 0, 0.3, j) : NaN
         end
-        speed_ok(k) = isfinite(series[k].v[j]) && !outvoted(k, speeds, speed_difference, scratch)
+        speed_ok(k) = isfinite(series[k].v[j]) && !outvoted(k, speeds, speed_difference, scratch, plasma_settled)
         c = choose_speed!(doubts, plasma_order, place, speed_ok, speeds, newest, j; settled=plasma_settled)
         if c > 0; plasma_from[j] = c; out.v[j] = series[c].v[j]; out.t[j] = series[c].t[j]; end
         empty!(scratch)
-        for b in strengths
-            isfinite(b) && push!(scratch, b)
+        # Use the same voters to set the scale for a Bz disagreement.
+        for k in eachindex(strengths)
+            field_settled[k] && isfinite(strengths[k]) && push!(scratch, strengths[k])
+        end
+        if isempty(scratch)
+            for b in strengths
+                isfinite(b) && push!(scratch, b)
+            end
         end
         allowed = isempty(scratch) ? Inf : field_difference(middle_value!(scratch))
         field_ok(k) = isfinite(series[k].bz[j]) && !turned[j, k] &&
-                      !outvoted(k, strengths, field_difference, scratch) && !outvoted(k, norths, _ -> allowed, scratch)
+                      !outvoted(k, strengths, field_difference, scratch, field_settled) && !outvoted(k, norths, _ -> allowed, scratch, field_settled)
         contributors!(chosen, field_order, field_settled, field_ok)
         if !isempty(chosen)
             copy!(field_used, chosen)
             field_from[j] = length(field_used) == 1 ? field_used[1] : SEVERAL_SPACECRAFT; mean_field!(out, series, field_used, j)
             least, most = extrema(c -> isfinite(norths[c]) ? norths[c] : series[c].bz[j], field_used); contradiction = most - least > allowed ? contradiction + 1 : 0
+        else
+            contradiction = 0
         end
         # The newest 15 minutes are enough for the speed to go on. For the mean density the last hour must agree: with the others the error of the root of the pressure rose from 0.30 to 0.40 nPa^0.5.
         apart(k) = plasma_from[j] > 0 && isfinite(speeds[k]) && isfinite(speeds[plasma_from[j]]) && !same_speed(speeds[k], speeds[plasma_from[j]])
         dense(k) = isfinite(series[k].n[j]) && !doubts.doubtful[k] && !apart(k) &&
-                   speed_ok(k) && !outvoted(k, densities, _ -> log(LARGEST_DENSITY_RATIO), scratch)
+                   speed_ok(k) && !outvoted(k, densities, _ -> log(LARGEST_DENSITY_RATIO), scratch, plasma_settled)
         # An otherwise preferred density sensor still needs the same
         # observing history. Until then it can only fill a gap.
         use_best = best_density > 0 && dense(best_density) &&

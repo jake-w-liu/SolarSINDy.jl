@@ -45,6 +45,27 @@ function option(args, name, default)
     return args[i+1]
 end
 
+"Reserve a fresh folder for this run, including simultaneous issues and repeated runs."
+function archive_folder(root, issue, path)
+    root === nothing && return nothing
+    name = Dates.format(issue, "yyyymmddTHHMMSS") * "-" * splitext(basename(path))[1]
+    folder = joinpath(root, name)
+    try
+        mkpath(root)
+        try
+            return mkdir(folder)
+        catch err
+            err isa InterruptException && rethrow()
+            isdir(folder) || rethrow()
+            return mktempdir(root; prefix=name * "-", cleanup=false)
+        end
+    catch err
+        err isa InterruptException && rethrow()
+        println(stderr, "NOT WRITTEN: $folder ($(LiveInputs.reason(err)))")
+        return nothing
+    end
+end
+
 "The program: reads the sources, prints the outlook and writes the files that the arguments ask for."
 function outlook_now(args; issue::DateTime=floor(now(UTC), Second), download=LiveInputs.download_text)
     # Validate the complete command before starting either download or opening a cache.
@@ -56,9 +77,16 @@ function outlook_now(args; issue::DateTime=floor(now(UTC), Second), download=Liv
         push!(seen, name)
         i < length(args) && !isempty(strip(args[i+1])) && !startswith(args[i+1], "--") || error("$name needs a value")
     end
-    path = option(args, "--model", joinpath(@__DIR__, "..", "deploy", "cme_storm_odds", "model_live.toml")); model = load_model(path); seconds = something(tryparse(Float64, option(args, "--seconds", "60")), NaN)
+    path = option(args, "--model", joinpath(@__DIR__, "..", "deploy", "cme_storm_odds", "model_live.toml"))
+    json = option(args, "--json", nothing)
+    json !== nothing && ispath(json) && samefile(path, json) && error("--json would overwrite the model")
+    seconds = something(tryparse(Float64, option(args, "--seconds", "60")), NaN)
     isfinite(seconds) && seconds > 0 || error("--seconds needs a finite positive number")
-    root = option(args, "--archive", nothing); archive = root === nothing ? nothing : joinpath(root, Dates.format(issue, "yyyymmddTHHMMSS") * "-" * splitext(basename(path))[1])
+    # A refresh during a download must not change the identity of the model used.
+    text = read(path, String)
+    model = CMEStormOdds.checked_model(CMEStormOdds.TOML.parse(text), path)
+    digest = bytes2hex(sha256(text))
+    archive = archive_folder(option(args, "--archive", nothing), issue, path)
     catalogue = @async fetch_catalogue(issue; archive, seconds, download)      # both at the same time, so that a silent server costs its limit once
     s = fetch_state(issue; cache=option(args, "--cache", LiveInputs.CACHE), archive, seconds, download, dst_days=:storm_share in first.(model.other.weights) ? 181 : 32)
     c = fetch(catalogue)
@@ -67,10 +95,10 @@ function outlook_now(args; issue::DateTime=floor(now(UTC), Second), download=Liv
     notes = vcat(o.outside_fit, ["$k is missing, its usual value stands in" for k in o.missing], c.problems, s.problems)
     print_outlook(stdout, o, s.state, notes)
     c.newest === nothing || println("\nNewest analysis in the CME catalogue: ", Dates.format(c.newest, "yyyy-mm-dd HH:MM"), " UTC.")
-    record = (; o..., state=(; (k => (x = getfield(s.state, k); isnan(x) ? nothing : x) for k in CMEStormOdds.STATE_NUMBERS)...), newest_values=newest, notes, model=(file=basename(path), note=model.note, sha256=bytes2hex(sha256(read(path)))))
-    for file in filter(!isnothing, (option(args, "--json", nothing), archive === nothing ? nothing : joinpath(archive, "outlook.json")))
+    record = (; o..., state=(; (k => (x = getfield(s.state, k); isnan(x) ? nothing : x) for k in CMEStormOdds.STATE_NUMBERS)...), newest_values=newest, notes, model=(file=basename(path), note=model.note, sha256=digest))
+    for file in filter(!isnothing, (json, archive === nothing ? nothing : joinpath(archive, "outlook.json")))
         try
-            mkpath(dirname(abspath(file))); write(file * ".part", JSON.json(record)); mv(file * ".part", file; force=true)
+            LiveInputs.write_text(file, JSON.json(record))
         catch err
             err isa InterruptException && rethrow()
             println(stderr, "NOT WRITTEN: $file ($(LiveInputs.reason(err)))")

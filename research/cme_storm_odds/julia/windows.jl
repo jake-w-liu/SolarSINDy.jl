@@ -31,12 +31,22 @@ function cone(x,t,number=0)
         version=number==0 ? 0 : something(x["versionId"],0))
 end
 
-function catalogue(starts,analyses,simulations; seen=DateTime(9999))
+# A service record can contain runs without a simulation ID. The log
+# identifies each distinct entry independently, as in the live reader.
+record_label(x) = x isa AbstractString && !isempty(strip(x)) ? String(strip(x)) : nothing
+function simulation_input_id(x;logged=false)
+    id = get(x,"CMEID",nothing)
+    logged && (id=record_label(id))
+    isnothing(id) && (id=get(x,"cmeid",nothing))
+    logged ? record_label(id) : id
+end
+
+function catalogue(starts,analyses,simulations; seen=DateTime(9999),logged=false)
     cones = Dict(k=>C.ConeFit[] for (k,_) in starts)
     runs = Dict(k=>C.Simulation[] for (k,_) in starts)
     skipped = 0
     for x in analyses
-        name = x["associatedCMEID"]
+        name = logged ? record_label(x["associatedCMEID"]) : x["associatedCMEID"]
         haskey(cones,name) || continue
         link = split(something(x["link"],""),'/')
         k = length(link)>1 ? tryparse(Int,link[end-1]) : nothing
@@ -49,15 +59,16 @@ function catalogue(starts,analyses,simulations; seen=DateTime(9999))
     end
     ids = Set{String}()
     for x in simulations
-        id = x["simulationID"]
-        id in ids && continue
-        push!(ids,id)
+        id = logged ? record_label(get(x,"simulationID",nothing)) : x["simulationID"]
+        if !logged || !isnothing(id)
+            id in ids && continue
+            push!(ids,id)
+        end
         t = min(seen,completion(x["modelCompletionTime"]))
         a = x["estimatedShockArrivalTime"]
         r = C.Simulation(t,isnothing(a) ? nothing : timestamp(a), x["isEarthGB"]===true)
         for v in something(x["cmeInputs"],())
-            name = get(v,"CMEID",nothing)
-            isnothing(name) && (name=get(v,"cmeid",nothing))
+            name = simulation_input_id(v;logged)
             haskey(cones,name) || continue
             c = cone(v,t)
             isnothing(c) && continue
@@ -85,18 +96,28 @@ end
 
 const WindState = NamedTuple{(:dst,:storm_share,:yearly_field,:field,:speed,:electric,:ions),NTuple{7,Float64}}
 yearly(m,t) = validmean(between(m.hourly.field,t-45*24-YEAR,t-45*24);minimum=4381)
-function windstate(m,t)
+# Five-minute OMNI values are stamped at the start of the averaging interval.
+# At a fractional issue time, exclude the bin still in progress. Hourly Dst
+# needs another hour after the bin ends. Do not change SYM-H target indexing.
+function completed(s,t,back;lag=0)
+    elapsed = Dates.value(cutoff(t)-C.datetime(s.first)) - lag*3_600_000
+    stop = clamp(fld(elapsed*s.rate,3_600_000),0,length(s.v))
+    @view s.v[index(s,t-back)+1:stop]
+end
+function windstate(m,t;historical=false)
+    fallback(s) = historical ? between(s,t-3,t) : completed(s,t,3)
     dst = m.hourly.dst
     past = between(dst,t-180*24,t-24)
     bz = recent(m.ace.bz,t,3)
-    field = count(isfinite,bz)>=2 ? bz : between(m.five.bz,t-3,t)
+    field = count(isfinite,bz)>=2 ? bz : fallback(m.five.bz)
     south = validmean(max(-x,0.) for x in field)
     function current(k)
         x = lastmean(recent(m.ace[k],t,4))
-        isfinite(x) ? x : validmean(between(m.five[k],t-3,t))
+        isfinite(x) ? x : validmean(fallback(m.five[k]))
     end
     speed = current(:speed)
-    WindState((-validmean(between(dst,t-5,t-2+1e-6)), count(<(-50.),past)/count(isfinite,past),
+    recent_dst = historical ? between(dst,t-5,t-2+1e-6) : completed(dst,t,5;lag=1)
+    WindState((-validmean(recent_dst), count(<(-50.),past)/count(isfinite,past),
         yearly(m,t),current(:bt),speed,speed*south*1e-3,lastmean(log10.(max.(recent(m.ace.ions,t,9),1e-4)))))
 end
 struct Cloud
@@ -166,10 +187,10 @@ function window(m,t,a,b,state,clouds,issue="",id="",start=NaN;archived=true)
                            c.run,c.hit,c.glancing,c.start,c.age,name==id))
     end
     sort!(nearby;by=c->(!c.own,!(c.margin>=0 || c.hit),-c.speed))
-    length(nearby)>20 && resize!(nearby,20)
-    # Quantize after sorting, only for tables of the annual fit. Log replay retains
-    # the full precision of the computation.
+    # Only the annual tables have a fixed number of columns. Service replay
+    # must count every eligible CME at full precision, as the live model does.
     if archived
+        length(nearby)>20 && resize!(nearby,20)
         for (i,c) in pairs(nearby)
             nearby[i] = Cloud(ntuple(j->Float32(getfield(c,j)),6)...,c.run,c.hit,c.glancing,
                               Float32(c.start),Float32(c.age),c.own)
@@ -209,15 +230,15 @@ function drag(speed)
 end
 const ORIGIN = hours("2010-03-01")
 const EVENT_ISSUES = ("launch","day before","opening")
-function events!(rows,m,cat,stop,id,start,a,b,first,advance)
+function events!(rows,m,cat,stop,id,start,a,b,first,advance;historical=false)
     (start<ORIGIN || b>=stop || start<CHOICES<=b) && return
     for (name,issue) in zip(EVENT_ISSUES,(first,max(first,a-advance),a))
         t = min(issue,a)
         turned(t) && continue
-        push!(rows,window(m,t,a,b,windstate(m,t),underway(cat,t),name,id,start))
+        push!(rows,window(m,t,a,b,windstate(m,t;historical),underway(cat,t),name,id,start))
     end
 end
-function realtime!(rows,m,cat,stop)
+function realtime!(rows,m,cat,stop;historical=false)
     kept = Set(x["activityID"] for x in cat.latest)
     for e in cat.events
         e.id in kept || continue
@@ -231,12 +252,12 @@ function realtime!(rows,m,cat,stop)
             y = simulated(C.simulation_at(e,dt))
             C.margin(c)>=0 || isfinite(y) || continue
             a = arrival(by_speed(c),y)
-            a-12>t && events!(rows,m,cat,stop,e.id,start,a-12,a+36,t,12)
+            a-12>t && events!(rows,m,cat,stop,e.id,start,a-12,a+36,t,12;historical)
             break
         end
     end
 end
-function selected!(rows,m,cat,stop)
+function selected!(rows,m,cat,stop;historical=false)
     seen = Set{String}()
     for x in cat.latest
         id = x["activityID"]
@@ -258,10 +279,10 @@ function selected!(rows,m,cat,stop)
         first = minimum((C.hours(y.known) for y in e.cones if y.analysis>0);init=Inf)
         first-launch>=96 && (first=launch+12)
         !isempty(e.runs) && (first=max(C.hours(e.runs[1].known),launch+1))
-        events!(rows,m,cat,stop,id,start,a-6,a+30,first,18)
+        events!(rows,m,cat,stop,id,start,a-6,a+30,first,18;historical)
     end
 end
-function build(m,cat,stop)
+function build(m,cat,stop;historical=false)
     data = (;random=Window[],catalogue=Window[],realtime=Window[],daily=Window[])
     prev = -Inf
     for (a,b) in ((ORIGIN,CHOICES),(CHOICES,hours("2026-07-15")),
@@ -274,7 +295,7 @@ function build(m,cat,stop)
             issue<=prev && continue
             newest = issue
             turned(issue) && continue
-            state,clouds = windstate(m,issue),underway(cat,issue)
+            state,clouds = windstate(m,issue;historical),underway(cat,issue)
             for (lead,duration) in zip((0,18,42,66),lengths)
                 push!(data.random,window(m,issue,issue+lead,issue+lead+duration,state,clouds))
             end
@@ -285,20 +306,20 @@ function build(m,cat,stop)
     for t in hours("2010-04-01"):24:stop-101
         issue = t+24uniform!(rng)
         turned(issue) && continue
-        state,clouds = windstate(m,issue),underway(cat,issue)
+        state,clouds = windstate(m,issue;historical),underway(cat,issue)
         for day in 1:3
             push!(data.daily,window(m,issue,issue+24(day-1),issue+24day,state,clouds,"day $day"))
         end
     end
-    selected!(data.catalogue,m,cat,stop)
-    realtime!(data.realtime,m,cat,stop)
+    selected!(data.catalogue,m,cat,stop;historical)
+    realtime!(data.realtime,m,cat,stop;historical)
     data
 end
-function prepare(raw,stop::Date)
+function prepare(raw,stop::Date;historical=false)
     day(stop)==1 && stop>=Date(2023) || error("choose a month boundary from January 2023 onward")
     cat = read_catalogue(raw,stop)
-    m = measurements(raw,stop)
-    data = build(m,cat,hours(stop))
+    m = measurements(raw,stop;historical)
+    data = build(m,cat,hours(stop);historical)
     for k in keys(data)
         w = data[k]
         isempty(w) && error("no $k windows")

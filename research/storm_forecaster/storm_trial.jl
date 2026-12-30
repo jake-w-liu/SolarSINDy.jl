@@ -63,7 +63,8 @@ function points(s::Start, base, last, obrien, bias)
     if max(f, plasma) <= 10 && s.level > -100 && (wind || lost)
         for h in 2:7
             w = (h-1)/(lost && obrien[h] >= s.level ? 24 : 12)
-            out[h] = (1-w)*base[h] + w*obrien[h] + quiet_share*bias[h]
+            # Preserve equality at a storm threshold when both forecasts agree.
+            out[h] += w*(obrien[h]-base[h])
         end
     end
     clamp!(out, -2000., 100.)

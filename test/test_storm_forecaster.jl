@@ -817,6 +817,54 @@ end
     end
 end
 
+@testset "Unsettled spacecraft cannot displace an established reading" begin
+    craft(z,v,n) = (bx=ones(84),by=ones(84),bz=fill(z,84),b=fill(abs(z)+1,84),
+                    v=fill(v,84),n=fill(n,84),t=fill(8e4,84))
+    main = craft(-18.,750.,4.)
+    first = craft(19.,410.,46.)
+    second = craft(18.,420.,45.)
+    for ahead in (false,true), k in 1:3
+        series = circshift([main,first,second],k-1)
+        established = (1:3) .== k
+        m = SF.merge_sensors(series;field_settled=established,plasma_settled=established,
+                             look_ahead=ahead)
+        @test all(==(k),m.field_from) && all(==(k),m.plasma_from)
+        @test !any(m.turned[:,k]) && !m.doubtful[k]
+        @test m.bz[end] == -18. && m.v[end] == 750.
+
+        # Established peers can still identify a conflicting third.
+        m = SF.merge_sensors(series;look_ahead=ahead)
+        @test m.turned[end,k] && m.field_from[end] == SF.SEVERAL_SPACECRAFT
+        @test m.bz[end] == 18.5 && m.v[end] in (410.,420.)
+    end
+    # A density still needs its own checks when speeds agree.
+    a, b = craft(-18.,750.,46.), craft(-18.,750.,45.)
+    m = SF.merge_sensors([main,a,b];plasma_settled=[true,false,false],
+                         look_ahead=false,best_density=2)
+    @test m.n == main.n && all(==(1),m.density_from)
+    # A real gap is still eligible for a replacement.
+    main.bz[end] = main.v[end] = main.n[end] = NaN
+    m = SF.merge_sensors([main,a,b];field_settled=[true,false,false],
+                         plasma_settled=[true,false,false],look_ahead=false)
+    @test m.field_from[end] == m.plasma_from[end] == m.density_from[end] == 2
+end
+
+@testset "A rejected field cannot disqualify the backup that agrees with the retained field" begin
+    # Instruments 1 and 2 are established. The last one is new.
+    # Only 1 and 3 agree. The new one stays available for a later gap.
+    function stream(z,last)
+        x=[i<=last ? z : NaN for i in 1:168]
+        (bx=zeros(168),by=zeros(168),bz=x,b=abs.(x),v=fill(400.,168),n=fill(5.,168),t=fill(8e4,168))
+    end
+    for ahead in (false,true)
+        streams=[stream(-18.,84),stream(18.,84),stream(-19.,168)]
+        m=SF.merge_sensors(streams;field_settled=[true,true,false],look_ahead=ahead)
+        @test m.turned[84,:] == [false,true,false]
+        @test m.field_from[84] == 1
+        @test m.field_from[end] == 3 && m.bz[end]==-19.
+    end
+end
+
 @testset "A new density sensor fills gaps only" begin
     n = 22 * 288
     craft() = (bx=ones(n),by=ones(n),bz=ones(n),b=fill(2.,n),
@@ -863,6 +911,18 @@ end
     @test same(SF.merge_sensors([part, b, c]; look_ahead=false), SF.merge_sensors(cut.([part, b, c], 123); look_ahead=false)) && !same(SF.merge_sensors([part, b, c]), SF.merge_sensors(cut.([part, b, c], 123)))
 end
 
+@testset "A gap interrupts consecutive field contradictions" begin
+    craft(x) = (bx=ones(12),by=zeros(12),bz=fill(x,12),b=fill(15.,12),
+                v=fill(400.,12),n=fill(4.,12),t=fill(8e4,12))
+    a, b = craft(-14.), craft(14.)
+    a.bz[9] = b.bz[9] = NaN
+    m = SF.merge_sensors([a,b];look_ahead=false)
+    @test m.contradiction == 3
+    a.bz[end] = b.bz[end] = NaN
+    m = SF.merge_sensors([a,b];look_ahead=false)
+    @test m.contradiction == 0 && m.field_used == [1,2]
+end
+
 @testset "a wrong direction or density within the hour" begin
     # A field of 20 nT with 10 nT to the south. From bin 101 on the first spacecraft shows the south as north: after k bins its hour mean differs by 20k/12 nT, from the fifth on by more than 40% of the strength.
     n = 190; craft(bz, density=fill(5.0, n)) = (bx=zeros(n), by=fill(sqrt(300), n), bz=bz, b=fill(20.0, n), v=fill(400.0, n), n=density, t=fill(1e5, n)); south = fill(-10.0, n); wrong = [j <= 100 ? -10.0 : 10.0 for j in 1:n]
@@ -902,6 +962,41 @@ end
     m = go(craft(shock(105, 106)), craft(shock(101, n))); @test count(isnan, m.v) == SF.COMPARISON_MEMORY_BINS && isnan(m.v[107]) && m.v[107+SF.COMPARISON_MEMORY_BINS] == 800
     # one of the other two is wrong: the preferred one and the third confirm each other
     m = go(craft(until(300, 500)), craft(700), craft(510)); @test all(==(1), m.plasma_from[1:300]) && all(==(3), m.plasma_from[301:n]) && m.doubtful == [false, true, false]
+end
+
+@testset "A radial field has no transverse direction" begin
+    # Tiny residuals survive the subtraction of twelve identical terms.
+    # Identical fields cannot have opposite directions.
+    craft(z) = begin
+        bz = [fill(0.1,12); zeros(288); fill(z,84)]
+        bx = 4 .+ 0.1sin.(eachindex(bz))
+        (bx=bx, by=zeros(384), bz=bz, b=hypot.(bx,bz),
+         v=fill(450.,384), n=fill(5.,384), t=fill(1e5,384))
+    end
+    a, b = craft(NaN), craft(-18.)
+    angle = SF.field_turns(a,b)
+    @test angle[299] == 0 && all(isnan,angle[300:end])
+    m = SF.merge_sensors([a,b];look_ahead=false)
+    @test !any(m.turned) && all(==(2),m.field_from[301:end])
+    @test m.bz[end] == -18.
+    h = SF.StormHistory(DateTime(2015),m.bx,m.by,m.bz,m.b,m.v,m.n,m.t,
+                        SF.dynamic_pressure.(m.n,m.v),fill(NaN,384),0,Float64[])
+    @test !isnothing(SF.forecast_if_current(SF.equation_only_model(),h,1925))
+    # Reset the empty sums exactly without imposing a strength cutoff.
+    a.bz[301] = b.bz[301] = 1e-10
+    @test SF.field_turns(a,b)[301] == 0
+end
+
+@testset "Field turn at small norm" begin
+    constant(x) = (by=zeros(length(x)),bz=x)
+    # The final old vector leaves in the same step as the first new one.
+    seq = constant([fill(.1,12);zeros(287);1e-10])
+    @test SF.field_turns(seq,seq)[end] == 0.
+    # Squaring both sides of the coherence test can underflow both to zero.
+    weak = constant(fill(1e-100,72))
+    balanced = constant(repeat([1e-100,-1e-100],36))
+    @test isnan(SF.field_turns(weak,balanced)[end])
+    @test SF.field_turns(weak,weak)[end] == 0.
 end
 
 @testset "turned field" begin
@@ -987,6 +1082,100 @@ end
     @test SF.read_noaa_records!(records, [merge(edge, (source="  ",))], [], origin, 60) == (0, 1)
     @test_throws ArgumentError SF.read_noaa_records!(records, [], [], origin + Second(1), 60)
     @test_throws DimensionMismatch SF.read_noaa_records!(records, [edge], [], origin, 61)
+end
+
+@testset "NOAA malformed timestamps and retransmitted zeros" begin
+    origin = DateTime(2015)
+    a = (source="ACE", time_tag="2015-01-01T00:00Z", overall_quality=0,
+         bx_gsm=0., by_gsm=1., bz_gsm=-19., bt=20.)
+    b = merge(a, (bx_gsm=-0.,))
+    # Zero can change sign when the same field is rounded again.
+    for rows in ([a,b], [b,a])
+        records = Dict{String,SF.SensorRecords}()
+        @test SF.read_noaa_records!(records,rows,[],origin,5) == (1,1)
+        s = SF.checked_means(records["ACE"])
+        @test s.bx == [0.] && s.bz == [-19.]
+        h = SF.StormHistory(origin,s.bx,s.by,s.bz,s.b,s.v,s.n,s.t,[NaN],[NaN],0,Float64[])
+        @test !isnothing(SF.forecast_if_current(SF.equation_only_model(),h,10))
+    end
+
+    # A malformed tag must neither raise an exception nor count as a correction.
+    for tag in ("2015-01-01T02:00+０２:00", "2015-01-01T00:00:1١Z",
+                "2015-01-01T00:00:00.١Z")
+        records = Dict{String,SF.SensorRecords}()
+        @test isnothing(SF.record_time(tag))
+        invalid = merge(a, (time_tag=tag,bz_gsm=19.))
+        @test SF.read_noaa_records!(records,[invalid,a],[],origin,5) == (1,1)
+        @test haskey(records,"ACE") && records["ACE"].bz[1] == -19.
+    end
+
+    # The columns are ordinary mutable vectors. Check all lengths before
+    # overwriting the first component of a corrected measurement.
+    r = SF.SensorRecords(5)
+    empty!(r.by)
+    records = Dict("ACE"=>r)
+    @test_throws DimensionMismatch SF.read_noaa_records!(records,[a],[],origin,5)
+    @test all(isnan,r.bx) && !any(r.field_good)
+    @test_throws DimensionMismatch SF.checked_means(r)
+end
+
+@testset "NOAA measurements require independent destination columns" begin
+    a = (source="ACE",time_tag="2015-01-01T00:00Z",overall_quality=0,
+         bx_gsm=1.,by_gsm=1.,bz_gsm=-19.,bt=20.)
+    b = merge(a,(source="IMAP",bz_gsm=19.))
+    # fill repeats a reference, so a correction for either spacecraft
+    # would overwrite the other and manufacture agreement.
+    shared = Dict(zip(["ACE","IMAP"],fill(SF.SensorRecords(5),2)))
+    @test_throws ArgumentError SF.read_noaa_records!(shared,[a,b],[],DateTime(2015),5)
+    @test all(isnan,shared["ACE"].bz)
+    r = SF.SensorRecords(5)
+    bad = SF.SensorRecords(r.bx,r.by,r.bz,r.b,r.v,r.n,r.t,r.field_good,
+                           r.field_good,r.plasma_sent)
+    @test_throws ArgumentError SF.read_noaa_records!(Dict("ACE"=>bad),[a],[],DateTime(2015),5)
+    @test !any(r.plasma_sent)
+end
+
+@testset "Unsent plasma cannot leave a stale measurement" begin
+    r = SF.SensorRecords(20)
+    r.v .= 420.
+    r.n .= 3.
+    r.t .= 70_000.
+    r.plasma_good .= true
+    r.field_good .= true
+    r.bx .= 0.
+    r.by .= 1.
+    r.bz .= -2.
+    r.b .= 3.
+    s = SF.checked_means(r)
+    @test all(isnan,s.v) && all(isnan,s.n) && all(isnan,s.t)
+    @test s.bz[1]==-2.
+    # Stale slots cannot make the first actual report look stuck.
+    r.plasma_sent[16:20] .= true
+    s = SF.checked_means(r)
+    @test findall(isfinite,s.v)==[4] && s.v[4]==420. && s.n[4]==3. && s.t[4]==70_000.
+    # A bad or absent temperature still disqualifies a received record.
+    r.t[16:20] .= NaN
+    @test all(isnan,SF.checked_means(r).v)
+    r.field_good .= false
+    @test all(isnan,SF.checked_means(r).bz)
+end
+
+@testset "Missing speed cannot certify another record" begin
+    # Three flagged reports, one incomplete update, then one good
+    # speed. A missing speed is flagged in the real-time replay.
+    rows = [(source="ACE",time_tag=string(DateTime(2015)+Minute(i-1)),
+             overall_quality=i<=3 ? 1 : 0,
+             proton_speed=i==4 ? nothing : 450., proton_density=5.,
+             proton_temperature=1e5) for i in 1:5]
+    records = Dict{String,SF.SensorRecords}()
+    @test SF.read_noaa_records!(records,[],rows,DateTime(2015),5) == (5,0)
+    r = records["ACE"]
+    @test isnan(only(SF.checked_means(r).v))
+    r.v[4] = 440.
+    @test isfinite(only(SF.checked_means(r).v))
+    r.v[4] = NaN
+    r.plasma_good[4] = false
+    @test isnan(only(SF.checked_means(r).v))
 end
 
 @testset "NOAA retransmissions and conflicting readings" begin
@@ -1369,6 +1558,24 @@ end
         sums()
         @test SF.load_storm_model(folder).identity == "small"
     end
+end
+
+@testset "Tail probabilities remain ordered at the ends of Float64" begin
+    scores = SF.normal_quantile.([0.01,0.5,0.99])
+    d = SF.ErrorDistribution(scores,scores,1.2)
+    @test SF.probability_below(d,-floatmax()) == 0.
+    @test SF.probability_below(d,floatmax()) == 1.
+    @test SF.probability_below(d,big"-50") == SF.probability_below(d,-50.)
+    @test SF.probability_below(d,big"0.25") ≈ SF.probability_below(d,0.25)
+    tiny = SF.ErrorDistribution(scores,3e-307 .* scores,1.2)
+    @test SF.probability_below.(Ref(tiny),[-100.,-50.,-25.,25.,50.,100.]) ==
+          [0.,0.,0.,1.,1.,1.]
+    # The scaled distance can overflow even when the score is small.
+    curve = SF.ErrorDistribution([-1.,0.,1.],[-1e-308,0.,1e-308],1e308)
+    @test SF.probability_below(curve,4.) ≈ SF.normal_probability(3.)
+    # Subtracting two finite values may overflow before division.
+    wide = SF.ErrorDistribution([0.,1.],[1e308,1.5e308],0.)
+    @test SF.probability_below(wide,-1e308) ≈ SF.normal_probability(-4.)
 end
 
 @testset "tail probabilities approach the linear limit" begin

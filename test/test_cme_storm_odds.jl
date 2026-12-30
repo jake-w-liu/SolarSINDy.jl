@@ -170,6 +170,28 @@ end
     @test length(outlook(model2, quiet, [hit, hit], issue).cmes) == 1
 end
 
+@testset "First sight uses only records on file" begin
+    t = DateTime(2016, 5, 22, 12)
+    visible = CME("a", t - Hour(54), [ConeFit(t - Hour(48), 700., 0., 0., 45., t - Hour(49))])
+    later = CME("a", t - Day(12), [ConeFit(t + Millisecond(1), 700., 0., 0., 45., t + Hour(3))])
+    run = CME("a", t - Day(12), ConeFit[], [Simulation(t + Millisecond(1), t + Hour(40))])
+    state = EarthState()
+    now(v) = outlook(model2, state, v, t)
+    p(v) = storm_odds(forecast(model2, state, v, t, t, t + Day(1)), 100)
+    @test simulations_down([visible], t)
+    for xs in ([visible, later], [later, visible], [visible, run])
+        @test simulations_down(xs, t)
+        @test only(now(xs).cmes).first_sight == visible.start
+        @test p(xs) == p([visible])
+    end
+    @test only(merge_entries([visible, later])).start == later.start  # complete catalogue
+    # A very slow CME is still in transit at exactly six days.
+    slow = CME("b", t - Day(6), [ConeFit(t - Day(5), 60., 0., 0., 45., t - Day(5))])
+    @test only(now([slow]).cmes).id == "b"
+    @test length(forecast(model2, state, [slow], t, t, t + Day(1)).cmes) == 1
+    @test isempty(outlook(model2, state, [slow], t + Millisecond(1)).cmes)
+end
+
 @testset "Properties" begin
     a, b = central("a", -30, -26, 600), central("b", -40, -36, 900; runs=[Simulation(issue - Hour(3), issue + Hour(45))])
     sizes = [20, 30, 50, 75, 100, 150, 200, 300, 500]
@@ -236,6 +258,75 @@ end
     folder, text = mktempdir(), read(joinpath(HERE, "model_test_2026.toml"), String)
     for (k, (a, b)) in enumerate((r"log_transit_600 = .*" => "log_transit_600 = nan", "format = 2" => "format = 7", "soon_field = -" => "sun_field = -", r"field_limit = .*" => "field_limit = 10.0"))
         @test occursin(a, text); path = joinpath(folder, "broken$k.toml"); write(path, replace(text, a => b)); @test_throws ErrorException load_model(path)
+    end
+end
+
+@testset "Model integrity and numerical limits" begin
+    mktempdir() do d
+        path = joinpath(d, "fixture.toml")
+        function changed(update)
+            z = C.TOML.parsefile(joinpath(HERE, "model_test_2026.toml"))
+            update(z)
+            open(io -> C.TOML.print(io, z), path, "w")
+            return load_model(path)
+        end
+        @test_throws ErrorException changed(z -> z["format"] = true)
+        for (section, key, value) in (("other_activity", "season", true),
+            ("cme_reach", "waiting", Any[1., 2., true, 4.]), ("cme_reach", "waiting_hours", -1.),
+            ("other_activity", "log_shape", 1024.), ("cme_size", "log_shape", -1024.),
+            ("cme_arrival", "log_transit_600", 900.), ("cme_arrival", "transit_exponent", 1.e6),
+            ("cme_arrival", "end_shift", 80.), ("cme_arrival", "simulation_shift", 1.e100),
+            ("range_of_fit", "field", [30., 5.]))
+            @test_throws ErrorException changed(z -> z[section][key] = value)
+        end
+        flat = changed(z -> foreach(k -> delete!(z["other_activity"], String(k)), C.OTHER_INPUTS))
+        t = DateTime(2016, 5, 22)
+        f = forecast(flat, EarthState(), CME[], t, t, t + Day(1))
+        @test f.other_log_median == flat.other.constant
+    end
+    tiny = C.Cause(0., Pair{Symbol,Float64}[], 2., 1.e-20)
+    @test C.below(tiny, 0., 1.) ≈ inv(1 + exp(-2))
+    @test abs(C.decaying_storm(150., 3., 1.e6, 24.)) < 1.e-300
+end
+
+@testset "Exact Dst availability" begin
+    h = DateTime(2016, 5, 22, 10)
+    dst = HourlySeries(h, [-100.])
+    @test isnan(earth_state(h + Hour(2) - Millisecond(1); dst).dst)
+    @test earth_state(h + Hour(2); dst).dst == -100.
+    @test earth_state(h + Hour(5); dst).dst == -100.
+    @test isnan(earth_state(h + Hour(5) + Millisecond(1); dst).dst)
+end
+
+@testset "Unique hourly coverage and physical vectors" begin
+    t = DateTime(2016, 5, 22, 12)
+    h = t - Hour(2)
+    @test isnan(only(hourly_means(fill(h + Minute(1), 40), fill(90., 40)).values))
+    stamps = collect(h:Minute(1):h + Minute(19))
+    @test only(hourly_means([stamps; h], [collect(1.:20.); 1.]).values) == 10.5
+    @test isnan(only(hourly_means([stamps; h], [collect(1.:20.); 2.]).values))
+    @test isnan(only(hourly_means([h], [90.]; cadence=Minute(1)).values))
+    @test_throws ArgumentError hourly_means([h], [90.]; cadence=Minute(0))
+    @test earth_state(t; wind_speed=HourlySeries(h, [999.])).wind_speed == 999.
+    bad = (stamps, fill(270., 20), fill(270., 20), zeros(20))
+    @test isnan(earth_state(t; field=bad).field)
+    # A conflict removes the entire vector at its stamp.
+    v = vector_strength([stamps; h], [fill(4., 20); 7.], fill(3., 21), zeros(21))
+    @test isnan(only(v.values))
+end
+
+@testset "Coverage counts distinct sampling intervals" begin
+    h = DateTime(2016, 5, 22, 10)
+    for (cadence, n) in ((Minute(1), 20), (Minute(5), 4))
+        burst = [h + Millisecond(i) for i in 1:n]
+        @test isnan(only(hourly_means(burst, ones(n); cadence).values))
+        @test isnan(only(vector_strength(burst, ones(n), zeros(n), zeros(n); cadence).values))
+        stamps = [h + i * cadence for i in 0:n-1]
+        x = collect(1.:n)
+        @test only(hourly_means([stamps; h + Second(1)], [x; 1.]; cadence).values) == (n+1)/2
+        @test isnan(only(hourly_means([stamps; h + Second(1)], [x; 2.]; cadence).values))
+        y = vector_strength([stamps; h + Second(1)], [x; 1.], zeros(n+1), [zeros(n); 1.]; cadence)
+        @test isnan(only(y.values))
     end
 end
 

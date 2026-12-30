@@ -32,6 +32,7 @@ include("ground_model.jl")
 include("plasma_relaxation.jl")
 include("plasma_partition.jl")
 include("forecaster.jl")
+include("onset_priority.jl")
 include("range_control.jl")
 
 # Compile the service entry points with the package. The research scripts
@@ -67,7 +68,7 @@ if Base.generating_output()
 end
 
 export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast
-export forecast_if_current, forecast_outage_speed
+export forecast_if_current, forecast_outage_speed, forecast_with_onset_priority
 export StationModel, load_station_model, GroundModel, load_ground_model
 export load_storm_model, equation_only_model, forecast, STORM_LEVELS_NT, RangeControl, range_widths, learn!
 

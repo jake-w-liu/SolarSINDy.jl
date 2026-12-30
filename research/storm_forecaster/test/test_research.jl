@@ -8,6 +8,7 @@ include(joinpath(research, "storm_trial.jl"))
     base = fill(-100., 8)
     wind = fill(-100., 7)
     start = StormTrial.Start(-50., 2., 1., (10, 10, 10, 0))
+    @test StormTrial.points(start,base,0.,wind,zeros(7)) == base
     run(s, xs) = StormTrial.adaptive(s, base, q, wind, xs)
     points, first = run(start, (1, 3, 2, NaN, NaN))
     @test points[1:4] == base[1:4]

@@ -47,7 +47,8 @@ function workflow(action,raw,date,out;served=SERVED)
     before = inventory(raw,date)
     served_sha = filehash(served)
     publish(out) do tmp
-        prepared = prepare(raw,date)
+        # Only the explicit reproduction command uses the old start-only OMNI cutoff.
+        prepared = prepare(raw,date;historical=action=="historical-score")
         if action in ("all","tables")
             tables(prepared.data,tmp)
         end

@@ -30,22 +30,40 @@ function files_in(log,pattern;optional=false)
     paths
 end
 function logrows(path,header)
-    readline(path)==header || error("unexpected header in $path")
-    CSV.Rows(read(path);strict=true,types=String)
+    bytes = read(path)
+    readline(IOBuffer(bytes))==header || error("unexpected header in $path")
+    names = Tuple(Symbol.(split(header,',')))
+    # CSV.Rows parses fields lazily. Read the trailing optional columns as
+    # well, so that a short record is not mistaken for explicit blanks.
+    (NamedTuple{names}(Tuple(x)) for x in CSV.Rows(bytes;strict=true,types=String))
+end
+function record_time(path,s)
+    dt = timestamp(s)
+    endswith(first(splitext(path)),Dates.format(dt,"yyyy-mm")) || error("timestamp outside the month of $path")
+    C.hours(dt)
+end
+function valid_window(t,name,w)
+    issued,a,b = C.datetime.((t,w.a,w.b))
+    issued<=a && Hour(24)-Minute(1)<=b-a<=Hour(48)+Minute(1) || return false
+    if startswith(name,"day ")
+        i = findfirst(==(name),ISSUES.daily)
+        return !isnothing(i) && a==issued+Day(i-1) && b==issued+Day(i)
+    end
+    !isempty(name) && starttime(name)<=issued
 end
 function outlooks(log)
     data = Dict{Float64,Outlook}()
     states = Dict{Float64,WindState}()
     for path in files_in(log,r"^outlooks_\d{4}-\d\d\.csv$")
         for x in logrows(path,LOG_FIELDS)
-            t,name,status = hours(x.issued),String(x.window),String(x.catalogue)
+            t,name,status = record_time(path,x.issued),String(x.window),String(x.catalogue)
             status in ("ok","quiet","stale","partial","unavailable") || error("unknown catalogue status $status")
             o = get!(()->Outlook(t,status,String[],Dict{String,Logged}()),data,t)
             o.status==status || error("mixed statuses in an outlook")
             p = parse.(Float64,(x.odds_50,x.odds_100,x.odds_200,x.odds_300))
             all(v->0<=v<=1,p) && issorted(p;rev=true) || error("bad logged odds for $name")
             row = Logged(hours(x.opens),hours(x.closes),p)
-            t<=row.a<row.b || error("invalid logged times")
+            valid_window(t,name,row) || error("invalid logged window for $name")
             if haskey(o.windows,name)
                 row==o.windows[name] || error("conflicting duplicate for $name")
             else
@@ -54,9 +72,12 @@ function outlooks(log)
             end
         end
     end
+    for o in values(data)
+        all(k->haskey(o.windows,k),ISSUES.daily) || error("incomplete daily outlook at $(C.datetime(o.t))")
+    end
     for path in files_in(log,r"^outlook_states_\d{4}-\d\d\.csv$";optional=true)
         for x in logrows(path,STATE_FIELDS)
-            t = hours(x.issued)
+            t = record_time(path,x.issued)
             fields = (x.dst,x.field,x.wind_speed,x.southward,x.ions,x.yearly_field,x.storm_share)
             dst,f,v,s,ions,y,r = map(x->ismissing(x) ? NaN : parse(Float64,x),fields)
             C.EarthState(;dst,field=f,wind_speed=v,southward=s,ions,yearly_field=y,storm_share=r)
@@ -84,7 +105,9 @@ function select_windows(outlooks,first,stop)
             push!(launches,name)
             w = o.windows[name]
             w.a>o.t && w.b<stop || continue
-            for (issue,source) in zip(EVENT_ISSUES,(o,prior(max(o.t,w.a-12)),prior(w.a)))
+            # Day before includes exactly twelve hours. Opening is strictly earlier.
+            opening = outlooks[searchsortedfirst(times,w.a)-1]
+            for (issue,source) in zip(EVENT_ISSUES,(o,prior(max(o.t,w.a-12)),opening))
                 push!(chosen,Selection(:realtime,name,issue,source,w,issue=="launch"))
             end
         end
@@ -109,28 +132,45 @@ end
 function changes(log)
     rows = Change[]
     for path in files_in(log,r"^catalogue_\d{4}-\d\d\.jsonl$")
-        seen = Set{String}()
-        for line in readlines(path)
+        latest = Dict{String,Float64}()
+        batch = Dict(k=>Dict{String,Union{Nothing,Entry}}() for k in LISTS)
+        for line in eachline(path)
             x = JSON.parse(line;dicttype=Entry)
-            k,t = x["list"],hours(x["asked"])
+            k,t = x["list"],record_time(path,x["asked"])
             k in LISTS || error("unknown catalogue channel $k")
-            if !(k in seen)
-                push!(rows,Change(t,k,"",nothing,true))
-                push!(seen,k)
+            fresh = !haskey(latest,k)
+            previous = get(latest,k,-Inf)
+            t>=previous || error("out-of-order catalogue changes in $path for $k")
+            fresh && push!(rows,Change(t,k,"",nothing,true))
+            t>previous && empty!(batch[k])
+            latest[k] = t
+            if get(x,"empty",false)
+                fresh && !haskey(x,"id") && !haskey(x,"entry") || error("invalid empty catalogue marker")
+                batch[k][""] = nothing
+                continue
             end
-            get(x,"empty",false) && continue
-            push!(rows,Change(t,k,x["id"],get(x,"entry",nothing),false))
+            id,entry = x["id"],get(x,"entry",nothing)
+            id isa String && !isempty(strip(id)) && !haskey(batch[k],"") || error("bad catalogue id or contradictory empty list")
+            if haskey(batch[k],id)
+                isequal(batch[k][id],entry) || error("conflicting catalogue changes for $k at $t")
+                continue
+            end
+            batch[k][id] = entry
+            push!(rows,Change(t,k,id,entry,false))
         end
     end
     !isempty(rows) || error("empty catalogue record")
     sort!(rows;by=x->x.t)
 end
 function ids_of(x)
-    haskey(x,"associatedCMEID") && return [x["associatedCMEID"]]
+    if haskey(x,"associatedCMEID")
+        id = record_label(x["associatedCMEID"])
+        isnothing(id) && error("unidentified CME analysis in service log")
+        return [id]
+    end
     ids = String[]
     for c in something(x["cmeInputs"],())
-        id = get(c,"CMEID",nothing)
-        isnothing(id) && (id=get(c,"cmeid",nothing))
+        id = simulation_input_id(c;logged=true)
         !isnothing(id) && push!(ids,id)
     end
     ids
@@ -139,7 +179,10 @@ function snapshot(lists,t)
     function readlists(a,b)
         names = unique([id for entries in (a,b) for x in values(entries) for id in ids_of(x)])
         starts = [id=>starttime(id) for id in names]
-        cat = catalogue(starts,collect(values(a)),collect(values(b));seen=cutoff(t))
+        # Match the live reader's order for repeated simulation IDs.
+        runs = [r for r in values(b) if !isempty(ids_of(r))]
+        sort!(runs;by=r->completion(r["modelCompletionTime"]),alg=MergeSort)
+        cat = catalogue(starts,collect(values(a)),runs;seen=cutoff(t),logged=true)
         cat.skipped==0 || error("unreadable analysis in service log")
         cat
     end

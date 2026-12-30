@@ -69,6 +69,17 @@ function metadata(dir, bounds=nothing)
     all(i -> 0 <= arrived[i] <= issue[i] && arrived[i]%5==0, eachindex(issue)) || error("invalid arrival minute")
     anchor = fld.(issue, 60) .- 1
     all(i -> known[i] <= anchor[i], eachindex(issue)) || error("hourly reading after issue")
+    # Before station coverage only completed hours at page receipt
+    # are available. With stations the current estimate or the latest
+    # settled hour may be used. Reject mixed clocks from older tables.
+    for i in eachindex(issue)
+        view[i]==1 && kind[i]==Int(TableRows.dst_late) || continue
+        delay,part = divrem(issue[i]-arrived[i],60)
+        released = fld(arrived[i],60)-1
+        settled = fld(arrived[i]-FINAL_AFTER_MIN,60)
+        part==0 && delay in LATE_HOURS && known[i] in (released,anchor[i],settled) ||
+            error("incompatible Dst receipt at row $i, rebuild tables and retrain")
+    end
     final = last_target_hour.(issue)
     years = calyear.(anchor)
     valid = map(eachindex(issue)) do i
@@ -84,9 +95,23 @@ function metadata(dir, bounds=nothing)
     (; spec, n, issue, kind, view, arrived, anchor, final, years, valid)
 end
 
+# Field bins are one-based. The last bin available to a research
+# issue ends at least five minutes earlier and at most two days earlier.
+function wind_bins(m)
+    bins = column(table(), "wind_bin.i64", Int64, m.n)
+    for i in eachindex(bins)
+        t = bins[i]
+        t == SF.NO_DATA && continue
+        t > 0 && m.kind[i] != Int(TableRows.wind_lost) &&
+            1 <= fld(m.issue[i],5)-t <= SF.FIELD_AGE_LIMIT_BINS ||
+            error("invalid field bin for wind labels at row $i")
+    end
+    return bins
+end
+
 function preflight(dir, bounds)
     m = metadata(dir, bounds)
-    column(table(), "wind_bin.i64", Int64, m.n)
+    wind_bins(m)
     for stage in ("wind", "targets")
         allow_post2019() || number(table(), stage*"_last_hour.txt") == FIRST_TEST_HOUR-1 ||
             error("rebuild $stage for the development period")
@@ -154,10 +179,10 @@ function masks_for(dir)
 end
 
 function wind_mask(m)
-    bins = column(table(), "wind_bin.i64", Int64, m.n)
+    bins = wind_bins(m)
     map(eachindex(bins)) do i
         t = bins[i]
-        0 < t <= 12length(m.left)-83 || return false
+        0 < t <= 12length(m.left)-84 || return false
         a, b = fld(t, 12), fld(t+83, 12)
         calyear(a) == m.years[i] == calyear(b) &&
             !any(@view m.protected[a+1:b+1]) && !any(!iszero, @view m.left[a+1:b+1])

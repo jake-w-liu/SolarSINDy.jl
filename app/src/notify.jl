@@ -40,8 +40,12 @@ end
 # A process can host several services. A state file identifies the
 # deployment whose alerts, restart marker and in-flight writes it owns.
 function _new_alert_context()
-    return (seen=Ref(false), persisted=Ref(false), level=Ref(-1), stale=Ref(false),
+    return (seen=Ref(false), persisted=Ref(false), unsaved=Ref(false), level=Ref(-1), stale=Ref(false),
             loaded=Ref(false), raised=Dict{Symbol,Tuple{Int,DateTime}}(),
+            latest_issue=Ref{Union{Nothing,DateTime}}(nothing),
+            horizon_issues=Ref{Union{Nothing,NTuple{length(LIVE_CYCLE_HORIZONS),DateTime}}}(nothing),
+            horizon_levels=Ref{Union{Nothing,NTuple{length(LIVE_CYCLE_HORIZONS),Int}}}(nothing),
+            recovery_after=Ref{Union{Nothing,DateTime}}(nothing),
             state_lock=ReentrantLock(), delivery_lock=ReentrantLock(),
             latest_poll=Ref{Union{Nothing,_AlertPoll}}(nothing))
 end
@@ -112,6 +116,23 @@ end
 _live_alert_state(status, upstream_status, dbdt, outage, ctx) =
     alert_state_with_outage(compute_alert_state(status, upstream_status, dbdt; ctx), outage)
 
+# A complete cycle is sorted by target. Keep its decision clocks for
+# alert comparisons without adding fields to the public forecast payload.
+function _alert_status(df)
+    status = build_status(df)
+    status.available || return status
+    cycle = serving_cycle(df).cycle
+    times = Tuple(cycle.issue_time_utc_dt)
+    # Retain the class supported by each locked center and watch edge.
+    # Observation revisions and verification fields do not enter either.
+    levels = map(eachrow(cycle)) do row
+        point = first(dst_threat_level(_severity_pred(row)))
+        edge = first(dst_threat_level(_severity_ci05(row)))
+        max(point, something(edge, point))
+    end
+    return merge(status, (horizon_issues=times, horizon_levels=Tuple(levels)))
+end
+
 # Overall alert state = max severity across the live layers, with human-readable reasons, plus a
 # `stale` flag that is true when the primary forecast feed has gone blind (see `_forecast_blind`)
 # and the level of each NOAA and ground input (`nothing` without a current reading).
@@ -141,7 +162,18 @@ function compute_alert_state(status, upstream_status, dbdt; ctx=_PRIMARY_ALERTS)
         end
     end
     inputs = merge(get(something(upstream_status, (;)), :inputs, (;)), (ground = ground,))
-    return (level = level, reasons = reasons, stale = _forecast_blind(status, ctx), inputs = inputs)
+    state = (level = level, reasons = reasons, stale = _forecast_blind(status, ctx), inputs = inputs)
+    if status.available && !_status_stale(status) && hasproperty(status, :forecast_issue_utc)
+        issue = parse_dt(status.forecast_issue_utc)
+        if !ismissing(issue)
+            state = merge(state, (forecast_issue=issue, horizon_issues=get(status, :horizon_issues, nothing),
+                                  horizon_levels=get(status, :horizon_levels, nothing)))
+        end
+    end
+    if hasproperty(status, :superseded_cycle_incomplete) && status.superseded_cycle_incomplete === true
+        return merge(state, (superseded_cycle_incomplete=true,))
+    end
+    return state
 end
 
 # ---- persistent delivered-state (survives restarts) ------------------------------------
@@ -176,6 +208,48 @@ function _with_input_history(state, at::DateTime; record::Bool=false, ctx=_PRIMA
             end
             changed = before != ctx.raised
         end
+        # The writer keeps pending rows on retry. The maximum decision
+        # time of a coherent cycle can stay unchanged or advance when the
+        # remaining horizons arrive. A strictly earlier maximum indicates
+        # a rollback even within one issue hour.
+        issue = get(state, :forecast_issue, nothing)
+        latest = ctx.latest_issue[]
+        rolled_back = issue !== nothing && latest !== nothing && issue < latest
+        # A retry preserves each locked horizon. The maximum can stay
+        # unchanged while one target regresses. Compare the four decision
+        # times in target order and retain the latest seen for each target.
+        times = get(state, :horizon_issues, nothing)
+        prior = ctx.horizon_issues[]
+        levels = get(state, :horizon_levels, nothing)
+        previous_levels = ctx.horizon_levels[]
+        locked_level = 0
+        newest = issue
+        if times !== nothing && prior !== nothing && floor(issue, Hour) == floor(latest, Hour)
+            rolled_back |= any(times .< prior)
+            if levels !== nothing && previous_levels !== nothing
+                # The writer appends missing horizons on retry and leaves
+                # issued rows locked. Only a new decision for that target
+                # or the end of its forecast hour can retire its warning.
+                for i in eachindex(times)
+                    if times[i] == prior[i] && levels[i] < previous_levels[i] &&
+                       floor(issue, Hour) + Hour(LIVE_CYCLE_HORIZONS[i] + 1) > at
+                        locked_level = max(locked_level, previous_levels[i])
+                    end
+                end
+                levels = map(times, prior, levels, previous_levels) do t, old_t, current, old
+                    t > old_t ? current : t < old_t ? old : max(old, current)
+                end
+            end
+            times = max.(times, prior)
+            newest = maximum(times)
+        end
+        updated = times !== nothing && (times != prior || levels != previous_levels)
+        if record && newest !== nothing && (latest === nothing || newest > latest || (newest == latest && updated))
+            ctx.latest_issue[] = newest
+            ctx.horizon_issues[] = times
+            ctx.horizon_levels[] = levels
+            changed = true
+        end
         level = state.level
         reasons = String[state.reasons...]
         lost = Symbol[]
@@ -191,6 +265,39 @@ function _with_input_history(state, at::DateTime; record::Bool=false, ctx=_PRIMA
             end
         end
         stale = (hasproperty(state, :stale) && state.stale) || !isempty(lost)
+        # The preceding complete forecast can still raise an alert. Wait
+        # for the newest cycle before downgrading one or announcing recovery.
+        # Apply this after any held observations have contributed their level.
+        if ctx.stale[] || level < ctx.level[]
+            if get(state, :superseded_cycle_incomplete, false)
+                stale = true
+                push!(reasons, "newest forecast cycle incomplete, using the preceding cycle")
+            elseif rolled_back
+                stale = true
+                reason = floor(issue, Hour) == floor(latest, Hour) ?
+                    "forecast log has reverted to an earlier issue in the same hour" :
+                    "forecast log has reverted to an earlier issue hour"
+                push!(reasons, reason)
+            end
+        end
+        if locked_level > level
+            stale = true
+            push!(reasons, "a locked forecast weakened without a new issue time")
+        end
+        # If the saved history was unreadable, an existing quiet cycle
+        # may predate a warning we could not restore. Keep the state
+        # unknown through restarts until the next complete, current issue.
+        after = ctx.recovery_after[]
+        if after !== nothing
+            if issue === nothing || !(after < issue <= at) || rolled_back ||
+               get(state, :superseded_cycle_incomplete, false)
+                stale = true
+                push!(reasons, "saved alert history unavailable, awaiting a new complete forecast")
+            elseif record && !stale
+                ctx.recovery_after[] = nothing
+                changed = true
+            end
+        end
         return (state=merge(state, (; level, reasons, stale)), lost=lost, changed=changed)
     end
 end
@@ -215,7 +322,12 @@ function reset_notify!()
     _SEEN_DATA[] = false
     _SEEN_DATA_PERSISTED[] = false
     empty!(_RAISED_INPUTS)
+    _PRIMARY_ALERTS.unsaved[] = false
     _PRIMARY_ALERTS.latest_poll[] = nothing
+    _PRIMARY_ALERTS.latest_issue[] = nothing
+    _PRIMARY_ALERTS.horizon_issues[] = nothing
+    _PRIMARY_ALERTS.horizon_levels[] = nothing
+    _PRIMARY_ALERTS.recovery_after[] = nothing
     return nothing
 end
 
@@ -248,7 +360,41 @@ function _read_delivered_state(raw)
             throw(ArgumentError("invalid raised input level"))
         raised[Symbol(name)] = (Int(value), _restored_input_time(data, name))
     end
-    return (level=Int(level), stale=stale, seen=seen, raised=raised)
+    # An hour-only marker gives a lower bound until the next fresh poll.
+    # Reject contradictory copies before publishing any saved state.
+    marker = get(data, :latest_issue_hour_utc, nothing)
+    hour = marker === nothing ? nothing : parse_dt(marker)
+    hour === nothing || (seen && hour isa DateTime && floor(hour, Hour) == hour && jdt(hour) == marker) ||
+        throw(ArgumentError("invalid alert issue hour"))
+    stamp = get(data, :latest_issue_utc, marker)
+    issue = stamp === nothing ? nothing : parse_dt(stamp)
+    issue === nothing || (seen && issue isa DateTime && jdt(issue) == stamp) ||
+        throw(ArgumentError("invalid alert issue time"))
+    hour === nothing || (issue !== nothing && floor(issue, Hour) == hour) ||
+        throw(ArgumentError("conflicting alert issue times"))
+    saved = get(data, :horizon_issue_times_utc, nothing)
+    times = nothing
+    if saved !== nothing
+        saved isa AbstractVector && length(saved) == length(LIVE_CYCLE_HORIZONS) ||
+            throw(ArgumentError("invalid number of alert horizon times"))
+        times = Tuple(parse_dt(t) for t in saved)
+        all(i -> times[i] isa DateTime && jdt(times[i]) == saved[i], eachindex(times)) &&
+            maximum(times) == issue && floor(minimum(times), Hour) == floor(issue, Hour) &&
+            issue - minimum(times) <= _CYCLE_TOL || throw(ArgumentError("invalid alert horizon times"))
+    end
+    levels = get(data, :horizon_alert_levels, nothing)
+    if levels !== nothing
+        times !== nothing && levels isa AbstractVector && length(levels) == length(times) &&
+            all(x -> x isa Integer && !(x isa Bool) && 0 <= x < length(THREAT_LABELS), levels) ||
+            throw(ArgumentError("invalid alert horizon levels"))
+        levels = Tuple(Int.(levels))
+    end
+    marker = get(data, :recovery_after_utc, nothing)
+    after = marker === nothing ? nothing : parse_dt(marker)
+    after === nothing || (seen && stale && after isa DateTime && jdt(after) == marker) ||
+        throw(ArgumentError("invalid alert recovery time"))
+    return (level=Int(level), stale=stale, seen=seen, raised=raised, issue_hour=hour,
+            issue=issue, horizon_issues=times, horizon_levels=levels, recovery_after=after)
 end
 
 # Load the persisted delivered-state into the in-memory Refs. Best-effort: a missing or corrupt
@@ -259,9 +405,21 @@ function _load_alert_state!(state_path::AbstractString; read_fn::Function=read, 
         ctx.loaded[] && return nothing
         if !isempty(state_path) && isfile(state_path)
             try
-                restored = _read_delivered_state(read_fn(state_path, String))
+                # Retry a transient local read before replacing the saved
+                # state. A format error cannot be fixed by rereading it.
+                raw = try
+                    read_fn(state_path, String)
+                catch e
+                    e isa InterruptException && rethrow()
+                    read_fn(state_path, String)
+                end
+                restored = _read_delivered_state(raw)
                 ctx.level[] = restored.level
                 ctx.stale[] = restored.stale
+                ctx.latest_issue[] = restored.issue
+                ctx.horizon_issues[] = restored.horizon_issues
+                ctx.horizon_levels[] = restored.horizon_levels
+                ctx.recovery_after[] = restored.recovery_after
                 merge!(ctx.raised, restored.raised)
                 if restored.seen
                     ctx.seen[] = true
@@ -271,7 +429,8 @@ function _load_alert_state!(state_path::AbstractString; read_fn::Function=read, 
                 e isa InterruptException && rethrow()
                 # An unreadable existing file cannot establish a clean first start.
                 ctx.seen[] = true
-                @warn "could not load persisted alert state; re-baselining" state_path
+                ctx.recovery_after[] = now(UTC)
+                @warn "could not load persisted alert state; awaiting a new complete forecast" state_path
             end
         end
         # Publish completion only after the persisted baseline and first-data marker
@@ -286,23 +445,33 @@ end
 # truncated state file that would corrupt the restart baseline.
 function _persist_alert_state(state_path::AbstractString, level::Int, stale::Bool, ctx=_PRIMARY_ALERTS)
     isempty(state_path) && return nothing
+    already_reported = ctx.unsaved[]
+    ctx.unsaved[] = true
     try
         dir = dirname(state_path)
         isempty(dir) || isdir(dir) || mkpath(dir)
         tmp = state_path * ".tmp"
         seen = ctx.seen[]
+        issue = ctx.latest_issue[]
+        times = ctx.horizon_issues[]
         open(tmp, "w") do io
             JSON.json(io, (level = level, stale = stale, seen_data = seen,
+                             latest_issue_utc = jdt(issue),
+                             horizon_issue_times_utc = times === nothing ? nothing : jdt.(times),
+                             horizon_alert_levels = ctx.horizon_levels[],
+                             recovery_after_utc = jdt(ctx.recovery_after[]),
+                             latest_issue_hour_utc = issue === nothing ? nothing : jdt(floor(issue, Hour)),
                              raised_inputs = _raised_levels(ctx),
                              raised_input_utc = Dict(name => string(last(entry)) * "Z"
                                                      for (name, entry) in ctx.raised),
                              updated_utc = string(now(UTC)) * "Z"))
         end
         Base.Filesystem.rename(tmp, state_path)
+        ctx.unsaved[] = false
         seen && (ctx.persisted[] = true)
     catch e
         e isa InterruptException && rethrow()
-        @warn "could not persist alert state" state_path error_type=string(nameof(typeof(e)))
+        already_reported || @warn "could not persist alert state" state_path error_type=string(nameof(typeof(e)))
     end
     return nothing
 end
@@ -413,9 +582,11 @@ function _deliver_transition!(state, history, url, now_utc, state_path, post_fn,
                 reason = "baseline set")
     end
 
-    # The first-data marker and the raised inputs can change without any delivered transition. Mirror
+    # The issue time, first-data marker or raised inputs can change without a transition. Mirror
     # them to disk now, re-writing the unchanged delivered state, so that a restart keeps them.
-    ((ctx.seen[] && !ctx.persisted[]) || history.changed) &&
+    # A delivered transition can outlast a failed disk write. Retry the
+    # local save on the next poll even when the webhook has nothing to send.
+    (ctx.unsaved[] || (ctx.seen[] && !ctx.persisted[]) || history.changed) &&
         _persist_alert_state(state_path, prev_level, prev_stale, ctx)
 
     # Decide whether a transition should be delivered and with what message.
@@ -496,7 +667,7 @@ function notify_cycle!(log_path::AbstractString;
     snapshot = snapshot_fn()
     ground = dbdt_fn()
     return _notify_with_history!(url, now_utc, state_path, poll, post_fn) do ctx
-        status = build_status(get_log(log_path))
+        status = _alert_status(_alert_log(log_path))
         _live_alert_state(status, upstream_assessment(snapshot), ground, outage_state(log_path), ctx)
     end
 end

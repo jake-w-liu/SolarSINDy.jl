@@ -25,14 +25,20 @@ status 0 and with the status 1, 64% of those with 6, and none with 3 or 4.
 """
 const ACE_GOOD_STATUS = (field=(0, 2), plasma=(0, 1, 6))
 
-json_number(x) = x isa Real && !(x isa Bool) ? Float64(x) : NaN
+function json_number(x)
+    x isa Real && !(x isa Bool) || return NaN
+    value = Float64(x)
+    # Compare retransmissions with isequal so that paired NaNs agree.
+    # A sign on a rounded zero is not a conflicting measurement.
+    return iszero(value) ? 0.0 : value
+end
 feed_value(row::NamedTuple, key::Symbol) = get(row, key, nothing)
 feed_value(row::AbstractDict, key::Symbol) =
     haskey(row, key) ? row[key] : get(row, String(key), nothing)
 
 "UTC minute of a NOAA time tag. A missing zone means UTC. Reject malformed suffixes."
 function record_time(text)
-    text isa AbstractString || return nothing
+    text isa AbstractString && isascii(text) || return nothing
     tag = match(r"\A(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-])(\d\d):([0-5]\d))?\z", text)
     isnothing(tag) && return nothing
     stamp = tryparse(DateTime, tag[1], dateformat"yyyy-mm-ddTHH:MM")
@@ -72,7 +78,8 @@ spacecraft to its [`SensorRecords`](@ref). Element 1 begins at the UTC minute `o
 be named tuples or dictionaries with string or symbol keys. A record
 with an unknown form is skipped. Returns the numbers of records that were used and skipped.
 New keys use uppercase spacecraft names without surrounding whitespace. Existing unambiguous
-keys are preserved. Within one call, identical records for a spacecraft, UTC minute and product count once. If the
+keys are preserved. Each column needs independent writable storage.
+Within one call, identical records for a spacecraft, UTC minute and product count once. If the
 measurements or quality disagree, all copies count as skipped and the product at that minute
 is marked missing. A later call can replace that minute with a corrected reading.
 
@@ -82,12 +89,19 @@ data but without plasma data therefore counts as a flagged plasma record.
 function read_noaa_records!(records::AbstractDict{String,SensorRecords}, mag, wind, origin::DateTime, minutes::Integer)
     second(origin) == millisecond(origin) == 0 || throw(ArgumentError("feed origin must begin a minute"))
     minutes >= 0 || throw(ArgumentError("negative feed length"))
-    all(r -> length(r.bx) == minutes, values(records)) ||
-        throw(DimensionMismatch("existing sensor records have a different duration"))
     # Reject ambiguous state before modifying any measurement. A replay
     # must resolve to the same instrument even if the spelling changed.
     existing = Dict{String,String}()
-    for name in keys(records)
+    columns = IdSet{Vector}()
+    for (name, r) in records
+        check_sensor_shape(r, minutes)
+        # A shared column would let an update to one instrument
+        # overwrite another and manufacture agreement.
+        for i in 1:fieldcount(SensorRecords)
+            column = getfield(r, i)
+            column in columns && throw(ArgumentError("sensor columns must use separate vectors"))
+            push!(columns, column)
+        end
         id = spacecraft_name(name)
         haskey(existing, id) && throw(ArgumentError("repeated spacecraft in existing records"))
         existing[id] = name

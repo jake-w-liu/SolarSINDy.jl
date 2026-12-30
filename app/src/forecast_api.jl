@@ -283,6 +283,27 @@ function get_log(path::AbstractString; loader = _load_log)
     end
 end
 
+# A cached forecast is useful for display through a failed reload. It
+# cannot establish a fresh all-clear. Use the same snapshot for the
+# webhook and the alerts endpoint, including after a process restart.
+function _alert_log(path::AbstractString)
+    return lock(_LOG_LOCK) do
+        try
+            df = get_log(path)
+            cached = _LOG_CACHE[]
+            if cached !== nothing && cached[2] === df && isfile(path) &&
+               cached[1] == _log_file_identity(path)
+                return df
+            end
+        catch e
+            e isa InterruptException && rethrow()
+            # A failed parse with no previous frame is still an outage.
+            # get_log records the failed file identity for the health API.
+        end
+        return DataFrame()
+    end
+end
+
 """Whether the current bytes of `path` parse, and how long a standing failure has held.
 
 `get_log` degrades to the last good frame when a reload fails, which is what keeps the endpoints
@@ -342,6 +363,21 @@ function _row_is_current_operational(row)
     served_model = _rowget(row, :sub_hourly_model_version)
     return model isa AbstractString && model == CURRENT_OPERATIONAL_MODEL_VERSION &&
            _is_accepted_served_model(served_model)
+end
+
+# The live writer copies the final center and both endpoints to the served
+# and sub-hourly columns. When the super-learner acted, it logs that same
+# triple for the stage too. Contradictory copies cannot certify an alert
+# or a scored forecast. Earlier schemas need not have these columns.
+function _consistent_served_values(row, pred, lo, hi)
+    agrees(name, value) = !hasproperty(row, name) || jnum(getproperty(row, name)) == value
+    agrees(:sub_hourly_pred_dst_nt, pred) &&
+        agrees(:sub_hourly_pred_dst_ci05_nt, lo) &&
+        agrees(:sub_hourly_pred_dst_ci95_nt, hi) || return false
+    _row_superlearner_acted(row) || return true
+    return agrees(:superlearner_pred_dst_nt, pred) &&
+           agrees(:superlearner_ci05_nt, lo) &&
+           agrees(:superlearner_ci95_nt, hi)
 end
 
 # Depth-safe alerting center. A fitted combination can blend toward persistence and therefore report a
@@ -496,7 +532,16 @@ function _serving_cycle_uncached(df::DataFrame)
     newest = _latest_cycle_uncached(df)
     result = (cycle=newest, superseded=false, newest=newest)
     nrow(newest) == 0 && return result
-    _valid_live_cycle(newest) && return result
+    if _valid_live_cycle(newest)
+        # The writer appends each horizon. A final row with an unreadable
+        # issue stamp disappeared from the issue-hour grouping above. Keep
+        # displaying the dated cycle, but treat the append as incomplete
+        # until a coherent dated cycle reaches the end of the log.
+        if hasproperty(df, :issue_time_utc_dt) && ismissing(df.issue_time_utc_dt[end])
+            return (cycle=newest, superseded=true, newest=newest)
+        end
+        return result
+    end
     hasproperty(df, :issue_time_utc_dt) || return result
     issues = collect(skipmissing(df.issue_time_utc_dt))
     isempty(issues) && return result
@@ -568,7 +613,8 @@ function _verified_rows_uncached(df::DataFrame)
         hi = jnum(_operational_ci95(r))
         keep[i] = _row_is_current_operational(r) && valid_lead &&
                   jnum(_rowget(r, :observation_dst_nt)) !== nothing &&
-                  pred !== nothing && lo !== nothing && hi !== nothing && lo <= pred <= hi
+                  pred !== nothing && lo !== nothing && hi !== nothing && lo <= pred <= hi &&
+                  _consistent_served_values(r, pred, lo, hi)
     end
     return view(df, keep, :)
 end
@@ -1198,6 +1244,7 @@ function _valid_live_cycle(cyc::DataFrame)
         abs(horizon - lead_hours) <= 0.05 || return false
         pred !== nothing && lo !== nothing && hi !== nothing || return false
         lo <= pred <= hi || return false
+        _consistent_served_values(r, pred, lo, hi) || return false
         push!(issues, issue)
         push!(targets, target)
     end

@@ -170,6 +170,11 @@ end
     last_year = JSON.json([(; cone("2025-12-21T08:00:00-CME-001", 900.0, "2025-12-21T12:00Z")..., submissionTime="2025-12-21T14:00Z")]); o, _ = program("CMEAnalysis" => last_year, "WSAEnlil" => ""); @test o.catalogue == "unavailable" && noted(o, "another time")
 end
 @testset "15. Compiling does not use up the time" begin
+    start = DateTime(2026, 1, 10, 9)
+    for (url, period) in (("rtsw_mag",1), ("rtsw_wind",1), ("epam",5))
+        times = [DateTime(row.time_tag) for row in JSON.parse(LiveInputs.invented_answer(url))]
+        @test times == collect(start:Minute(period):start+Minute(179))
+    end
     begun = DateTime(2026, 1, 10, 12); c = LiveInputs.read_catalogue(begun, nothing, 60, LiveInputs.Loader(LiveInputs.invented_answer)); s = LiveInputs.read_sources(begun, LiveInputs.Loader(LiveInputs.invented_answer))      # the invented answers go through every step
     @test LiveInputs.PREPARED[] && c.status === :ok && length(c.cmes) == 1 && length(c.cmes[1].runs) == 1 && isempty(c.problems) && isempty(s.problems)
     @test all(k -> k === :storm_share || isfinite(getfield(s.state, k)), CMEStormOdds.STATE_NUMBERS)
@@ -182,6 +187,31 @@ end
     o, _ = program("WSAEnlil" => replace(SIMULATIONS, "[{" => "[{\"a\\u0000\":1},{"; count=1)); @test o.catalogue == "partial" && o.cmes[1].simulated
     o, _ = program("kyoto-dst" => "[[\"time\\u0000\",\"dst\"],[\"2026-12-22 15:00:00\",\"-31\"]]"); @test o.state.dst ≈ -12 && noted(o, "Dst of the last week")                                 # the monthly file stands in
 end
+@testset "Atomic CME records use the model that made the forecast" begin
+    mktempdir() do dir
+        text = read(joinpath(@__DIR__, "reference", "cme_storm_odds", "model_test_2026.toml"), String)
+        path, json = joinpath(dir, "run.toml"), joinpath(dir, "run.json")
+        write(path, text)
+        write(json * ".part", "another write")
+        function mock(url; stop)
+            write(path, text * "\n")
+            return "[]"
+        end
+        args = ["--model", path, "--json", json, "--archive", joinpath(dir, "archive"), "--cache", joinpath(dir, "cache")]
+        redirect_stdout(devnull) do
+            outlook_now(args; issue=DateTime(2016, 5, 22), download=mock)
+            @test JSON.parse(read(json, String)).model.sha256 == bytes2hex(sha256(text))
+            outlook_now(args; issue=DateTime(2016, 5, 22), download=mock)
+            @test JSON.parse(read(json, String)).model.sha256 == bytes2hex(sha256(text * "\n"))
+        end
+        @test read(json * ".part", String) == "another write"
+        dirs = readdir(joinpath(dir, "archive"); join=true)
+        @test length(dirs) == 2 && all(d -> isfile(joinpath(d, "outlook.json")), dirs)
+        @test_throws ErrorException outlook_now(["--model", path, "--json", path]; issue=DateTime(2016, 5, 22), download=mock)
+        @test read(path, String) == text * "\n"
+    end
+end
+
 @testset "17. Files that cannot be written" begin
     file = tempname(); write(file, "a file, no folder"); text = tempname()
     open(io -> redirect_stderr(() -> program(; more=["--archive", file]), io), text, "w"); @test occursin("NOT WRITTEN", read(text, String))

@@ -22,6 +22,28 @@ and the delay of each row, and `start_late.f32` holds the estimates of the hours
 `wind` and `targets` stages, which do not depend on station estimates. The main tables and references always check
 the exact correspondence of the estimates.
 
+### Simulated Dst delays
+
+For a delayed Dst page, the received view uses the last page receipt
+(1, 3, 8, 24, 72 or 240 hours before issue). Before station estimates
+begin, the minute index comes from the archive. The simulation treats
+hourly Dst as available at the end of each hour and uses no hourly Dst
+ending after receipt. This is an approximation of early reporting times.
+From February 2011, it uses the recorded versions of the hourly values
+where available. The archive view retains its own 1–6 hour delay draws.
+
+Station estimates can be newer than the last page. The estimator uses
+only Dst hours whose start was at least 125 minutes before receipt.
+A station backfill during an interruption uses the same limit. If the
+interruption began before station coverage, Dst hours that ended after
+receipt and before coverage stay unavailable.
+
+Earlier received-view tables applied the draw number (1–6 hours) to the
+input cutoff before station coverage, even for a longer page delay.
+Training and replay reject this mismatch. Rebuild the common tables,
+fit in a new run directory and repeat all dependent checks. Historical
+results require their original code, tables and fitted models.
+
 ## Julia workflow
 
 Use Julia 1.13.5 or later in the 1.x series. Forecasting with an existing model uses the package
@@ -145,7 +167,8 @@ The page on the storm forecaster in the manual states the conditions of use of t
    ```
 
    `chain.sh NAME FIRST LAST` also launches the Julia trainer. Each stage writes a record in
-   `.julia-completed.json` after the outputs are complete. A rerun verifies checksums of the input
+   `.julia-completed.json` after checking that its inputs and earlier outputs remain unchanged.
+   A failed stage leaves only previously verified stages in that record. A rerun verifies checksums of the input
    data, source, library and completed outputs before resuming. Use `STOP_AFTER=spread` or
    `STOP_AFTER=mean` to pause at a verified stage. A stale lock, changed inputs or unexpected
    outputs block reuse. Preserve the failed run and use a fresh folder. Package only into a new directory.
@@ -164,7 +187,10 @@ or model verification. A station fit checks through the main feature table,
 and fallback calibration checks through the second equation weights. Keep
 exactly one record, `.julia-completed.json` or the historical `.completed.json`.
 The checks use local files and also work after moving a run across operating
-systems. They do not require the original trainer. If a check fails, preserve
+systems. They do not require the original trainer. The package check also verifies
+the source histories, packaged coefficients, trees and calibration. Its 4,000
+distinct test rows must match the recorded point forecasts and all seven
+quantiles for each target before comparison with the service. If a check fails, preserve
 the run and restore the matching files or rebuild in a new folder. The record
 must come from a trusted source and the inputs must remain fixed during use.
 
@@ -221,6 +247,69 @@ The study scores outages at hours 1, 2, 3, 4, 6 and 7. For a service check, run
 in every outage and between-hour comparison. It returns a failing exit status for a
 loss, a failed coverage check or a missing required comparison at any of the seven hours.
 Keep its totals separate from the study totals printed by `outages` and `assess`.
+
+### Rank possible storm onsets
+
+`StormForecaster.forecast_with_onset_priority(model, history, issue)` is experimental.
+A usable issue must fall on or after 1 January 2014 UTC. The function takes
+the same keywords as `forecast_if_current` and also withholds stale forecasts.
+Otherwise `result.forecast` is the ordinary
+forecast. The separate `result.priority` matrix has two rows (−50 and −100 nT)
+and seven hourly columns. Compare scores within one row and lead. No cutoff
+or alert is applied. Use `result.forecast.odds` for probabilities.
+
+A C3 onset follows twelve consecutive hourly readings above its threshold.
+For any onset one to seven hours ahead, those twelve hours include the last
+six completed hours. A recent low estimate therefore reduces the priority
+of a repeat. The calculation uses the forecast's own input vector, including
+the estimated current hour and the six-hour minimum. A low estimate counts
+fully at two reported standard errors below the threshold and proportionally
+in between. At zero reported error, equality counts as low. If both index
+sources are over ten minutes old or the error is unknown, retain the original
+hourly values.
+
+Let `s` be the weighted evidence of a repeat, seven eighths from the current
+hour and one eighth from the six-hour minimum. For hourly probability `p` the score is
+`p / (1 + s * (1 - p))`. Raise the −50 score to the −100 score if needed
+to preserve severity order. The weights were chosen on held-fold forecasts
+from 1995–2013 (received wind from 2001), comparing lead time and low-hour
+hits on 1995–2008, 2009–2011 and 2012–2013. The folds share training years and a pooled interval calibration.
+The [DstNow parameter file](../../deploy/dst_now/dstnow_parameters.txt)
+records a 2012–2019 fit for the upstream station estimates. The received
+replay therefore overlaps this fit even when the input cutoffs are causal.
+Treat 2014–2019 as development data.
+
+```sh
+for view in 0 1; do
+    julia --project="$F/native" "$F/storm.jl" onset-priority norm 2014 2019 "$view" default BASELINE_ROOT
+    julia --project="$F/native" "$F/test/check_onset_priority.jl" norm "$view"
+done
+```
+
+The first command prints the original C3 check, the experimental comparison
+and counts for every reference. `eligible` scores hours when the observed
+starting index exceeded the threshold. `all` includes hours already at or below
+it. `repeats` counts hits from those already low starts. `lead_hours` sums the
+earliest warnings over all qualifying onsets, with zero for each miss.
+The matched cutoffs use evaluation outcomes and serve as retrospective benchmarks.
+Neither this command nor the ranking changes `full` or `assess`.
+
+The second command prints one JSON record per forward comparison. It fixes
+cutoffs using only the earlier folds. For each lead it matches the historical
+false-alarm count for one of the five physical and persistence controls or the count
+at a fixed probability of 5, 10, 20, 30 or 50 percent. It also tests 90 and
+80 percent of each earlier budget. With `guard=true` both rankings require
+a fresh estimate above the threshold, using only issue-time data.
+`all_false` and `all_hits` retain all issue hours even for `eligible` comparisons.
+Outages have no continuous hourly history for measuring lead time, so their
+records report counts only. Earlier warnings can cost repeat detections or
+increase false alarms after transfer. All operating points are experimental.
+
+For example, compare `priority` with `original` on `2014-2019` for `all`,
+`guard=false`, `budget=100` and the five reference controls. The total lead
+time increased in all 20 comparisons across the two views and thresholds.
+The false-alarm count also increased in 14. The matched benchmark alone
+cannot establish performance at fixed cutoffs.
 
 ### Test a gap in the minute index
 

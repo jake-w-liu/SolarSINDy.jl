@@ -21,6 +21,26 @@ const A, B = "2026-12-20T08:00:00-CME-001", "2026-12-20T09:00:00-CME-001"
     @test LiveInputs.number.([3, "3.5", " -4 ", 2.0f0]) == [3, 3.5, -4, 2] && all(isnan, LiveInputs.number.([nothing, "", "fast", true, Inf, "1e999"]))
 end
 
+@testset "Subsecond receipt times and UTC offsets" begin
+    t = DateTime(2016, 5, 22, 12)
+    @test LiveInputs.utc("2016-05-22T12:00:00.1Z") == t + Millisecond(100)
+    @test LiveInputs.utc("2016-05-22T14:00:00.123000+0200") == t + Millisecond(123)
+    @test LiveInputs.utc("2016-05-22T12:00:00.000001Z") == t + Millisecond(1)
+    @test LiveInputs.utc("2016-05-22T12:00:00.99999Z") == t + Second(1)
+    @test all(isnothing, LiveInputs.utc.(["2016-05-22T12:00:00.Z", "2016-05-22T12:00+24:00", "2016-05-22T12:00-0360"]))
+end
+
+@testset "Weekly Dst conflicts retain the monthly value" begin
+    t = DateTime(2016, 5, 22, 12)
+    text = "DST1605*22RRX020   0" * join(lpad(h == 10 ? -120 : -12, 4) for h in 0:24)
+    state(rows) = read_state(t; dst_week=rows, dst_months=[text]).state.dst
+    row(v, stamp=t-Hour(2)) = (time_tag=string(stamp), dst=v)
+    @test state([row(-30), row(-30)]) == -16.5
+    for rows in ([row(-30), row(-60)], [row(-60), row(-30)], [row(-3000)], [row(-30, t-Hour(2)+Minute(5))])
+        @test state(rows) == -39.
+    end
+end
+
 @testset "Monthly Dst file" begin
     t, v, p = read_kyoto_month(sample("dst2610.txt")); d = Dict(zip(t, v))
     @test length(t) == 31 * 24 && t[1] == DateTime(2026, 10, 1) && t[end] == DateTime(2026, 10, 31, 23) && isempty(p)
@@ -94,6 +114,60 @@ end
                                  parts=(:bx_gsm,:by_gsm,:bz_gsm)) === nothing
 end
 
+@testset "Sparse NOAA data retain their sampling interval" begin
+    t = DateTime(2016, 5, 22, 12)
+    stamp(m) = string(t - Hour(2) + Minute(m))
+    wind(minutes) = [(time_tag=stamp(m), proton_speed=400. + m) for m in minutes]
+    @test isnan(read_state(t; wind=wind([0])).state.wind_speed)
+    @test isnan(read_state(t; wind=wind(0:5:55)).state.wind_speed)
+    @test read_state(t; wind=wind(0:19)).state.wind_speed == 409.5
+    ions = [(time_tag=stamp(m), p7=0.1) for m in 0:5:15]
+    @test isnan(read_state(t; ions=ions[1:3]).state.ions)
+    @test read_state(t; ions).state.ions == -1.
+    bad = [(time_tag=stamp(m), bt=5. + m / 100, bx_gsm=275., by_gsm=275., bz_gsm=-2.) for m in 0:59]
+    answer = read_state(t; field=bad, wind=wind(0:19))
+    @test isnan(answer.state.field) && answer.state.wind_speed == 409.5
+    @test any(contains("impossible"), answer.problems)
+end
+
+@testset "Standby measurements bridge the active instrument's first hour" begin
+    t = DateTime(2016, 5, 22, 12)
+    wind(active, minutes, v) = [(time_tag=string(t + Minute(k)), active=active, source=active ? "A" : "B",
+                                 proton_speed=v + mod(k, 11)) for k in minutes]
+    primary = wind(true, -60:6, 300.)
+    backup = wind(false, -240:-61, 430.)
+    release = t + Minute(6)
+    before = release - Millisecond(1)
+    state(dt, rows) = read_state(dt; wind=rows)
+    @test isnan(state(before,primary).state.wind_speed)
+    for rows in (vcat(primary,backup),vcat(backup,primary))
+        prior = state(before,rows)
+        @test prior.state.wind_speed == state(before,backup).state.wind_speed
+        @test prior.newest["solar wind speed"] == t - Minute(61)
+        @test state(release,rows).state.wind_speed == state(release,primary).state.wind_speed
+    end
+end
+
+@testset "NOAA bursts cannot supply missing minutes" begin
+    t = DateTime(2016, 5, 22, 12)
+    h = t - Hour(2)
+    wind = [(time_tag=string(h + Millisecond(i)), proton_speed=400. + i, active=true, source="A") for i in 1:20]
+    ions = [(time_tag=string(h + Minute(i)), p7=0.1) for i in 0:3]
+    sparse = read_state(t; wind, ions)
+    @test isnan(sparse.state.wind_speed) && isnan(sparse.state.ions)
+    @test any(contains("conflicting"), sparse.problems)
+    backup = [(time_tag=string(h + Minute(i)), proton_speed=500. + i, active=false, source="B") for i in 0:19]
+    for rows in (vcat(wind,backup), vcat(backup,wind))
+        @test read_state(t; wind=rows).state.wind_speed == 509.5
+    end
+    repeated = [merge(backup[end], (; time_tag=string(h + Minute(19) + Millisecond(i)))) for i in 1:15]
+    for rows in (vcat(repeated,backup), vcat(backup,repeated))
+        out = read_state(t; wind=rows)
+        @test out.state.wind_speed == 509.5
+        @test out.newest["solar wind speed"] == h + Minute(19) + Millisecond(15)
+    end
+end
+
 @testset "Choice of the spacecraft and stuck values" begin
     issue = DateTime(2026, 12, 22, 12); minutes = 1:360
     rows(craft, active, value) = [Dict{Symbol,Any}(:time_tag => string(issue - Minute(k)), :active => active, :source => craft, :bt => value(k), :overall_quality => 0) for k in minutes]
@@ -150,6 +224,44 @@ end
     @test lost([good], [run_of("x", "2026-12-20T14:10Z", nothing, "junk")]) == lost([good, 5], []) == lost([good, analysis(B, "?", 700.0)], []) == 1 && lost([good, analysis(A, "?", 700.0)], []) == 0
 end
 
+@testset "A later or unusable report cannot establish first sight" begin
+    t = DateTime(2016, 12, 20, 13)
+    id = "2016-12-20T08:00:00-CME-001"
+    x = analysis(id, "2016-12-20T13:00:00.001Z", 700.; t21="2016-12-20T12:00Z")
+    y = analysis(id, "2017-01-12T18:00Z", 790.; t21="2017-01-12T13:00Z", version=2)
+    invalid = analysis(id, "2016-12-18T13:00Z", 9000.; t21="2016-12-18T12:00Z")
+    for records in ([y, x], [x, y], [invalid, y, x])
+        e = only(read_donki(records, []).cmes)
+        @test e.start == t - Hour(5)
+        @test CMEStormOdds.cone_at(e, t) === nothing
+        @test CMEStormOdds.cone_at(e, t + Millisecond(1)).speed == 700.
+    end
+    r = run_of("run", "2016-12-20T13:00:00.0001Z", "2016-12-21T13:00Z", [input(id, 710.; t21="2016-12-20T12:00Z")])
+    bad = run_of("run", "?", nothing, [input(id, 700.)])
+    stale = run_of("run", "2016-12-20T12:00Z", nothing, "junk")
+    for runs in ([r], [bad, r], [stale, r])
+        e = only(read_donki([y], runs).cmes)
+        @test e.start == t - Hour(5)
+        @test CMEStormOdds.simulation_at(e, t + Hour(1)) === nothing
+        @test CMEStormOdds.simulation_at(e, t + Hour(1) + Millisecond(1)).arrival == t + Day(1)
+    end
+end
+
+@testset "Unidentified reports never share a synthetic CME" begin
+    t = "2016-12-20T13:00Z"
+    x = analysis(nothing, t, 700.; t21="2016-12-20T12:00Z")
+    x[:associatedCMEstartTime] = "2016-12-20T08:00Z"
+    y = merge(x, Dict(:associatedCMEID=>" ", :associatedCMEstartTime=>"2016-12-20T09:00Z"))
+    r = read_donki([x,y], [])
+    @test isempty(r.cmes) && r.unread == 2 && any(contains("identifier"), r.problems)
+    @test only(read_donki([merge(x, Dict(:associatedCMEID=>"named"))], []).cmes).id == "named"
+    first = "2016-12-20T08:00:00-CME-001"
+    second = "2016-12-20T09:00:00-CME-002"
+    run(id) = run_of(" ",t,nothing,[input(id,700.; t21="2016-12-20T12:00Z")])
+    @test [c.id for c in read_donki([], [run(first), run(second)]).cmes] == [first,second]
+    @test read_donki([], [run(nothing)]).unread == 1
+end
+
 @testset "Random damage" begin
     # 400 answers with one to four values replaced by nonsense: nothing may end the program, and the odds stay odds
     model, issue, rng = load_model(joinpath(@__DIR__, "reference", "cme_storm_odds", "model_test_2026.toml")), DateTime(2026, 12, 21, 12), Xoshiro(20261223)
@@ -199,6 +311,31 @@ end
     seconds = @elapsed ((_, requests) = served(url -> (@test_throws Exception LiveInputs.download_text(url; stop=time() + 2)), 0, 0, 0, 0)); @test length(requests) == 1 && 1 < seconds < 10      # a silent server costs the limit and is not asked again after it
 end
 
+@testset "Cache dates and source periods" begin
+    @test isempty(LiveInputs.read_omni_year("2015 366 0 0 0 0 0 0 5").values)
+    @test LiveInputs.read_omni_year("2016 366 0 0 0 0 0 0 5").first == DateTime(2016,12,31)
+    mktempdir() do d
+        issue = DateTime(2016, 5, 22, 12)
+        problems = String[]
+        path = joinpath(d, "future")
+        write(path, "old")
+        f = Base.Filesystem.open(path, Base.Filesystem.JL_O_RDWR)
+        Base.Filesystem.futime(f, time() + 1e6, time() + 1e6)
+        close(f)
+        @test_throws ErrorException LiveInputs.cached_text(_ -> error("offline"), "test", d, "future", 1, problems; good=!isempty)
+        table = "DST1605*22RRX020   0" * lpad(-12, 4)^25
+        body(url) = occursin("realtime", url) ? replace(table, "1605" => "1604") : table
+        @test LiveInputs.dst_month(body, Date(2016, 5), issue, d, problems) == table
+        @test !isfile(joinpath(d, "dst_realtime-201605.txt"))
+        @test isfile(joinpath(d, "dst_provisional-201605.txt"))
+        # A neighbour's annual file can otherwise overwrite its genuine observations.
+        annual(v) = join(("2015 $day $hour 0 0 0 0 0 $v" for day in 105:320 for hour in 0:23), '\n')
+        yearly(url) = annual(occursin("2015.dat", url) ? 5.5 : 17.5)
+        @test LiveInputs.yearly_field_now(yearly, issue, d, problems) == 5.5
+        @test !isfile(joinpath(d, "omni2_2016.dat"))
+    end
+end
+
 @testset "Cache" begin
     folder, problems, requests = mktempdir(), String[], Ref(0); long_text(x) = length(x) > 3
     text(answer; hours=1) = LiveInputs.cached_text(url -> (requests[] += 1; answer isa Exception ? throw(answer) : answer), "https://x", folder, "a.txt", hours, problems; good=long_text)
@@ -215,6 +352,14 @@ end
     @test readdir(folder) == ["a.txt"] && isempty(problems)
     LiveInputs.keep(folder, "a.txt", "updated", problems)
     @test read(joinpath(folder, "a.txt"), String) == "updated" && isempty(problems)
+    part = joinpath(folder, "a.txt.part")
+    write(part, "unrelated")
+    payloads = [repeat("payload $k\n", 5000) for k in 1:8]
+    @sync for body in payloads
+        @async LiveInputs.keep(folder, "a.txt", body, problems)
+    end
+    @test read(joinpath(folder, "a.txt"), String) in payloads && isempty(problems)
+    @test read(part, String) == "unrelated"
     blocked = mkdir(joinpath(folder, "blocked"))
     marker = joinpath(blocked, "example")
     write(marker, "existing")

@@ -36,6 +36,80 @@ end
     @test R.arrival(20.,10.)≈.65*14.3+.35*20
 end
 
+@testset "Daily magnetic vectors require simultaneous minutes" begin
+    day = Date(2016,5,22)
+    function sample(kind,values;historical=false)
+        io = IOBuffer()
+        rate = kind==:epam ? 12 : 60
+        for i in 0:24rate-1
+            clock = 100(i÷rate)+(60÷rate)*(i%rate)
+            rest = values(i%rate)
+            println(io,"2016 05 22 $clock 0 0 0 ",join(rest,' '))
+        end
+        R.ace_rows(seekstart(io),"test",kind,day,true;historical)
+    end
+    disjoint(m) = (m<20 ? 3. : -9999., 20<=m<40 ? 4. : -9999., m>=40 ? 2. : -9999.)
+    d = sample(:mag,disjoint)
+    @test all(isnan,d.bt) && all(==(2.),d.bz)
+    @test all(==(sqrt(29.)),sample(:mag,disjoint;historical=true).bt)
+    for n in (19,20,60)
+        x = sample(:mag,m->m<n ? (3.,4.,0.) : (-9999.,12.,0.))
+        @test n<20 ? all(isnan,x.bt) : all(==(5.),x.bt)
+    end
+    @test all(isnan,sample(:mag,m->(275.,275.,0.)).bt)
+    @test all(isnan,sample(:swepam,m->(0.,9999.)).speed)
+    @test all(==(999.),sample(:swepam,m->(0.,999.)).speed)
+    @test all(==(9999.),sample(:swepam,m->(0.,9999.);historical=true).speed)
+end
+
+@testset "Only completed wind bins and released Dst enter the current fit" begin
+    issue = DateTime(2016,5,22,12)
+    t = C.hours(issue)
+    ace = R.Series(t-5,1,fill(NaN,12))
+    m = (hourly=(dst=R.Series(t-2,1,[-100.]),field=ace),
+         ace=(bz=ace,bt=ace,speed=ace,ions=ace),
+         five=(bz=R.Series(t-3,12,[fill(-2.,36);-20.]),
+               bt=R.Series(t-3,12,[fill(5.,36);50.]),
+               speed=R.Series(t-3,12,[fill(400.,36);1000.])))
+    at(dt;historical=false) = R.windstate(m,C.hours(dt);historical)
+    @test isnan(at(issue-Millisecond(1)).dst) && at(issue).dst==100.
+    @test at(issue-Millisecond(1);historical=true).dst==100.
+    for dt in (issue,issue+Millisecond(1),issue+Minute(1),issue+Minute(5)-Millisecond(1))
+        s = at(dt)
+        @test (s.speed,s.field,s.electric)==(400.,5.,.8)
+    end
+    old = at(issue+Minute(1);historical=true)
+    @test old.speed==(35*400+1000)/36 && old.field==(35*5+50)/36
+    @test isequal(at(issue+Minute(5)),old)
+    # Outcomes still use the start-labelled half-open interval.
+    @test last(R.between(m.five.speed,t-3,t+1/60))==1000.
+    @test last(R.completed(m.five.speed,t+1/60,3))==400.
+end
+
+@testset "Service replay keeps every eligible CME" begin
+    t = R.hours("2016-05-22T12:00:00")
+    m = (hourly=(dst=R.Series(t-9000,1,fill(-12.,9500)),field=R.Series(t-11000,1,fill(6.,11500))),
+         ace=(bz=R.Series(t-15,1,zeros(240)),bt=R.Series(t-15,1,fill(5.,240)),
+              speed=R.Series(t-15,1,fill(400.,240)),ions=R.Series(t-15,1,ones(240))),
+         symh=R.Series(t,60,fill(-43.,60*200)))
+    w = R.Logged(t,t+24,(.5,.2,.1,.05))
+    o = R.Outlook(t,"ok",["day 1"],Dict("day 1"=>w))
+    selection = R.Selection(:daily,"2016-05-22","day 1",o,w,true)
+    changes = R.Change[]
+    for i in 1:40
+        id = "2016-05-20T06:00:00-CME-" * lpad(i,3,'0')
+        x = R.Entry("associatedCMEID"=>id,"link"=>"a/1/b","versionId"=>1,
+                    "submissionTime"=>R.stamp(t-48),"time21_5"=>R.stamp(t-49),
+                    "latitude"=>0.,"longitude"=>0.,"halfAngle"=>45.,"speed"=>700.)
+        push!(changes,R.Change(t,"analyses",id,x,false))
+    end
+    rows,_ = R.replay_inputs([selection],Dict(),changes,m)
+    @test length(only(rows).clouds)==40
+    clouds = [string(i)=>c for (i,c) in enumerate(only(rows).clouds)]
+    table = R.window(m,t,t,t+24,only(rows).state,clouds)
+    @test length(table.clouds)==20
+end
+
 @testset "Likelihood, censoring, shapes, gradient and deployment" begin
     obs = [R.design(observation(y;lead=t,clouds=c)) for y in (0.,19.,20.,21.,80.,230.) for t in (0.,6.) for c in
            (R.Cloud[],[R.strong(0.)],[R.strong(0.),R.strong(12.)])]
@@ -138,6 +212,73 @@ end
         write(broken,replace(read(R.frozen("2.1"),String),"softness = 8.5"=>"softness = 8.4"))
         @test_throws ErrorException R.parameters(broken)
     end
+end
+
+@testset "Service record completeness and strict opening time" begin
+    mktempdir() do d
+        t = R.hours("2016-05-22T12:00:00.001")
+        path = joinpath(d,"outlooks_2016-05.csv")
+        function row(h,name,a,b)
+            R.logline(path,R.LOG_FIELDS,(R.stamp(t+h),name,R.stamp(t+a),R.stamp(t+b),
+                      .55,.2,.05,.01,"","","","ok","","","",""))
+        end
+        row(0,"day 1",0,24)
+        @test_throws ErrorException R.outlooks(d)
+        row(0,"day 2",24,48)
+        row(0,"day 3",48,72)
+        id = "2016-05-22T12:00:00-CME-001"
+        row(0,id,36,72)
+        for h in (24,35,36), k in 1:3
+            row(h,"day $k",h+24(k-1),h+24k)
+        end
+        offers,_ = R.outlooks(d)
+        selected = R.select_windows(offers,t-1,t+160)
+        @test [f.source.t-t for f in selected if f.kind==:realtime] == [0,24,35]
+        saved = read(path)
+        row(0,id*"a",2,4)
+        @test_throws ErrorException R.outlooks(d)
+        write(path,saved)
+        row(48,"day 1",49,73)
+        @test_throws ErrorException R.outlooks(d)
+        write(path,saved)
+        mv(path,joinpath(d,"outlooks_2016-06.csv"))
+        @test_throws ErrorException R.outlooks(d)
+        cat = joinpath(d,"catalogue_2016-05.jsonl")
+        a = (;asked=R.stamp(t),list="analyses",id="x",entry=Dict("associatedCMEID"=>id))
+        gone = (;asked=R.stamp(t+1),list="analyses",id="x")
+        save(xs...) = write(cat,join(R.JSON.json.(xs),'\n')*"\n")
+        save(a,a,gone)
+        @test length(R.changes(d)) == 3  # reset, entry, withdrawal
+        for bad in ((gone,a),(a,(;gone...,asked=a.asked)),((;a...,empty=true),),
+                    (a,(;asked=gone.asked,list="analyses",empty=true)))
+            save(bad...)
+            @test_throws ErrorException R.changes(d)
+        end
+    end
+end
+
+@testset "Replay keeps distinct runs without simulation IDs" begin
+    t = R.hours("2016-05-22T12:00:00")
+    names = ["2016-05-20T06:00:00-CME-00$i" for i in 1:2]
+    function run(i,id)
+        c = R.Entry("CMEID"=>" ","cmeid"=>names[i],"speed"=>700.,"latitude"=>0.,
+                    "longitude"=>0.,"halfAngle"=>45.,"time21_5"=>R.stamp(t-49))
+        R.Entry("simulationID"=>id,"cmeInputs"=>[c],"modelCompletionTime"=>R.stamp(t-48+i),
+                "estimatedShockArrivalTime"=>R.stamp(t+10),"isEarthGB"=>false)
+    end
+    function replay(x,y)
+        held = Dict(k=>Dict{String,R.Entry}() for k in R.LISTS)
+        held["simulations"]["x"] = x
+        held["simulations"]["y"] = y
+        [e.id for e in R.snapshot(held,t).order]
+    end
+    for id in (""," ",nothing)
+        @test replay(run(1,id),run(2,id)) == names
+    end
+    @test replay(delete!(run(1,"a"),"simulationID"),delete!(run(2,"b"),"simulationID")) == names
+    @test replay(run(2,"one"),run(1," one ")) == names[1:1]
+    @test replay(run(1,"one"),run(2,"one")) == names[1:1]
+    @test replay(merge(run(1,"one"),R.Entry("cmeInputs"=>[])),run(2,"one")) == names[2:2]
 end
 
 @testset "Recorded states, withdrawals and late filings" begin

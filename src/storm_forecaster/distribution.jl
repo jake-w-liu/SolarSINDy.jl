@@ -18,7 +18,8 @@ function normal_quantile(p::Float64)
 end
 
 "Standard normal distribution function (continued fraction in the tails, series near the centre)."
-function normal_probability(z::Float64)
+function normal_probability(z::Real)
+    z = Float64(z)
     isnan(z) && return NaN
     x = abs(z); x > 38 && return z > 0 ? 1.0 : 0.0
     if x < 3
@@ -97,14 +98,27 @@ function probability_below(d::ErrorDistribution, x::Real)
     s = d.scores; v = d.values; n = length(s)
     # Invert r = w + tail*w^2 without subtracting two nearly equal numbers
     # when the tail is close to linear or x is near an outer quantile.
-    function outer(distance, slope)
+    function outer(boundary, slope)
+        distance = abs(x - boundary)
         r = distance / slope
-        return d.tail == 0 || !isfinite(r) ? r : r / (0.5 + sqrt(0.25 + d.tail * r))
+        if isfinite(r)
+            d.tail == 0 && return r
+            product = d.tail * r
+            isfinite(product) && return r / (0.5 + sqrt(0.25 + product))
+        elseif !isfinite(x)
+            return r
+        end
+        # The distance, its ratio to the slope or the product can
+        # overflow even when the solution is finite. Express the
+        # same root in units of the square root of the distance.
+        root = isfinite(distance) ? sqrt(distance) : sqrt(2.) * sqrt(abs(x/2 - boundary/2))
+        half = slope / (2root)
+        return root / (half + hypot(half, sqrt(slope) * sqrt(d.tail)))
     end
     if x <= v[1]
-        return normal_probability(s[1] - outer(v[1] - x, d.lower_slope))
+        return normal_probability(s[1] - outer(v[1], d.lower_slope))
     elseif x >= v[n]
-        return normal_probability(s[n] + outer(x - v[n], (v[n] - v[n-1]) / (s[n] - s[n-1])))
+        return normal_probability(s[n] + outer(v[n], (v[n] - v[n-1]) / (s[n] - s[n-1])))
     end
     k = clamp(searchsortedlast(v, x), 1, n - 1)
     return normal_probability(s[k] + (x - v[k]) / (v[k+1] - v[k]) * (s[k+1] - s[k]))

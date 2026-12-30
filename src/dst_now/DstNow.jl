@@ -101,8 +101,9 @@ const SPREAD_A, SPREAD_B = 60.0, 0.7                  # nT, share of the storm l
 const RISE = 40.0                                     # nT: so fast, within one hour, Dst has risen in only 27 hours of 24 years
 
 # ---- small tools -------------------------------------------------------------------------------------------------------------------------
-function nanmedian(v)
-    w = Vector{Float64}(undef, length(v)); n = 0
+function nanmedian(v, w=Vector{Float64}(undef,length(v)))
+    resize!(w, length(v))
+    n = 0
     for x in v
         isfinite(x) && (w[n += 1] = x)
     end
@@ -133,7 +134,8 @@ end
 "linear interpolation over missing minutes; the first and last finite value are held at the ends, L stands for all when there is none"
 function fill_gaps(w, L)
     k = findall(isfinite, w); isempty(k) && return fill(L, length(w))
-    return [interp(i, k, w[k]) for i in eachindex(w)]
+    values = w[k]
+    return [interp(i, k, values) for i in eachindex(w)]
 end
 
 "1, cos a, sin a, cos 2a, sin 2a of the UT hour"
@@ -156,44 +158,130 @@ end
     load_parameters(path)
 
 Read the parameter file: lines `stations ...`, `core ...`, `scalar NAME VALUE`, `matrix NAME ROWS COLUMNS` followed by the rows, and
-`symmetric NAME N` followed by the rows of the upper triangle.  Lines that begin with `#` are comments.
+`symmetric NAME N` followed by the rows of the upper triangle. Lines beginning with `#` are comments.
+All entries must be unique and complete. The loader validates the station geometry, regression
+moments, interpolation grids and uncertainty tables, including those for missing feeds.
 """
 function load_parameters(path)
     stations, core = String[], String[]
     scalar, array = Dict{String,Float64}(), Dict{String,Matrix{Float64}}()
+    problem(message) = throw(ArgumentError("parameter file $path: $message"))
+    function count_field(token)
+        n = tryparse(Int, token)
+        n !== nothing && n > 0 || problem("expected a positive dimension, got $token")
+        n
+    end
+    function number(token, name)
+        x = tryparse(Float64, token)
+        x !== nothing && isfinite(x) || problem("expected a finite value for $name")
+        x
+    end
     lines = [strip(l) for l in eachline(path)]
     filter!(l -> !isempty(l) && !startswith(l, '#'), lines)
     i = 1
     while i <= length(lines)
         w = split(lines[i])
-        if w[1] == "stations"
-            stations = String.(w[2:end]); i += 1
-        elseif w[1] == "core"
-            core = String.(w[2:end]); i += 1
-        elseif w[1] == "scalar"
-            scalar[w[2]] = parse(Float64, w[3]); i += 1
-        elseif w[1] == "matrix"
-            r, c = parse(Int, w[3]), parse(Int, w[4]); M = zeros(r, c)
-            for a in 1:r
-                x = parse.(Float64, split(lines[i+a])); length(x) == c || error("parameter file: matrix $(w[2]) row $a has $(length(x)) values, expected $c")
-                M[a, :] = x
-            end
-            array[w[2]] = M; i += r + 1
-        elseif w[1] == "symmetric"
-            n = parse(Int, w[3]); M = zeros(n, n)
-            for a in 1:n
-                x = parse.(Float64, split(lines[i+a])); length(x) == n - a + 1 || error("parameter file: matrix $(w[2]) row $a is not complete")
-                M[a, a:n] = x; M[a:n, a] = x
-            end
-            array[w[2]] = M; i += n + 1
-        else
-            error("parameter file: unknown entry $(w[1])")
+        kind = w[1]
+        if kind in ("stations", "core")
+            list = kind == "stations" ? stations : core
+            isempty(list) || problem("duplicate $kind list")
+            append!(list, w[2:end])
+            !isempty(list) && allunique(list) || problem("empty or repeated station in $kind")
+            i += 1
+            continue
+        end
+        kind in ("scalar", "matrix", "symmetric") || problem("unknown entry $kind")
+        length(w) == (kind == "matrix" ? 4 : 3) || problem("malformed $kind header")
+        name = w[2]
+        (haskey(scalar, name) || haskey(array, name)) && problem("duplicate entry $name")
+        if kind == "scalar"
+            scalar[name] = number(w[3], name)
+            i += 1
+            continue
+        end
+        rows = count_field(w[3])
+        triangular = kind == "symmetric"
+        cols = triangular ? rows : count_field(w[4])
+        # Check that the payload exists before allocating the declared matrix.
+        rows <= length(lines) - i || problem("truncated matrix $name")
+        data = [split(lines[i+a]) for a in 1:rows]
+        for a in 1:rows
+            length(data[a]) == (triangular ? cols - a + 1 : cols) ||
+                problem("matrix $name has the wrong number of values in row $a")
+        end
+        M = Matrix{Float64}(undef, rows, cols)
+        for a in 1:rows, (b, token) in pairs(data[a])
+            j = triangular ? a + b - 1 : b
+            M[a, j] = number(token, name)
+            triangular && (M[j, a] = M[a, j])
+        end
+        array[name] = M
+        i += rows + 1
+    end
+    !isempty(core) && issubset(core, stations) || problem("core stations missing from the station list")
+    check_parameters(scalar, array, length(stations), problem)
+    return Parameters(stations, core, vec(array["glat"]), vec(array["lon"]), scalar, array, Dict{Any,Any}(), ReentrantLock())
+end
+
+# The station subsets, Dst4 outages and subhourly branches can be dormant
+# when a fit is first loaded. Check their tables before serving any issue.
+function check_parameters(scalar, array, n, problem)
+    value(k) = haskey(scalar, k) ? scalar[k] : problem("missing scalar $k")
+    function table(k, r=nothing, c=nothing)
+        haskey(array, k) || problem("missing matrix $k")
+        M = array[k]
+        r === nothing || size(M) == (r, c) || problem("expected a $r by $c matrix for $k")
+        M
+    end
+    function vector(k, length_needed=nothing)
+        M = table(k)
+        1 in size(M) || problem("expected a vector for $k")
+        length_needed === nothing || length(M) == length_needed || problem("wrong length for $k")
+        vec(M)
+    end
+    function knots(k)
+        x = vector(k)
+        first(x) > 0 && all(>(0), diff(x)) || problem("$k must be positive and strictly increasing")
+        length(x)
+    end
+    for k in ("tau", "r0", "n_dst", "n_sym", "rho0_dst", "rho0_sym", "q90_sym")
+        value(k) > 0 || problem("$k must be positive")
+    end
+    for k in ("ridge", "unit_dst", "unit_sym")
+        value(k) >= 0 || problem("$k must be nonnegative")
+    end
+    value("sym_level")
+    value("sym_beta")
+    all(x -> -90 < x < 90, vector("glat", n)) || problem("invalid station latitude")
+    vector("lon", n)
+    for target in ("dst", "sym")
+        A, b = table("A_$target", 5n, 5n), vector("b_$target", 5n)
+        yy = value("yy_$target")
+        issymmetric(A) && yy > 0 && all(>(0), diag(A)) || problem("invalid moments for $target")
+        # An impossible cross moment can give a negative fitted variance.
+        # Permit roundoff in the text representation, including semidefinite fits.
+        gram = [A b; b' yy]
+        scale = maximum(abs, gram)
+        isposdef(Symmetric(gram / scale) + 1e-9I) || problem("inconsistent moments for $target")
+        regular = A + value("ridge") * Diagonal(diag(A)) + (value("ridge") * 0.1 * tr(A) / size(A,1)) * I
+        all(isfinite, regular) && isposdef(Symmetric(regular)) || problem("singular regression for $target")
+    end
+    g, q = knots("innov_gap"), knots("q90_sd")
+    for target in ("dst", "sym", "d4")
+        table("innov_coef_$target", g, 4)
+    end
+    for mode in ("st", "d4")
+        all(>=(0), vector("innov_rms_$mode", g)) || problem("invalid innovation error for $mode")
+        table("run_wind_$mode", 12, 12)
+        table("run_nowind_$mode", 12, 6)
+        for (kind, rows) in (("last", 2), ("run", 12))
+            table("var_$(kind)_$mode", rows, 7)
+            all(>(0), table("q90_$(kind)_$mode", rows, q)) || problem("invalid $kind interval for $mode")
         end
     end
-    n = length(stations)
-    n > 0 && issubset(core, stations) || error("parameter file: station list missing")
-    size(array["A_dst"]) == (5n, 5n) == size(array["A_sym"]) || error("parameter file: moment matrices do not fit the station list")
-    return Parameters(stations, core, vec(array["glat"]), vec(array["lon"]), scalar, array, Dict{Any,Any}(), ReentrantLock())
+    vector("var_sym", 6)
+    table("hour_sd", 10, 5)
+    return nothing
 end
 
 "value from the cache, computed when it is not there yet"
@@ -260,24 +348,40 @@ function received_at(store::QuickLookStore, hour::DateTime)
 end
 
 "can this be a Dst value?  Fill numbers such as 999, -999 and 9999 and everything outside $(LOWEST) ... $(HIGHEST) nT are none"
-plausible(v) = v !== missing && isfinite(v) && LOWEST <= v <= HIGHEST && v != -999
+plausible(v) = v isa Real && !(v isa Bool) && isfinite(v) && LOWEST <= v <= HIGHEST && v != -999
 
 """
     update!(store, received, hours, values)
 
-Take over one response of the quick-look feed.  `hours` are the beginnings of the hours (UTC).  Impossible values and hours after the reception
-are left out.  When the newest hour of the response is older than $(FEED_LAG) minutes, the feed is stuck; its values are then treated as received
-$(FEED_LAG) minutes after the beginning of the newest hour, so that a first value that was never updated is not mistaken for a final one.
+Take over one response of the quick-look feed. `hours` are the beginnings of the hours (UTC). Impossible values
+and hours after reception are left out. When the newest hour of the response is older than $(FEED_LAG) minutes,
+its values are treated as received $(FEED_LAG) minutes after the beginning of the newest hour, so a first
+value that was never updated is not mistaken for a final one. Conflicting values for one hour at the same
+reception time reject the response before the store is changed. A later reception can revise an earlier one.
 """
 function update!(store::QuickLookStore, received::DateTime, hours, values)
-    ok = [i for i in eachindex(hours, values) if plausible(values[i]) && hours[i] isa DateTime && floor(hours[i], Hour) == hours[i] <= received]
-    isempty(ok) && return store
-    seen = min(received, maximum(hours[ok]) + Minute(FEED_LAG))
-    for i in ok
-        h = hours[i]
+    page = Dict{DateTime,Float64}()
+    newest = nothing
+    for i in eachindex(hours, values)
+        h, v = hours[i], values[i]
+        h isa DateTime && floor(h, Hour) == h <= received && plausible(v) || continue
+        newest = newest === nothing ? h : max(newest, h)
         old = get(store.values, h, nothing)
-        old === nothing || (old[2] <= seen && received_at(store, h) <= received) || continue
-        store.values[h] = (Float64(values[i]), seen)
+        if old !== nothing
+            receipt = received_at(store, h)
+            receipt > received && continue
+            receipt == received && old[1] != Float64(v) &&
+                throw(ArgumentError("conflicting Dst for $h at receipt $received"))
+        end
+        get!(page, h, Float64(v)) == Float64(v) ||
+            throw(ArgumentError("conflicting Dst for $h in one response"))
+    end
+    isempty(page) && return store
+    seen = min(received, newest + Minute(FEED_LAG))
+    for (h, v) in page
+        old = get(store.values, h, nothing)
+        old === nothing || old[2] <= seen || continue
+        store.values[h] = (v, seen)
         if seen < received
             store.received[h] = received
         else
@@ -287,53 +391,121 @@ function update!(store::QuickLookStore, received::DateTime, hours, values)
     return store
 end
 
-"values on a grid of whole minutes from `t0` up to the minute of `now` (NaN where nothing was received)"
+# The common case is an ordered series. Filter non-times before ordering a mixed feed.
+function time_order(times)
+    if eltype(times) <: DateTime
+        return issorted(times) ? eachindex(times) : sortperm(times)
+    end
+    return sort!([i for i in eachindex(times) if times[i] isa DateTime]; by=i -> times[i])
+end
+reading(x) = x isa Real && !(x isa Bool) && isfinite(x) ? Float64(x) : NaN
+
+"""
+    minute_grid(t0, now, times, values)
+
+Keep the latest finite reading in each UTC minute from the minute boundary `t0` through `now`.
+Missing minutes are NaN. Ignore later readings and reject conflicting values at an identical time.
+"""
 function minute_grid(t0::DateTime, now::DateTime, times, values)
-    n = Dates.value(floor(now, Minute) - t0) ÷ 60000 + 1; x = fill(NaN, n)
-    for (t, v) in zip(times, values)
-        i = Dates.value(floor(t, Minute) - t0) ÷ 60000 + 1
-        t0 <= t <= now && 1 <= i <= n && v !== missing && isfinite(v) && (x[i] = v)
+    floor(t0, Minute) == t0 <= now || throw(ArgumentError("t0 must be a minute boundary at or before now"))
+    eachindex(times, values)
+    n = Dates.value(now - t0) ÷ 60000 + 1
+    x = fill(NaN, n)
+    previous = nothing
+    for j in time_order(times)
+        t = times[j]
+        t0 <= t <= now || continue
+        v = reading(values[j])
+        isfinite(v) || continue
+        i = Dates.value(t - t0) ÷ 60000 + 1
+        t == previous && v != x[i] && throw(ArgumentError("conflicting readings at $t"))
+        x[i], previous = v, t
     end
     return x
 end
 
-"""
-    wind_arrivals(t0, times, speed, density, bz; distance = 1.4e6)
+# A field sample and a plasma sample may arrive separately with the same measurement time.
+function same_sample(old, x, lo, hi, stamp, name)
+    v = reading(x)
+    lo < v < hi || return old
+    isnan(old) || old == v || throw(ArgumentError("conflicting $name at $stamp"))
+    return v
+end
 
-Measurements at L1 (km/s, protons per cubic centimetre, nT in GSM) as arrival minute at the bow shock (flat front, `distance` in km), driver
-V * southward Bz (mV/m) and square root of the dynamic pressure (nPa, 4 % helium).  Give only rows received by the time of issue.
 """
-function wind_arrivals(t0::DateTime, times, speed, density, bz; distance=1.4e6)
+    wind_arrivals(t0, times, speed, density, bz; distance=1.4e6, asof=nothing)
+
+Convert L1 measurements (km/s, protons per cubic centimetre, nT in GSM) to arrival minutes at the bow shock
+(flat front, `distance` in km), V times southward Bz (mV/m) and the square root of dynamic pressure (nPa, 4 % helium).
+Supply only rows received by issue. Set `asof` to discard measurement times after issue as well.
+A speed can accompany field measurements up to $(WIND_AGE) minutes later. Pressure requires simultaneous speed
+and density. Duplicate times contribute once. Conflicting measurements at that time throw an `ArgumentError`.
+"""
+function wind_arrivals(t0::DateTime, times, speed, density, bz; distance=1.4e6, asof::Union{Nothing,DateTime}=nothing)
+    eachindex(times, speed, density, bz)
+    d = reading(distance)
+    isfinite(d) && d > 0 || throw(ArgumentError("distance must be finite and positive in km"))
     t, vb, sp = Float64[], Float64[], Float64[]
-    v = NaN
-    for i in sortperm(times)
-        measured_speed = 200 < coalesce(speed[i], NaN) < 3000
-        measured_speed && (v = Float64(speed[i]))
-        isfinite(v) || continue
-        b, n = Float64(coalesce(bz[i], NaN)), Float64(coalesce(density[i], NaN))
-        push!(t, Dates.value(times[i] - t0) / 60000 + distance / v / 60)
-        push!(vb, abs(b) < 200 ? v * max(-b, 0.0) * 1e-3 : NaN)
-        push!(sp, 0 < n < 500 && measured_speed ? sqrt(1.6726e-6 * 1.16 * n) * v : NaN)
+    order = time_order(times)
+    v, last_speed = NaN, t0
+    k = firstindex(order)
+    while k <= lastindex(order)
+        stamp = times[order[k]]
+        asof !== nothing && stamp > asof && break
+        measured, n, b = NaN, NaN, NaN
+        while k <= lastindex(order) && times[order[k]] == stamp
+            i = order[k]
+            measured = same_sample(measured, speed[i], 200, 3000, stamp, "speed")
+            n = same_sample(n, density[i], 0, 500, stamp, "density")
+            b = same_sample(b, bz[i], -200, 200, stamp, "Bz")
+            k += 1
+        end
+        if isfinite(measured)
+            v, last_speed = measured, stamp
+        end
+        isfinite(v) && stamp <= last_speed + Minute(WIND_AGE) || continue
+        push!(t, Dates.value(stamp - t0) / 60000 + d / v / 60)
+        push!(vb, v * max(-b, 0.0) * 1e-3)
+        push!(sp, sqrt(1.6726e-6 * 1.16 * n) * measured)
     end
     return (t, vb, sp)
 end
 
-"median and number of the finite values within two minutes"
-function median5(x)
-    n = length(x); m, c, b = fill(NaN, n), zeros(Int, n), zeros(5)
-    for i in 1:n
+# Keep the samples intact while judging adjacent minutes. Most readings
+# are smooth. With five finite observations the median cannot be outside
+# the interval spanned by any three of them.
+function discard_spikes!(x::Vector{Float64}, limit)
+    n = length(x)
+    bad = Int[]
+    sorted = Vector{Float64}(undef, 5)
+    @inbounds for i in 1:n
+        value = x[i]
+        isnan(value) && continue
+        if 3 <= i <= n - 2 && isfinite(value) &&
+           isfinite(x[i-2]) && isfinite(x[i-1]) && isfinite(x[i+1]) && isfinite(x[i+2]) &&
+           abs(value - x[i-1]) <= limit && abs(value - x[i+1]) <= limit
+            continue
+        end
         k = 0
         for j in max(1, i - 2):min(n, i + 2)
-            isfinite(x[j]) || continue
-            p = k                                                          # insertion into the sorted values b[1:k]
-            while p > 0 && b[p] > x[j]
-                b[p+1] = b[p]; p -= 1
+            y = x[j]
+            isfinite(y) || continue
+            p = k
+            while p > 0 && sorted[p] > y
+                sorted[p+1] = sorted[p]
+                p -= 1
             end
-            b[p+1] = x[j]; k += 1
+            sorted[p+1] = y
+            k += 1
         end
-        c[i] = k; k > 0 && (m[i] = isodd(k) ? b[(k+1)÷2] : (b[k÷2] + b[k÷2+1]) / 2)
+        k >= 3 || continue
+        middle = k == 4 ? (sorted[2] + sorted[3]) / 2 : sorted[(k+1) ÷ 2]
+        abs(value - middle) > limit && push!(bad, i)
     end
-    return m, c
+    for i in bad
+        x[i] = NaN
+    end
+    return x
 end
 
 """
@@ -344,29 +516,24 @@ spikes of more than 60 nT, become NaN.
 """
 function clean_station(h; gross=2000.0, spike=60.0)
     x = Vector{Float64}(h); nd = cld(length(x), 1440); day(i) = 1440(i-1)+1:min(1440i, length(x))
-    med = [nanmedian(@view x[day(i)]) for i in 1:nd]; good = Float64[]; all_days = nanmedian(med)
+    scratch = Vector{Float64}(undef, 1440)
+    med = [nanmedian(view(x, day(i)), scratch) for i in 1:nd]
+    good = Float64[]
+    all_days = nanmedian(med, scratch)
     for i in 1:nd
-        r = isempty(good) ? all_days : nanmedian(@view good[max(1, end - 2):end])
+        r = isempty(good) ? all_days : nanmedian(view(good, max(1, length(good) - 2):length(good)), scratch)
         isfinite(med[i]) && abs(med[i] - r) < gross && push!(good, med[i])
         for k in day(i)
             abs(x[k] - r) > gross && (x[k] = NaN)
         end
     end
-    m, c = median5(x)
-    for k in eachindex(x)
-        c[k] >= 3 && abs(x[k] - m[k]) > spike && (x[k] = NaN)
-    end
-    return x
+    return discard_spikes!(x, spike)
 end
 
 "Dst4 minutes: values beyond 700 nT and single spikes of more than 40 nT become NaN"
 function clean_dst4(h)
     x = Vector{Float64}(h); x[abs.(x) .> 700] .= NaN
-    m, c = median5(x)
-    for k in eachindex(x)
-        c[k] >= 3 && abs(x[k] - m[k]) > 40 && (x[k] = NaN)
-    end
-    return x
+    return discard_spikes!(x, 40)
 end
 
 # ---- station quality ---------------------------------------------------------------------------------------------------------------------
@@ -535,15 +702,38 @@ function State(par::Parameters, now::Real, names, series, dst4, qhour, qvalue, q
     end
     any(x -> any(isfinite, @view x[seen+1:end]), series) && push!(notes, "station minutes later than the time of issue were left out")
     set = Int[pos[i] for i in keep]; ns = length(set); g = [[latitude_factor(par, s) for s in set]; 1.0]
+    # Use one visible revision per UTC hour. An earlier provisional estimate
+    # cannot also count as a second observation after a mature revision arrives.
     ref = fill(NaN, n); young = Tuple{Int,Float64,Float64}[]
+    ages = zeros(n)
+    for i in eachindex(qhour, qvalue, qage)
+        h, v, a = qhour[i], qvalue[i], qage[i]
+        # Compare at the precision of the issue clock. Future values cannot affect the refusal rate.
+        h isa Real && !(h isa Bool) && lo <= h <= hr && isinteger(h) || continue
+        hour = Int(h)
+        a isa Real && !(a isa Bool) && 0 < a <= now - 60hour + eps(Float64(now)) || continue
+        v isa Real && !(v isa Bool) && isfinite(v) || continue
+        k = hour - lo + 1
+        if !plausible(v)
+            iszero(ages[k]) && (ages[k] = -1.0)
+        elseif Float64(a) > ages[k]
+            ages[k], ref[k] = Float64(a), Float64(v)
+        elseif Float64(a) == ages[k] && ref[k] != Float64(v)
+            # A later valid revision can still supersede this tie in either input order.
+            ref[k] = Inf
+        end
+    end
     numbers, invalid = 0, 0
-    for (h, v, a) in zip(qhour, qvalue, qage)
-        # Compare at the precision of the issue clock. Even a bad future value must not affect the refusal rate.
-        lo <= h <= hr && 0 < a <= now - 60h + eps(Float64(now)) || continue
-        v !== missing && isfinite(v) || continue
+    for k in eachindex(ages)
+        a = ages[k]
+        iszero(a) && continue
         numbers += 1
-        plausible(v) || (invalid += 1; continue)
-        a >= MATURE_MIN ? (ref[h-lo+1] = v) : push!(young, (h - lo + 1, Float64(v), Float64(a)))
+        a < 0 && (invalid += 1; continue)
+        isfinite(ref[k]) || throw(ArgumentError("conflicting Dst at the latest receipt for hour $(lo + k - 1)"))
+        if a < MATURE_MIN
+            push!(young, (k, ref[k], a))
+            ref[k] = NaN
+        end
     end
     if invalid > REFUSED_SHARE * numbers
         fill!(ref, NaN); empty!(young); push!(notes, "all quick-look values refused: too many of them are impossible")
@@ -813,7 +1003,9 @@ end
 
 "offset of source s at minute t: linear between the hour centres"
 function offset_at(st, s, t)
-    p = (t + 0.5) / 60 - 0.5 - st.lo; i = clamp(floor(Int, p), 0, st.n - 1); f = clamp(p - i, 0, 1)
+    # Subtract the discarded whole days in integer minutes. Dividing first
+    # lets the timestamp of an unused prefix perturb the interpolation.
+    p = (t - 60st.lo + 0.5) / 60 - 0.5; i = clamp(floor(Int, p), 0, st.n - 1); f = clamp(p - i, 0, 1)
     a, b = st.O[s, i+1], st.O[s, i+2]; isfinite(a) || (a = b); isfinite(b) || (b = a)
     return a * (1 - f) + b * f
 end
@@ -943,7 +1135,7 @@ function station_estimate(st, t0, u, target)
         inn = get!(() -> innovation(st, S, st.n), st.memo, q); W = weights(st.par, st.set[S], target); cor = Dict{Int,Float64}()
         return map(ks) do k
             t = t0 + k - 1; h = t ÷ 60
-            combine(W, @view(u[S, k]), mod((t + 0.5) / 60, 24)) + get!(() -> correction(st, inn, h - st.lo + 1 - st.newest, String(target)), cor, h)
+            combine(W, @view(u[S, k]), mod((t - 60st.lo + 0.5) / 60, 24)) + get!(() -> correction(st, inn, h - st.lo + 1 - st.newest, String(target)), cor, h)
         end
     end
     out = fill(NaN, nt); k0 = 1; sets = [Int[] for _ in 1:nt]
@@ -1169,7 +1361,7 @@ that of the expectation, which grows from $(round(Int, TRUST_HOURS)) hours after
 expected more often than weaker: the share falls with the distance `below` by which the stations are lower.
 """
 function expected_share(st, t, rho, with_wind, below)
-    v = (with_wind ? TRUST_WIND : TRUST_STILL) * max((t / 60 - (st.lo + st.newest - 0.5)) / TRUST_HOURS, 1.0)
+    v = (with_wind ? TRUST_WIND : TRUST_STILL) * max(((t - 60st.lo) / 60 - (st.newest - 0.5)) / TRUST_HOURS, 1.0)
     return rho / (rho + v) / (1 + (max(below, 0.0) / TRUST_BELOW)^2)
 end
 
@@ -1486,11 +1678,13 @@ end
     nowcast(par, now, names, series, dst4, qhour, qvalue, qage; wind = nothing, use = nothing)
 
 Core routine on numbers.  `now`: minutes since t0; `series[i]`: minutes of station `names[i]` from t0 on (NaN where nothing was received), already
-cleaned; `dst4`: the same or `nothing`; quick-look values with their hour (0-based since t0) and their age in minutes at the last reception;
-`wind`: (arrival minute, VBs, sqrt(P)) of the rows received so far.  `use` restricts the station list.
+cleaned. `dst4` has the same format or is `nothing`. Supply the quick-look hour (0-based since t0), value and age in minutes at reception
+in equal-length arrays. For each hour the latest valid revision visible by issue is used once. Conflicts at that receipt throw an `ArgumentError`.
+The `wind` tuple holds arrival minute, VBs and sqrt(P) of the rows received so far. `use` restricts the station list.
 """
 function nowcast(par::Parameters, now::Real, names, series, dst4, qhour, qvalue, qage; wind=nothing, use=nothing)
-    hr = floor(Int, now / 60); m0 = 60hr; st = State(par, now, names, series, dst4, qhour, qvalue, qage; use)
+    st = State(par, now, names, series, dst4, qhour, qvalue, qage; use)
+    hr = st.lo + st.n - 1; m0 = 60hr
     st.newest == 0 && return failed("no quick-look value", hr, st.notes)
     (st.n <= 25 || isempty(st.set) || all(st.misfit)) && return failed("no stations", hr, st.notes)
     pic = picture(st, wind, hr); pic === nothing && return failed("no stations", hr, st.notes)

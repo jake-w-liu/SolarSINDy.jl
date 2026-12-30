@@ -114,10 +114,17 @@ struct CME
                                                    sort(runs; by=r -> r.known, alg=MergeSort))
 end
 
-"Entries with the same name are one CME: their cone values and runs are put together, so that an entry that arrives twice counts once."
-function merge_entries(cmes::AbstractVector)
+"""
+Entries with the same name count as one CME. With `issue`, only entries already on file
+can supply the first sight, even when a later record has the same name.
+"""
+function merge_entries(cmes::AbstractVector; issue::Union{DateTime,Nothing}=nothing)
     place, merged = Dict{String,Int}(), CME[]
     for c in cmes
+        if issue !== nothing
+            c.start <= issue || continue
+            any(x -> x.known <= issue, c.cones) || any(x -> x.known <= issue, c.runs) || continue
+        end
         k = get!(place, c.id, length(merged) + 1)
         if k > length(merged)
             push!(merged, c)
@@ -179,20 +186,55 @@ function HourlySeries(stamps::AbstractVector{DateTime}, values::AbstractVector{<
 end
 
 """
-    hourly_means(stamps, values; covered=Minute(20)) -> HourlySeries
+    hourly_means(stamps, values; covered=Minute(20), cadence=nothing) -> HourlySeries
 
-Hourly means of values of any spacing up to one hour, for example one-minute values. The spacing is read off
-the stamps. An hour counts if its valid values cover at least `covered` of it; `NaN` marks a missing value.
+Hourly means of values of any spacing up to one hour. Supply the nominal sample spacing
+as `cadence` when gaps may be present, otherwise it is estimated from the stamps.
+An hour counts if its valid values cover at least `covered` of it. Each stamp counts once.
+With a known cadence, each interval of that length from the start of the hour counts once,
+even when stamps differ slightly. Conflicting samples in the same interval are discarded.
 """
-function hourly_means(stamps::AbstractVector{DateTime}, values::AbstractVector; covered::Period=Minute(20))
+function hourly_means(stamps::AbstractVector{DateTime}, values::AbstractVector; covered::Period=Minute(20), cadence=nothing)
     length(stamps) == length(values) || throw(ArgumentError("stamps and values differ in length"))
-    steps = sort!(diff(sort!(unique(stamps))))
-    spacing = all(t -> t == floor(t, Hour), stamps) ? Millisecond(Hour(1)) : isempty(steps) ? Millisecond(Minute(1)) : min(steps[cld(end, 2)], Millisecond(Hour(1)))
+    return aggregate_hours(stamps, values, unique_samples(stamps, (values,), cadence), covered, cadence)
+end
+
+# For a vector, a conflict in any component invalidates the whole sample.
+function unique_samples(stamps, parts, cadence)
+    spacing = cadence === nothing ? nothing : Millisecond(cadence)
+    spacing === nothing || Millisecond(0) < spacing <= Hour(1) || throw(ArgumentError("cadence must be positive and at most one hour"))
+    valid = falses(length(stamps))
+    first_at = Dict{DateTime,Int}()
+    for i in eachindex(stamps)
+        all(p -> p[i] isa Real && !(p[i] isa Bool) && isfinite(p[i]), parts) || continue
+        t = stamps[i]
+        if spacing !== nothing
+            h = floor(t, Hour)
+            t = h + floor(t - h, spacing)
+        end
+        first = get!(first_at, t, i)
+        if first == i
+            valid[i] = true
+        elseif any(p -> p[first] != p[i], parts)
+            valid[first] = false
+        end
+    end
+    return valid
+end
+
+function aggregate_hours(stamps, values, valid, covered, cadence)
+    if cadence === nothing
+        steps = sort!(diff(sort!(unique(stamps))))
+        spacing = all(t -> t == floor(t, Hour), stamps) ? Millisecond(Hour(1)) : isempty(steps) ? Millisecond(Minute(1)) : min(steps[cld(end, 2)], Millisecond(Hour(1)))
+    else
+        spacing = Millisecond(cadence)
+    end
     sums = Dict{DateTime,Tuple{Float64,Int}}()
-    for (t, v) in zip(stamps, values)
-        v isa Real && isfinite(v) || continue
-        s, n = get(sums, floor(t, Hour), (0.0, 0))
-        sums[floor(t, Hour)] = (s + v, n + 1)
+    for i in eachindex(stamps)
+        valid[i] || continue
+        hour = floor(stamps[i], Hour)
+        s, n = get(sums, hour, (0.0, 0))
+        sums[hour] = (s + values[i], n + 1)
     end
     isempty(sums) && return HourlySeries()
     h = sort!(collect(keys(sums)))
@@ -200,16 +242,16 @@ function hourly_means(stamps::AbstractVector{DateTime}, values::AbstractVector; 
 end
 
 """
-    vector_strength(stamps, bx, by, bz) -> HourlySeries
+    vector_strength(stamps, bx, by, bz; cadence=nothing) -> HourlySeries
 
 Strength of the mean magnetic field vector of every hour. The hourly data of the fit hold this quantity. The mean of the strengths of single
 minutes is larger whenever the direction changes within the hour. A stamp counts only if all three components are valid.
 """
-function vector_strength(stamps::AbstractVector{DateTime}, bx::AbstractVector, by::AbstractVector, bz::AbstractVector)
+function vector_strength(stamps::AbstractVector{DateTime}, bx::AbstractVector, by::AbstractVector, bz::AbstractVector; cadence=nothing)
     parts = (bx, by, bz)
     all(p -> length(p) == length(stamps), parts) || throw(ArgumentError("stamps and components of the field differ in length"))
-    valid = [all(v -> v isa Real && isfinite(v), v) for v in zip(parts...)]
-    x, y, z = [hourly_means(stamps, [ok ? Float64(v) : NaN for (ok, v) in zip(valid, p)]) for p in parts]
+    valid = unique_samples(stamps, parts, cadence)
+    x, y, z = [aggregate_hours(stamps, p, valid, Minute(20), cadence) for p in parts]
     return HourlySeries(x.first, hypot.(x.values, y.values, z.values))
 end
 
@@ -291,11 +333,11 @@ end
 const STATE_NUMBERS = (:dst, :field, :wind_speed, :southward, :ions, :yearly_field, :storm_share)
 
 "Hourly series of one input. Impossible values and fill values count as missing and are reported in `notes`. The field may come as `(stamps, bx, by, bz)`."
-function cleaned(name::Symbol, x, issue::DateTime, notes)
+function cleaned(name::Symbol, x, issue::DateTime, notes; cadence=nothing)
     x === nothing && return HourlySeries()
     vector = name === :field && !(x isa HourlySeries) && length(x) == 4
     lo, hi = PHYSICAL[vector ? :bz : name]
-    good(v) = v isa Real && lo <= v <= hi && !is_fill(v)
+    good(v) = v isa Real && !(v isa Bool) && lo <= v <= hi && (!is_fill(v) || (name === :wind_speed && v == 999))
     columns = x isa HourlySeries ? (x.values,) : vector ? (x[2], x[3], x[4]) : (x[2],)
     bad = sum(values -> count(v -> v isa Real && isfinite(v) && !good(v), values), columns)
     bad > 0 && push!(notes, "$name: $bad values outside the range $lo to $hi or used as a mark for missing data are left out")
@@ -307,7 +349,18 @@ function cleaned(name::Symbol, x, issue::DateTime, notes)
     strange > 0 && push!(notes, "$name: $strange stamps are no DateTime, their values are left out")
     recent = findall(t -> t isa DateTime && issue - Day(400) <= t <= issue, stamps)
     times = DateTime[stamps[k] for k in recent]
-    return vector ? vector_strength(times, (values[recent] for values in clean)...) : hourly_means(times, only(clean)[recent])
+    if vector
+        bad_vectors = 0
+        for i in recent
+            if hypot(clean[1][i], clean[2][i], clean[3][i]) > PHYSICAL.field[2]
+                clean[1][i] = NaN
+                bad_vectors += 1
+            end
+        end
+        bad_vectors > 0 && push!(notes, "field: $bad_vectors impossible vector magnitudes left out")
+        return vector_strength(times, (values[recent] for values in clean)...; cadence)
+    end
+    return hourly_means(times, only(clean)[recent]; cadence)
 end
 
 """
@@ -334,7 +387,11 @@ function earth_state(issue::DateTime; dst=nothing, field=nothing, wind_speed=not
         push!(notes, "yearly_field: $yearly_field nT is no possible mean of a year and is left out")
         yearly_field = NaN
     end
-    mean_dst = finite_mean(between(dst, t - 5, t - 2 + 1e-6))
+    # The endpoints are inclusive. A tolerance in fractional hours admitted
+    # the next Dst stamp up to three milliseconds before it was available.
+    oldest = cld(Dates.value(issue - Hour(5) - dst.first), 3_600_000)
+    latest = fld(Dates.value(issue - Hour(2) - dst.first), 3_600_000)
+    mean_dst = finite_mean([at(dst, k) for k in oldest:latest])
     is_fill(mean_dst) && (mean_dst += 0.01)                   # a mean of exactly -999 nT comes from valid hours and is no mark for a missing value
     return EarthState(; dst=mean_dst, field=newest_mean(field, issue), wind_speed=newest_mean(wind_speed, issue),
                       southward=finite_mean([max(-b, 0.0) for b in complete_hours(bz, issue, 3) if isfinite(b)]; need=2),
@@ -354,7 +411,11 @@ function decaying_storm(size0::Real, vbs::Real, lead::Real, duration::Real; fade
         t >= lead - 1e-9 && (deepest = min(deepest, dst))
         e = vbs * exp(-t / fade)
         source = e > 0.49 ? -4.4 * (e - 0.49) : 0.0
+        previous = dst
         dst += step * (source - dst / (2.4 * exp(9.74 / (4.69 + e))))
+        # Once the forcing has vanished and the floating-point update is
+        # stationary, a distant opening cannot change the minimum.
+        e == 0 && dst == previous && return -min(deepest, dst)
         t += step
     end
     return -deepest
@@ -372,7 +433,7 @@ struct Cause
     shape::Float64
     tail::Float64
 end
-log_median(c::Cause, inputs::NamedTuple) = c.constant + sum(w * inputs[name] for (name, w) in c.weights)
+log_median(c::Cause, inputs::NamedTuple) = isempty(c.weights) ? c.constant : c.constant + sum(w * inputs[name] for (name, w) in c.weights)
 
 struct Spread
     centre::Float64
@@ -412,16 +473,29 @@ const CME_INPUTS = (:margin, :ions, :fresh, :fresh_speed, :yearly_field, :soon, 
 Reads a parameter file and checks it. Format 1 is version 1 of the model, format 2 is version 2. The limit of the
 field also holds for files of version 1, which were fitted without one.
 """
-function load_model(path::AbstractString)
-    z = TOML.parsefile(path)
-    get(z, "format", 0) in (1, 2) || error("$path: unknown format of the parameter file")
-    number(section, key) = (x = Float64(z[section][key]); isfinite(x) || error("$path: $section.$key is not finite"); x)
+load_model(path::AbstractString) = checked_model(TOML.parsefile(path), path)
+
+function checked_model(z, path)
+    format = get(z, "format", 0)
+    format isa Integer && !(format isa Bool) && format in (1, 2) || error("$path: unknown format of the parameter file")
+    numeric(x) = x isa Real && !(x isa Bool) && isfinite(Float64(x))
+    function number(section, key)
+        x = z[section][key]
+        numeric(x) || error("$path: $section.$key must be a finite number")
+        return Float64(x)
+    end
+    function list(section, key, n)
+        x = z[section][key]
+        x isa AbstractVector && length(x) == n && all(numeric, x) || error("$path: $section.$key must hold $n finite numbers")
+        return NTuple{n,Float64}(x)
+    end
     function cause(section, allowed)
         names = sort!([Symbol(k) for k in keys(z[section]) if !(k in ("log_median", "log_shape", "tail"))])
         all(in(allowed), names) || error("$path: $section holds an unknown input: $(join(setdiff(names, allowed), ", "))")
-        return Cause(number(section, "log_median"), [n => number(section, String(n)) for n in names], exp(number(section, "log_shape")), number(section, "tail"))
+        shape = exp(number(section, "log_shape"))
+        0 < shape < Inf || error("$path: the shape in $section must be positive and finite")
+        return Cause(number(section, "log_median"), [n => number(section, String(n)) for n in names], shape, number(section, "tail"))
     end
-    list(section, key, n) = (x = Float64.(z[section][key]); length(x) == n && all(isfinite, x) || error("$path: $section.$key must hold $n finite numbers"); NTuple{n,Float64}(x))
     spread(section) = (s = Spread(number(section, "centre"), list(section, "range68", 2)..., list(section, "range90", 2)...);
                        s.low90 <= s.low68 <= s.centre <= s.high68 <= s.high90 || error("$path: the ranges of $section are not nested"); s)
     limits = haskey(z, "limits") ? (number("limits", "field_knee"), number("limits", "field_limit")) : (20.0, 50.0)
@@ -430,8 +504,18 @@ function load_model(path::AbstractString)
                        (number("cme_arrival", "softness"), number("cme_arrival", "opening_shift"), number("cme_arrival", "end_shift")), (number("cme_arrival", "log_transit_600"), number("cme_arrival", "transit_exponent")),
                        number("cme_arrival", "simulation_weight"), number("cme_arrival", "simulation_shift"), spread("arrival_with_simulation"), spread("arrival_without_simulation"),
                        limits, haskey(z, "fallback") ? number("fallback", "yearly_field") : 5.5, [Symbol(k) => list("range_of_fit", k, 2) for k in sort!(collect(keys(z["range_of_fit"])))])
-    all(c -> c.tail >= 0, (model.other, model.progress, model.cme)) && model.passage[1] > 0 && 0 <= model.simulation_weight <= 1 && 0 < limits[1] < limits[2] && model.usual_field > 0 &&
-        all(k -> k in STATE_NUMBERS, first.(model.fitted_range)) || error("$path: a parameter is outside its range")
+    softness, opening_shift, end_shift = model.passage
+    softness > 0 && end_shift - opening_shift <= 24 || error("$path: invalid arrival probabilities in a 24-hour window")
+    0 <= model.simulation_weight <= 1 && model.waiting_hours >= 0 || error("$path: invalid simulation parameters")
+    # Transit is monotone over the supported speeds. Even the largest time
+    # shift must leave room for the UTC input dates and arrival ranges.
+    short, long = extrema(transit_hours(model, speed) for speed in (50., 6000.))
+    spread_hours = maximum(max(abs(s.low90), abs(s.high90)) for s in (model.with_simulation, model.without_simulation))
+    room = hours(typemax(DateTime)) - hours(DateTime(9999, 12, 31)) - 48
+    short > 0 && long + abs(model.simulation_shift) + spread_hours < room || error("$path: transit or arrival time is out of range")
+    all(c -> c.tail >= 0, (model.other, model.progress, model.cme)) && 0 < limits[1] < limits[2] &&
+        YEARLY[1] <= model.usual_field <= YEARLY[2] || error("$path: a parameter is outside its range")
+    all(((k, (lo, hi)),) -> k in STATE_NUMBERS && lo <= hi, model.fitted_range) || error("$path: invalid range of fit")
     return model
 end
 
@@ -462,7 +546,7 @@ logistic(z) = 1 / (1 + exp(-clamp(z, -40.0, 40.0)))
 "P(size <= y) for one cause; `u` is log(y)."
 function below(c::Cause, log_median::Real, u::Real)
     d = u - log_median
-    e = c.tail == 0 ? d : (exp(clamp(c.tail * d, -30.0, 30.0)) - 1) / c.tail
+    e = c.tail == 0 ? d : expm1(clamp(c.tail * d, -30.0, 30.0)) / c.tail
     return logistic(c.shape * e)
 end
 known(x, missing_value=0.0) = isfinite(x) ? x : missing_value
@@ -548,7 +632,7 @@ first seen one to four days ago:
   to 2026 this was so in at most 0.6 % of the time)
 """
 function simulations_down(cmes::AbstractVector, issue::DateTime)
-    cmes = merge_entries(cmes)
+    cmes = merge_entries(cmes; issue)
     newest = maximum((r.known for c in cmes for r in c.runs if r.known <= issue); init=typemin(DateTime))
     due = [(c.start, cone_at(c, issue)) for c in cmes if issue - Day(4) < c.start <= issue - Day(1)]
     filter!(((_, c),) -> c !== nothing, due)
@@ -607,8 +691,8 @@ function forecast(m::StormModel, state::EarthState, cmes::AbstractVector, issue:
     progress = log_median(m.progress, (; expected_size=log(max(decaying_storm(known(-state.dst, 15.0), vbs, lead, duration), 10.0) / 25)))
     now = (; yearly_field, ions=clamp(known(state.ions + 0.6), -0.7, 4.0), soon=memory, soon_field=log(max(known(state.field, 5.0), 1.0) / 6) * memory)
     parts = Tuple{NTuple{3,Float64},CMEPart}[]
-    for cme in merge_entries(cmes)
-        0 <= t - hours(cme.start) <= 144 || continue
+    for cme in merge_entries(cmes; issue)
+        issue - Day(6) <= cme.start || continue
         c = cone_at(cme, issue)
         c === nothing && continue
         own = about !== nothing && cme.id == about
@@ -627,7 +711,7 @@ function cme_part(m::StormModel, cme::CME, c::ConeFit, now::NamedTuple, issue::D
     own || w0 - 60 <= selection <= w1 + 48 || return nothing
     expected = expected_arrival(m, c, r)
     softness, opening_shift, end_shift = m.passage
-    timing = logistic((w1 - expected - end_shift) / softness) - logistic((w0 - expected - opening_shift) / softness)
+    timing = max(0., logistic((w1 - expected - end_shift) / softness) - logistic((w0 - expected - opening_shift) / softness))
     reach = logistic(m.reach_offset + reach_logit(m, cme, c, r, issue, simulations_running))
     fresh = exp(-(hours(issue) - hours(cme.start)) / 24)
     size = log_median(m.cme, (; now..., margin=clamp(a, -20.0, 20.0) / 20, fresh, fresh_speed=log(c.speed / 600) * fresh))
@@ -705,11 +789,11 @@ Everything a service needs, as plain numbers:
 - `missing`: names of the inputs that are missing; `outside_fit`: inputs outside the range of the fit, as sentences
 """
 function outlook(m::StormModel, state::EarthState, cmes::AbstractVector, issue::DateTime; catalogue::Symbol=:ok, simulations::Bool=true)
-    cmes = merge_entries(cmes)
+    cmes = merge_entries(cmes; issue)
     running = simulations && !simulations_down(cmes, issue)
     entries = NamedTuple[]
     for c in cmes
-        c.start <= issue < c.start + Hour(144) && qualifies(c, issue) || continue
+        issue - Day(6) <= c.start && qualifies(c, issue) || continue
         w = event_window(m, c, issue)
         w === nothing && continue
         fit, a = cone_at(c, issue), arrival(m, c, issue; simulations_running=running)

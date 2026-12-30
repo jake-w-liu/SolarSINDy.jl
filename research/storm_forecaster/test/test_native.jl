@@ -2,6 +2,7 @@ using Test, Random, Dates, Libdl
 include(joinpath(@__DIR__,"..","storm.jl"))
 const R = StormResearch
 include("check_outage_speed.jl")
+include("test_onset_priority.jl")
 
 @testset "Wind-speed replay is paired and visible only through the cutoff" begin
     S = R.SF
@@ -67,6 +68,10 @@ end
     @test R.slope_fit([(2.,1.,4.,4.),(5.,1.,4.,1.)])≈4.
 end
 
+include("test_receipt.jl")
+
+include("test_wind_clocks.jl")
+
 @testset "Calendar folds, holdouts and embargo" begin
     mktempdir() do d
         function setbounds(data)
@@ -118,6 +123,8 @@ end
         @test_throws ErrorException R.checked_run("../norm")
     end
 end
+
+include("test_stage_transactions.jl")
 
 @testset "Offline assessment checks the training record" begin
     mktempdir() do root
@@ -261,6 +268,8 @@ end
     @test !a.matched
 end
 
+include("test_package_verification.jl")
+
 @testset "Causal calibration with delayed observations" begin
     for v in (0,1), h in 1:7
         n = 25
@@ -316,6 +325,13 @@ end
 end
 
 @testset "Storm weights and weekly sensitivity" begin
+    # Both integer and exact decimal CSV encodings of a whole hour are valid.
+    @test R.block_hour(R.BLOCK_FIRST)
+    @test R.block_hour(Float64(R.BLOCK_LAST))
+    for t in (R.BLOCK_FIRST-60,R.BLOCK_LAST+60,R.BLOCK_FIRST+1,R.BLOCK_FIRST+.5,
+              NaN,Inf,true,missing,"invalid")
+        @test !R.block_hour(t)
+    end
     gram = Matrix{Float64}(R.I,4,4)
     @test R.simplex(gram,[-1.,.5,.1,-1.]) ≈ [0.,.5,.1,0.]
     @test R.simplex(gram,[.9,.9,.3,-1.]) ≈ [.5,.5,0.,0.]

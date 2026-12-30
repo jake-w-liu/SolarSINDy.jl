@@ -99,6 +99,12 @@ function table_rows()
         k = TableRows.known_with_loss(issues[i], kinds[i], r); own = views[i] == 1 && (kinds[i] != TableRows.none || mod(issues[i], 60) != 0); count += own
         behind = kinds[i] == TableRows.dst_and_index_late ? SF.known_at(issues[i]).index - k.index : 0
         late = views[i] == 1 && kinds[i] == TableRows.dst_late ? LATE_HOURS[fld(issues[i], 60)-1-k.hour] : 0
+        # The raw draw is an ordinal in the received view. Before
+        # station coverage use only hours completed by the last page.
+        if late > 0
+            cutoff = fld(issues[i],60)-1-late
+            k = SF.KnownUntil(k.field,k.plasma,k.index,cutoff,k.level_error)
+        end
         out[i] = TableRow(issues[i], kinds[i], views[i], k, issues[i] - 5behind, late, own ? count : 0)
     end
     return out
@@ -165,6 +171,13 @@ function seen_by!(v::ReceivedView, r::TableRow)
     end
     last = fld(r.moment, 60) - 1
     last >= v.estimates.first || return h
+    # The interruption can begin before station coverage. In that
+    # interval there is no backfill. Withhold unavailable hourly Dst,
+    # retaining the independent archive index. Restore on the next row.
+    for hour in max(fld(received,60),h.first_hour,0):v.estimates.first-1
+        push!(v.hours,hour)
+        h.dst[place(hour)] = NaN
+    end
     # An unavailable estimate cannot fall through to an unreleased Dst or an
     # archive index offset computed with that Dst. Restore both on the next row.
     function change!(hour, x)

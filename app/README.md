@@ -39,19 +39,33 @@ Configuration via environment variables:
 | `SOLARSINDY_LOG` | `../var/monitor/live_forecast_log.csv` | path to the live forecast log |
 | `SOLARSINDY_OPERATIONAL_OUTPUT_DIR` | `../validation/output/operational` | regenerated replay artifacts; complete artifacts take priority in the UI |
 | `SOLARSINDY_OPERATIONAL_EVIDENCE_DIR` | (auto) | explicit replay-evidence override; missing artifacts fail closed |
-| `SWM_WEBHOOK_URL` | (none) | if set, POST an alert on every threat-level change (Slack/Discord/generic JSON) |
+| `SWM_WEBHOOK_URL` | (none) | optional Slack, Discord or generic JSON destination for alert transitions |
+| `SWM_ALERT_STATE` | `alert_notify_state.json` next to the forecast log | file holding delivered warnings and decision times across restarts |
 
 Offline use: `./vendor-plotly.sh` downloads Plotly locally; otherwise the page falls back to
 the Plotly CDN automatically.
 
-Alerting: with `SWM_WEBHOOK_URL` set, the server re-evaluates the combined alert level (Dst
-forecast + target-interval watch + SWPC upstream + ground dB/dt) every 5 min and POSTs a
-JSON payload (`{text, level, reasons, ...}`) **only when the level changes** — escalation or
-all-clear, never per-poll spam. With the dashboard open, the browser also raises a desktop
-notification on escalation (with permission).
+With `SWM_WEBHOOK_URL` set, the server checks the Dst forecast, its watch
+threshold, the upstream measurements and ground dB/dt every five minutes.
+A first poll sets the baseline silently. Later polls send JSON when the
+priority changes, when the forecast becomes stale or when coverage returns.
+The browser can also show desktop notifications with permission.
 
-The combined integer is an application notification-routing priority, not a physical
-cross-calibration between Dst storm classes and ground-dB/dt threshold bands.
+A missing or incomplete log cannot cancel a delivered warning. A retreating
+decision time or a weaker alert for an unexpired target at the same decision
+time also blocks a downgrade. During an interruption the server can still
+report an escalation. A fresh, complete cycle can restore coverage. Use
+`kind` and `stale` together with `level` and `reasons` in webhook consumers.
+
+Keep the state file on persistent storage. Use a separate path for each
+forecast log. The server retries an interrupted read once. If a saved file
+remains unreadable, a complete forecast issued after the read failure is
+required before the server can announce recovery. A failed local write is
+retried on a later poll. An abrupt restart before that retry can lose the
+last delivery record.
+
+The combined priority is for routing notifications. Dst storm classes and
+ground dB/dt threshold bands retain their own physical definitions.
 
 Docker: see the header of [`Dockerfile`](Dockerfile).
 
