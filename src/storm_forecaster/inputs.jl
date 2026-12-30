@@ -30,7 +30,7 @@ at the end of the hour that are not known yet.
     last = 12 * (hour + 1); known = min(last, newest, length(h.index))
     total = 0.0; count = 0; newest_value = NaN
     @inbounds for j in max(last - 11, 1):known
-        x = h.index[j]
+        x = IndexReadings(h.index)[j]
         if isfinite(x); total += x; count += 1; newest_value = x; end
     end
     count >= 5 || return NaN
@@ -63,7 +63,7 @@ function storm_level(h::StormHistory, known::KnownUntil)
     end
     mean_offset = count > 0 ? total / count : NaN
     isfinite(offset) || (offset = mean_offset)
-    now = known.index > length(h.index) ? NaN : trailing_mean(h.index, 2, 0, 0.34, known.index)
+    now = known.index > length(h.index) ? NaN : trailing_mean(IndexReadings(h.index), 2, 0, 0.34, known.index)
     return StormLevel(now + offset, offset, mean_offset)
 end
 
@@ -85,7 +85,7 @@ function rolling_hour(h::StormHistory, minute::Integer; newest_index::Integer=le
     part = mod(minute, 60) / 60                        # share of the hour that lies in the next clock hour
     last = fld(minute, 5); total = 0.0; count = 0
     @inbounds for j in max(last - 11, 1):min(last, newest_index, length(h.index))
-        x = h.index[j]
+        x = IndexReadings(h.index)[j]
         if isfinite(x); total += x; count += 1; end
     end
     if count >= least
@@ -209,9 +209,9 @@ function index_inputs!(o::InputWriter, h::StormHistory, s::StormLevel, level::Fl
     d0 = current_dst(h, issue, known, level)
     put!(o, level - zero, "level"); put!(o, level - d0, "level_minus_dst"); put!(o, d0 - zero, "dst_0")
     put!(o, s.offset, "offset"); put!(o, s.mean_offset, "mean_offset")
-    now = trailing_mean(h.index, 2, 0, 0.34, last)
-    for back in (3, 6, 12); put!(o, now - trailing_mean(h.index, 2, back, 0.34, last), "index_change_", 5back); end
-    put!(o, trailing_sd(h.index, 12, last), "index_sd_60")
+    now = trailing_mean(IndexReadings(h.index), 2, 0, 0.34, last)
+    for back in (3, 6, 12); put!(o, now - trailing_mean(IndexReadings(h.index), 2, back, 0.34, last), "index_change_", 5back); end
+    put!(o, trailing_sd(IndexReadings(h.index), 12, last), "index_sd_60")
     low = d0
     for k in 1:12
         d = past(k)

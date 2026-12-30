@@ -1044,6 +1044,41 @@ end
     end
 end
 
+@testset "Edits obey the same physical limits as a new history" begin
+    t = 18*1440
+    m = SF.equation_only_model(Q0)
+    trained = mktempdir(dir -> (small_model(dir); SF.load_storm_model(dir)))
+    function compare_inputs(h,clean)
+        a,b = SF.Workspace(), SF.Workspace()
+        f = SF.forecast(m,h,t;workspace=a)
+        ref = SF.forecast(m,clean,t;workspace=b)
+        @test same(f,ref)
+        for key in (:wind_inputs,:inputs)
+            x,y = getfield(a,key),getfield(b,key)
+            @test isequal(x.values[1:x.count],y.values[1:y.count])
+        end
+        @test same(SF.forecast(trained,h,t),SF.forecast(trained,clean,t))
+    end
+    for (key,bad) in ((:bx,9999.),(:by,-10000.),(:bz,-9999.),(:b,9999.),(:v,0.),(:v,99999.),
+                      (:n,-2.),(:t,-1.),(:p,-1.),(:p,5001.),(:index,9999.),(:dst,-9999.))
+        bins = key == :dst ? (t÷60-11:t÷60) : (t÷5-72:t÷5-1)
+        h = constant_history()
+        view(getproperty(h,key),bins) .= bad
+        clean = constant_history(x -> (getproperty(x,key)[bins] .= NaN))
+        compare_inputs(h,clean)
+    end
+    for (key,col) in ((:bz,3),(:b,4),(:v,5),(:p,8))
+        h = constant_history()
+        run = SF.WindRun(Q0,h)
+        data = getproperty(h,key)
+        lo,hi = SF.VALID_RANGE[col]
+        data[1:6] .= (lo,hi,prevfloat(lo),nextfloat(hi),Inf,-Inf)
+        @test data[1:2] == [lo,hi]
+        @test all(isnan,data[3:6])
+        @test_throws ArgumentError SF.forecast(m,h,t;wind_run=run)
+    end
+end
+
 @testset "Seven hourly wind speeds when plasma has stopped" begin
     t = 32*1440
     stop = t÷5 - 27*288

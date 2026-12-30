@@ -103,11 +103,12 @@ function ground_features(h::StormHistory, issue, index, hour)
     end
     # Two-bin means relative to the newest ten minutes and deviations
     # from the line joining those ten minutes to the same time an hour ago.
-    avg(lag) = trailing_mean(h.index,2,lag,0.34,index)
+    series = IndexReadings(h.index)
+    avg(lag) = trailing_mean(series,2,lag,0.34,index)
     now = avg(0)
     recent = map(lag->avg(lag)-now,GROUND_BINS)
     bend = ntuple(j->recent[j]-(GROUND_BINS[j]/12)*recent[end],3)
-    step = index > 1 ? h.index[index]-h.index[index-1] : NaN
+    step = index > 1 ? series[index]-series[index-1] : NaN
     # A fixed-size tuple lets Julia compile the whole correction in advance.
     fields = (ntuple(j->past[j],length(GROUND_LAGS))...,ntuple(j->frac*past[j],4)...,
               cycle...,bend...,map(x->x*frac,bend)...,step,recent...)
@@ -167,7 +168,7 @@ function activity_point!(point,fit::GroundActivity,h,index,level)
     # Leave a predicted intensification alone until a severe storm is
     # already measured. Preserve every existing alert classification.
     Float32(level)>-100f0 && Float32(old)<Float32(level) && return false
-    x = ground_activity(h.index,index,level,old)
+    x = ground_activity(IndexReadings(h.index),index,level,old)
     new = clamp(old+activity_change(fit,x),LOWEST_DST_NT,HIGHEST_DST_NT)
     changes_storm_class(old,new) && return false
     point[2] = new

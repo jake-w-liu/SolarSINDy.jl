@@ -71,7 +71,7 @@ function activity_training(dir,h,s,rows,level,point,y)
         Float32(f.level)==level[i] && f.ages[2]>1800 && f.ages[3]<=10 ||
             error("unexpected activity history at row $i")
         index = fld(t-f.ages[3],5)
-        x[j,:] .= SF.ground_activity(h.index,index,Float64(level[i]),f.hourly[2])
+        x[j,:] .= SF.ground_activity(SF.IndexReadings(h.index),index,Float64(level[i]),f.hourly[2])
         residual[j] = y[2,i]-f.hourly[2]
     end
     return fit_activity(x,residual,s.issue[rows])

@@ -15,20 +15,22 @@ The limits leave room for storms several times larger than those of the space ag
 """
 const VALID_RANGE = ((-500.0, 500.0), (-500.0, 500.0), (-500.0, 500.0), (0.01, 500.0), (150.0, 5000.0),
                      (0.0, 1000.0), (100.0, 1e9), (0.0, 5000.0), (-3000.0, 500.0))
-valid_values(x, limits) = Float64[isfinite(a) && limits[1] <= a <= limits[2] ? a : NaN for a in x]
+@inline valid_value(x, limits) = isfinite(x) && limits[1] <= x <= limits[2] ? Float64(x) : NaN
+valid_values(x, limits) = Float64[valid_value(a, limits) for a in x]
 
 # The four columns used by WindRun can be shared by several editions of
 # an index. Check revisions in constant time, even on decades of history.
 mutable struct WindSeries <: AbstractVector{Float64}
     const data::Vector{Float64}
+    const limits::NTuple{2,Float64}
     revision::UInt64
-    WindSeries(data::Vector{Float64}) = new(data, 0)
+    WindSeries(data::Vector{Float64}, limits) = new(data, limits, 0)
 end
 Base.size(a::WindSeries) = size(a.data)
 Base.IndexStyle(::Type{WindSeries}) = IndexLinear()
 Base.@propagate_inbounds Base.getindex(a::WindSeries, i::Int) = a.data[i]
 Base.@propagate_inbounds function Base.setindex!(a::WindSeries, value, i::Int)
-    a.data[i] = value
+    a.data[i] = valid_value(value, a.limits)
     a.revision += UInt64(1)
     return a
 end
@@ -46,7 +48,9 @@ measurement, so that it is complete `5j` minutes after `origin`. `dst[k]` belong
 Units: field in nT (GSM), speed in km/s, density in cm^-3, temperature in K, pressure in nPa, index and
 Dst in nT. Values outside the physical range of `VALID_RANGE` count as missing.
 The wind columns `bz`, `b`, `v` and `p` are fixed-length vectors that track edits.
-Writing a measurement invalidates wind runs shared with other index editions.
+Writing one of those measurements applies its physical limits and invalidates
+wind runs shared with other index editions. The other columns are ordinary
+vectors. Their limits are applied again when the forecast reads them.
 Finish all updates before forecasting. Use `copy` to get an independent plain vector.
 """
 struct StormHistory
@@ -69,14 +73,24 @@ struct StormHistory
         minute(origin) == 0 && second(origin) == 0 && millisecond(origin) == 0 ||
             throw(ArgumentError("the origin of a history must be a full hour"))
         x, y, z, field, speed, density, temp, pressure, level = series
-        return new(origin, x, y, WindSeries(z), WindSeries(field), WindSeries(speed), density, temp,
-                   WindSeries(pressure), level, Int(first_hour), valid_values(dst, VALID_RANGE[end]))
+        return new(origin, x, y, WindSeries(z, VALID_RANGE[3]), WindSeries(field, VALID_RANGE[4]),
+                   WindSeries(speed, VALID_RANGE[5]), density, temp, WindSeries(pressure, VALID_RANGE[8]),
+                   level, Int(first_hour), valid_values(dst, VALID_RANGE[end]))
     end
     "Replace hourly values, sharing the wind. Use copy_index=true before revising the minute index."
     StormHistory(h::StormHistory, dst::AbstractVector; copy_index::Bool=false) =
         new(h.origin, h.bx, h.by, h.bz, h.b, h.v, h.n, h.t, h.p, copy_index ? copy(h.index) : h.index,
             h.first_hour, valid_values(dst, VALID_RANGE[end]))
 end
+
+# An index edition is a mutable vector shared by the real-time replay.
+# Check only the samples read by a forecast, without copying the history.
+struct IndexReadings <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(a::IndexReadings) = size(a.data)
+Base.IndexStyle(::Type{IndexReadings}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(a::IndexReadings, i::Int) = valid_value(a.data[i], VALID_RANGE[9])
 
 "Number of five-minute bins of a history."
 bin_count(h::StormHistory) = length(h.bz)
@@ -94,7 +108,7 @@ minutes_after(h::StormHistory, time::DateTime) = Int(fld(Dates.value(time - h.or
 "Dst of the hour that begins `hour` hours after the origin; `NaN` when it is not in the history."
 @inline function hourly_dst(h::StormHistory, hour::Integer)
     k = hour - h.first_hour + 1
-    return 1 <= k <= length(h.dst) ? h.dst[k] : NaN
+    return 1 <= k <= length(h.dst) ? valid_value(h.dst[k], VALID_RANGE[end]) : NaN
 end
 
 """
@@ -156,7 +170,7 @@ function newest_known(h::StormHistory, k::KnownUntil, issue::Integer)
     for t in min(k.hour, fld(issue, 60) - 1):-1:fld(issue, 60)-AGE_LIMIT_BINS÷12
         if isfinite(hourly_dst(h, t)); hour = t; break; end
     end
-    return KnownUntil(back(h.bz, k.field, FIELD_AGE_LIMIT_BINS), back(h.v, k.plasma, AGE_LIMIT_BINS), back(h.index, k.index, AGE_LIMIT_BINS), hour, k.level_error)
+    return KnownUntil(back(h.bz, k.field, FIELD_AGE_LIMIT_BINS), back(h.v, k.plasma, AGE_LIMIT_BINS), back(IndexReadings(h.index), k.index, AGE_LIMIT_BINS), hour, k.level_error)
 end
 
 const WINDOW_BINS = 384
@@ -259,9 +273,12 @@ function fill_window!(w::WindWindow, h::StormHistory, known::KnownUntil)
     inside(j) = 1 <= j <= bin_count(h)
     @inbounds for i in 1:WINDOW_BINS
         j = first + i; has_field = inside(j); has_plasma = has_field && j <= plasma
-        bx = has_field ? h.bx[j] : NaN; by = has_field ? h.by[j] : NaN; bz = has_field ? h.bz[j] : NaN
-        b = has_field ? h.b[j] : NaN; v = has_plasma ? h.v[j] : NaN; n = has_plasma ? h.n[j] : NaN
-        t = has_plasma ? h.t[j] : NaN; p = has_plasma ? h.p[j] : NaN
+        bx = has_field ? valid_value(h.bx[j], VALID_RANGE[1]) : NaN
+        by = has_field ? valid_value(h.by[j], VALID_RANGE[2]) : NaN
+        bz = has_field ? h.bz[j] : NaN; b = has_field ? h.b[j] : NaN
+        v = has_plasma ? h.v[j] : NaN; p = has_plasma ? h.p[j] : NaN
+        n = has_plasma ? valid_value(h.n[j], VALID_RANGE[6]) : NaN
+        t = has_plasma ? valid_value(h.t[j], VALID_RANGE[7]) : NaN
         w.b[i] = b
         filled = keep!(keeper, v, isfinite(v) ? NaN : hour_mean(h.b, min(j, bin_count(h))))
         if isfinite(bz); field = bz; field_age = 0; else; field_age += 1; end
