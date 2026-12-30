@@ -205,10 +205,12 @@ julia --startup-file=no --project="$F/../.." "$F/test/latency.jl" MODEL_FOLDER
 ```
 
 The check loads the package and the model, prepares a 40-day synthetic
-history and times the first forecast before any warm-up call. It reuses
-the wind history and workspace. It reports model loading separately,
-checks 100 more calls against the first result and fails if any forecast
-takes a second or more. The offline `verify` command checks agreement
+history and times the first Dst forecast before any warm-up call. It reuses
+the wind history and workspace. It also times the wind-speed estimate with
+48 hours of plasma missing and with extended memory just past five days.
+It reports model loading separately, checks 100 more calls against each
+first result and fails if any forecast takes a second or more.
+The offline `verify` command checks agreement
 on stored issues and reports mean timing after warm-up.
 
 ### Check alert timing and equation-only ranges

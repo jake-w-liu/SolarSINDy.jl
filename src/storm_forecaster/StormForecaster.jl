@@ -39,6 +39,15 @@ if Base.generating_output()
     precompile(load_storm_model, (String,))
     precompile(load_station_model, (String,))
     precompile(load_ground_model, (String,))
+    # A speed-only call can be the first request during a plasma outage.
+    # Compile it independently of the fitted Dst model.
+    precompile(forecast_outage_speed, (StormHistory, Int))
+    for options in (NamedTuple{(:known,),Tuple{KnownUntil}},
+                    NamedTuple{(:known,:window),Tuple{KnownUntil,WindWindow}},
+                    NamedTuple{(:known,:extended_memory),Tuple{KnownUntil,Bool}},
+                    NamedTuple{(:known,:window,:extended_memory),Tuple{KnownUntil,WindWindow,Bool}})
+        precompile(Core.kwcall, (options, typeof(forecast_outage_speed), StormHistory, Int))
+    end
     let args = (typeof(forecast), StormModel, StormHistory, Int)
         precompile(forecast, (StormModel, StormHistory, Int))
         for options in (NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}},

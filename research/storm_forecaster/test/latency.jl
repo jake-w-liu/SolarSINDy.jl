@@ -40,5 +40,37 @@ function check(path)
     max(first_seconds,maximum(times)) < 1.0 || error("forecast took at least one second after loading")
 end
 
+function check_speed(extended_memory)
+    h = sample()
+    issue = 5 * length(h.v)
+    known = SF.known_at(issue; plasma_delay=extended_memory ? 7205 : 2880)
+    window = SF.WindWindow()
+    function predict()
+        if extended_memory
+            return Base.invokelatest(SF.forecast_outage_speed,h,issue;known,window,extended_memory)
+        end
+        return Base.invokelatest(SF.forecast_outage_speed,h,issue;known)
+    end
+    started = time_ns()
+    first_result = predict()
+    first_seconds = (time_ns()-started)/1e9
+    isnothing(first_result) && error("missing outage speed estimate")
+    all(isfinite, first_result.hourly) || error("nonfinite outage speed")
+    expected = extended_memory ? :extended_rotation : :rotation
+    all(==(expected), first_result.source) || error("unexpected speed source")
+    times = [begin
+        started = time_ns()
+        f = predict()
+        elapsed = (time_ns()-started)/1e9
+        f == first_result || error("inconsistent repeated speed estimate")
+        elapsed
+    end for _ in 1:100]
+    println((; extended_memory, first_seconds, median_seconds=median(times),
+             p99_seconds=quantile(times,.99), slowest_repeat_seconds=maximum(times)))
+    max(first_seconds,maximum(times)) < 1.0 || error("speed forecast took at least one second after loading")
+end
+
 length(ARGS)<=1 || error("expected at most one model folder")
 check(isempty(ARGS) ? normpath(@__DIR__, "..","..","..","deploy","storm_forecaster") : ARGS[1])
+check_speed(false)
+check_speed(true)
