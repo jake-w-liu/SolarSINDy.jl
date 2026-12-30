@@ -1136,6 +1136,51 @@ end
     @test all(==(:insufficient_history),f.source)
 end
 
+@testset "Search for the last wind sample covers the Dst fit" begin
+    t = 40*1440 + 55
+    now = t÷5
+    h = constant_history(days=44)
+    wind = SF.WindRun(Q0,h)
+    for key in (:v,:bz), missing_hours in (336,337,350,455,456,648)
+        stop = now - 12missing_hours
+        k = SF.KnownUntil(key == :bz ? stop : now, key == :v ? stop : now, now, t÷60-1)
+        hidden = constant_history(x -> (getproperty(x,key)[stop+1:end] .= NaN);days=44)
+        alt = SF.WindRun(Q0,hidden)
+        full = SF.known_at(t;wind_delay=0)
+        for late in (0,1,24,119)
+            hour = t÷60 - 1 - late
+            a = SF.zero_level!(zeros(5,6),h,wind,k,hour)
+            b = SF.zero_level!(zeros(5,6),hidden,alt,full,hour)
+            # Only complete hours with wind propagated by ten bins are eligible.
+            ends = (hour-335:hour) .+ 1
+            have = any(e -> 12 * e - 10 <= stop,ends)
+            @test (a.hours > 0) == have
+            @test (b.hours > 0) == have
+            @test a == b
+        end
+    end
+end
+
+@testset "A partially received rotation uses only known speeds" begin
+    t = 32*1440
+    stop = t÷5 - 27*288 + 12
+    first = stop - 71
+    for count in (0,43,44,45,71,72), extended in (false,true)
+        cutoff = first + count - 1
+        h = constant_history(days=36)
+        h.v[first:cutoff] .= 520.
+        h.v[cutoff+1:end] .= 1400.
+        k = SF.known_at(t;plasma_delay=t-5cutoff)
+        f = SF.forecast_outage_speed(h,t;known=k,extended_memory=extended)
+        @test f.source[1] == (count >= 44 ? :rotation : :insufficient_history)
+        target = count >= 44 ? 0.75 * f.baseline + 0.25*520 : f.baseline
+        @test f.hourly[1] ≈ target
+        h.v[cutoff+1:end] .= NaN
+        @test f == SF.forecast_outage_speed(h,t;extended_memory=extended)
+        @test f == SF.forecast_outage_speed(h,t;known=k,extended_memory=extended)
+    end
+end
+
 @testset "Optional wind history beyond day five" begin
     t = 35*1440
     now = t÷5

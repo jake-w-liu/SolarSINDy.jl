@@ -37,9 +37,23 @@ zero_level!(m::Matrix{Float64}, h::StormHistory, run::WindRun, limits::KnownUnti
     zero_level!(m, h, run, limits, hour, zero_level!(m, h, run, limits, hour, ZeroLevel(NO_WAVES, 0.0, 0)))
 function zero_level!(m::Matrix{Float64}, h::StormHistory, run::WindRun, limits::KnownUntil, hour::Integer, first::ZeroLevel)
     fill!(m, 0.0); total = 0.0; midnight = 60 * Dates.hour(h.origin)
-    newest(a, limit) = (j = min(limit, length(a)); j - last_value(a, j, STEPS_PER_HOUR * ZERO_HOURS)[2])
-    last = min(hour, limits.hour, fld(min(newest(h.bz, limits.field), newest(h.v, limits.plasma)) + DRIVEN_TRAVEL_STEPS, STEPS_PER_HOUR) - 1, length(run.driven) - 1)
-    @inbounds for t in max(hour - ZERO_HOURS + 1, 0):last
+    start = max(hour - ZERO_HOURS + 1, 0)
+    last = min(hour, limits.hour, length(run.driven) - 1)
+    if start <= last
+        # A delayed Dst anchor shifts the whole fit back. The earliest
+        # eligible wind bin is the end of its first hour minus travel.
+        # A failed search has no timestamp and cannot support a fit.
+        oldest = (Int(start) + 1) * STEPS_PER_HOUR - DRIVEN_TRAVEL_STEPS
+        function newest(a, limit)
+            j = min(limit, length(a))
+            j < oldest && return NO_DATA
+            value, age = last_value(a, j, j - oldest)
+            return isfinite(value) ? j - age : NO_DATA
+        end
+        wind = min(newest(h.bz, limits.field), newest(h.v, limits.plasma))
+        last = min(last, fld(wind + DRIVEN_TRAVEL_STEPS, STEPS_PER_HOUR) - 1)
+    end
+    @inbounds for t in start:last
         dst = hourly_dst(h, t); isfinite(dst) || continue
         driven = run.driven[t+1]; f = HOUR_WAVES[mod(t + midnight ÷ 60, 24)+1]
         w = run.measured[t+1]^2 * exp((t - hour) / ZERO_MEMORY_HOURS) / (1 + (min(dst - sum(first.waves .* f), driven, 0.0) / ZERO_DEPTH_NT)^2); total += w

@@ -74,7 +74,9 @@ function forecast_outage_speed(h::StormHistory, issue::Integer;
     function estimate(lead)
         stop = now + lead * STEPS_PER_HOUR - ROTATION_BINS
         width = 6 * STEPS_PER_HOUR
-        previous = stop <= cutoff ? trailing_mean(h.v, width, 0, 0.6, stop, cutoff) : NaN
+        # Keep the target window fixed. The cutoff limits the samples
+        # counted within it, even when its last bin has not arrived.
+        previous = trailing_mean(h.v, width, 0, 0.6, stop, cutoff)
         if !isnothing(extended)
             warm = first(extended)
             if isfinite(previous)
