@@ -1136,6 +1136,54 @@ end
     @test all(==(:insufficient_history),f.source)
 end
 
+@testset "Optional wind history beyond day five" begin
+    t = 35*1440
+    now = t÷5
+    h = constant_history(days=36)
+    stop = now - 27*288
+    h.v[stop-72:stop+84] .= 500.
+    window = SF.WindWindow()
+    pred(age,extended=true) = SF.forecast_outage_speed(h,t;
+        known=SF.known_at(t;plasma_delay=5age),window,extended_memory=extended)
+    for age in (1441,1728,2016,2592,2879)
+        h.v[now-age] = 800.
+        ordinary = pred(age,false)
+        f = pred(age)
+        @test ordinary.baseline == f.baseline && isnothing(ordinary.plasma_age)
+        @test f.plasma_age == 5age
+        # Field is quiet. The newest bin is five minutes before issue.
+        warm = sum(420 + 380exp(-j/720) - 26*(1-exp(-j/144)) for j in age-6:age-1)/6
+        weight = (2880-age)/1440
+        expected = .75*(weight*warm + (1-weight)*ordinary.baseline) + .25*500
+        @test all(x -> x ≈ expected,f.hourly)
+        @test all(==(:extended_rotation),f.source)
+        h.v[now-age+1:end] .= 1450.
+        @test pred(age) == f
+        h.v[now-age+1:end] .= NaN
+        @test SF.forecast_outage_speed(h,t;extended_memory=true) == f
+    end
+    h = constant_history(days=36)
+    for age in (576,1440,2880,2881,27*288,28*288)
+        @test pred(age) == pred(age,false)
+    end
+    h.b[now-12:now-1] .= 15.
+    @test pred(1728) == pred(1728,false)
+    h.b[now-12:now-1] .= 5.
+    h.v[stop-72:stop+84] .= NaN
+    f = pred(1728)
+    @test all(==(:extended_memory),f.source)
+    @test all(x -> isfinite(x) && x < f.baseline,f.hourly)
+    h.v[now-1441] = 5000.
+    h.v[stop-72:stop+84] .= 500.
+    # The older value would change the fast-wind class. Revert to the
+    # ordinary rotation blend, including its original per-lead source.
+    @test pred(1441).hourly == pred(1441,false).hourly
+    @test pred(1441).source == pred(1441,false).source
+    @test pred(1441).baseline < 600
+    # The previous rotation must still be hidden by the original receipt limit.
+    @test all(==(:insufficient_history),pred(28*288).source)
+end
+
 @testset "Wind-only initialization when both ground indices are missing" begin
     t = 18*1440
     q = Q0

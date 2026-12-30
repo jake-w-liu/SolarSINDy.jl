@@ -11,7 +11,7 @@ const R = StormResearch
 const S = R.SF
 
 "One issue every twelve hours. Observe the target only after making the forecast."
-function paired(h, first, last, delay)
+function paired(h, first, last, delay; extended_memory=false)
     first <= last < DateTime(2020) || error("invalid development period")
     window = S.WindWindow()
     issues = Int[]
@@ -21,11 +21,20 @@ function paired(h, first, last, delay)
     for date in first:Hour(12):last
         t = S.minutes_after(h,date)
         R.within_scope(t) && date + Hour(7) < DateTime(2020) || error("target outside development")
-        k = S.known_at(t; plasma_delay=60delay)
-        f = S.forecast_outage_speed(h,t; known=k,window)
+        # The first extended case is one bin past the five-day cutoff.
+        lag = 60delay + (extended_memory && delay == 120 ? 5 : 0)
+        k = S.known_at(t; plasma_delay=lag)
+        f = S.forecast_outage_speed(h,t; known=k,window,extended_memory)
         if isnothing(f)
             missing_field += 1
             continue
+        end
+        control = if extended_memory
+            ordinary = S.forecast_outage_speed(h,t; known=k,window)
+            ordinary.baseline == f.baseline || error("changed the held speed")
+            ordinary.hourly
+        else
+            f.baseline
         end
         # Hour j consists of the twelve complete bins ending at t + 60j.
         function observed(j)
@@ -43,8 +52,8 @@ function paired(h, first, last, delay)
         all(x -> (x >= 600) == (f.baseline >= 600),f.hourly) || error("changed 600 km/s classification")
         push!(issues,t)
         push!(errors, f.hourly .- y)
-        push!(baseline, f.baseline .- y)
-        blends += count(==(:rotation),f.source)
+        push!(baseline, control .- y)
+        blends += count(x -> x in (:rotation,:extended_rotation),f.source)
         guarded += count(==(:threshold),f.source)
     end
     isempty(issues) && error("no paired issues")
@@ -82,15 +91,23 @@ function compare(d)
             difference95=ci, by_lead=bylead(d.errors)-bylead(d.baseline))
 end
 
-function run()
+function run(args=ARGS)
+    isempty(args) || args == ["--extended-memory"] || error("expected only --extended-memory")
+    extended_memory = !isempty(args)
+    delays = extended_memory ? (120,144,168,216) : (48,96,168)
     R.allow_post2019() && error("use the sealed development configuration")
     archive = R.stored_history()
     received = R.received_history(archive,nothing).late
     for (view,h,start) in ((1,received,DateTime(2001,10,1)),(0,archive,DateTime(1995,2,1)))
-        for delay in (48,96,168), (first,last) in ((start,DateTime(2013,12,31,12)),
-                                                (DateTime(2014),DateTime(2019,12,31,12)))
-            d = paired(h, first, last, delay)
-            println((;view,delay,first,last,compare(d)...))
+        for delay in delays, (first,last) in ((start,DateTime(2013,12,31,12)),
+                                           (DateTime(2014),DateTime(2019,12,31,12)))
+            d = paired(h, first, last, delay; extended_memory)
+            if extended_memory
+                minutes = 60delay + (delay == 120 ? 5 : 0)
+                println((;view,minutes,first,last,control=:rotation,compare(d)...))
+            else
+                println((;view,delay,first,last,compare(d)...))
+            end
         end
     end
 end

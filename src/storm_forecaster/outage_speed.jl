@@ -3,8 +3,28 @@
 const ROTATION_BINS = 27 * 24 * STEPS_PER_HOUR
 const FAST_WIND_KM_S = 600.0
 
+# The five-day reporting cutoff drops the last speed and the history of
+# the strongest field since that speed. Continue this estimate only in
+# quiet fields, with a weight that falls linearly to zero by day ten.
+function extended_speed(window, h, k, now, cutoff, baseline)
+    oldest = max(1, now - 2 * AGE_LIMIT_BINS + 1)
+    last = min(cutoff, now - AGE_LIMIT_BINS - 1, bin_count(h))
+    last >= oldest || return nothing
+    speed, lag = last_value(h.v, last, last - oldest)
+    isfinite(speed) || return nothing
+    bin = last - lag
+    age = now - bin
+    prior = KnownUntil(k.field, bin, k.index, k.hour)
+    fill_window!(window, h, prior)
+    warm = trailing_mean(window.speed, 6)
+    isfinite(warm) || return nothing
+    weight = (2 * AGE_LIMIT_BINS - age) / AGE_LIMIT_BINS
+    return (weight * warm + (1 - weight) * baseline, age * STEP_MINUTES)
+end
+
 """
-    forecast_outage_speed(h, issue; known=known_at(issue), window=WindWindow())
+    forecast_outage_speed(h, issue; known=known_at(issue), window=WindWindow(),
+                          extended_memory=false)
 
 Experimental hourly mean solar-wind speed at L1 in km/s for hours 1–7.
 `issue` is a five-minute boundary in minutes since the history origin.
@@ -19,9 +39,17 @@ inadequate history (`:insufficient_history`) or a crossing of 600 km/s
 (`:threshold`). In the latter two cases the baseline is retained. Ages are
 in minutes, with `plasma_age=nothing` when no speed survives the five-day
 search. If supplied, reuse `window` only within one task.
+
+With `extended_memory=true` and a recent hourly field below 15 nT, a
+speed between five and ten days old can contribute with linearly fading
+weight. In that case `plasma_age` gives its age. The baseline stays fixed.
+The source is `:extended_rotation` when the previous rotation also
+contributes and `:extended_memory` when it is missing. If the extended
+estimate changes the 600 km/s class, retain the default estimate and source.
 """
 function forecast_outage_speed(h::StormHistory, issue::Integer;
-                               known::KnownUntil=known_at(issue), window::WindWindow=WindWindow())
+                               known::KnownUntil=known_at(issue), window::WindWindow=WindWindow(),
+                               extended_memory::Bool=false)
     check_history_shape(h)
     0 <= issue <= typemax(Int) && issue % STEP_MINUTES == 0 ||
         throw(ArgumentError("issue must be a nonnegative five-minute boundary"))
@@ -29,7 +57,8 @@ function forecast_outage_speed(h::StormHistory, issue::Integer;
     now <= bin_count(h) + 2 || return nothing
     k = newest_known(h, known, Int(issue))
     k.field != NO_DATA && now - k.field <= 2 || return nothing
-    isfinite(hour_mean(h.b, k.field)) || return nothing
+    field = hour_mean(h.b, k.field)
+    isfinite(field) || return nothing
     k.plasma == NO_DATA || now - k.plasma >= 48 * STEPS_PER_HOUR || return nothing
 
     fill_window!(window, h, k)
@@ -38,19 +67,31 @@ function forecast_outage_speed(h::StormHistory, issue::Integer;
     # The last usable plasma bin in k can expire during a long outage.
     # Earlier rotations still have to respect the original receipt cutoff.
     cutoff = min(now, known.plasma)
+    extended = if extended_memory && k.plasma == NO_DATA && field < 15.0
+        extended_speed(window, h, k, now, cutoff, baseline)
+    end
+    same_class(v) = (v >= FAST_WIND_KM_S) == (baseline >= FAST_WIND_KM_S)
     function estimate(lead)
         stop = now + lead * STEPS_PER_HOUR - ROTATION_BINS
         width = 6 * STEPS_PER_HOUR
-        stop <= cutoff || return baseline, :insufficient_history
-        previous = trailing_mean(h.v, width, 0, 0.6, stop, cutoff)
+        previous = stop <= cutoff ? trailing_mean(h.v, width, 0, 0.6, stop, cutoff) : NaN
+        if !isnothing(extended)
+            warm = first(extended)
+            if isfinite(previous)
+                blend = clamp(0.75warm + 0.25previous, SPEED_GUESS_RANGE...)
+                same_class(blend) && return blend, :extended_rotation
+            elseif same_class(warm)
+                return warm, :extended_memory
+            end
+        end
         isfinite(previous) || return baseline, :insufficient_history
         candidate = clamp(0.75baseline + 0.25previous, SPEED_GUESS_RANGE...)
-        (candidate >= FAST_WIND_KM_S) == (baseline >= FAST_WIND_KM_S) ||
-            return baseline, :threshold
+        same_class(candidate) || return baseline, :threshold
         return candidate, :rotation
     end
     values = ntuple(estimate, FORECAST_HOURS)
     plasma_age = k.plasma == NO_DATA ? nothing : STEP_MINUTES * (now - k.plasma)
+    isnothing(extended) || (plasma_age = last(extended))
     return (; issue=h.origin + Minute(Int(issue)), field_age=STEP_MINUTES * (now - k.field),
             plasma_age, baseline, hourly=map(first, values), source=map(last, values))
 end

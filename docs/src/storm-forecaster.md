@@ -291,6 +291,16 @@ cutoff applies even to those older measurements. To preserve the baseline
 classification at 600 km/s, the forecast retains the baseline whenever
 the blend would cross that threshold. See the per-hour source flags.
 
+For a plasma gap longer than five days, set `extended_memory=true` to
+let the previous speed estimate fade until day ten. For example, use
+`S.forecast_outage_speed(h,t; known=S.known_at(t; plasma_delay=7*1440), extended_memory=true)`
+for a seven-day delay. The weight decreases from one to zero over days
+five to ten. The option leaves the default forecast in place when the
+latest hourly field is at least 15 nT or the adjustment would change the
+600 km/s classification. The returned `baseline` always gives the
+original held estimate. With the option enabled, `plasma_age` can
+include the age of an older speed in minutes.
+
 This experimental comparison covers simulated plasma gaps. It gives
 no independent alert at 600 km/s. The wind-speed estimate has not been
 validated as a replacement input to the storm equations.

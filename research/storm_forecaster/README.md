@@ -672,6 +672,21 @@ class and therefore cannot recover missed crossings. Feeding a speed
 adjustment into the Dst model gave mixed results. This comparison is
 separate from the strict Dst outage check.
 
+To compare `extended_memory=true` against the default rotation estimate,
+add `--extended-memory` to the command. The delays are 7,205 minutes
+(the first sample past the five-day cutoff), 144, 168 and 216 hours.
+For this comparison the report gives all delays in minutes and uses
+the default rotation estimate as its baseline. The extension keeps the
+older speed and field history with weight (240 − age in hours) / 120
+between days five and ten. It retains the default for an hourly field
+of at least 15 nT or a change in the 600 km/s classification.
+
+For seven days without plasma, pooled RMSE in 2014–2019 fell from
+77.42 to 75.87 km/s as received and from 78.96 to 78.22 km/s in the
+archive. The respective 95% intervals for the changes were
+[−3.42, 0.30] and [−2.65, 1.17] km/s. Both include zero. The option
+remains experimental and has no effect on Dst.
+
 ### Check outage performance
 
 The `outages` and `assess` commands exit nonzero on a failed comparison after
