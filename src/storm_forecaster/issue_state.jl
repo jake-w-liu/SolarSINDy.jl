@@ -36,7 +36,7 @@ end
 Runs the equation from `level` over the wind that arrived between `from` and `to` steps before the issue. Where the wind is not known yet
 because the newest measurement is too old, it goes back to its ordinary value. Returns the index at the end and the energy input.
 """
-function run_recent!(ws::Workspace, q::StormEquation, wind_run::WindRun, limits::KnownUntil, now::PresentWind, zero::ZeroLevel, issue::Int, from::Int, to::Int, level::Float64)
+function run_recent!(ws::Workspace, q::StormEquation, wind_run::WindRun, limits::KnownUntil, now::PresentWind, zero::ZeroLevel, issue::Int, from::Int, to::Int, level::Union{Float64,Nothing})
     w = ws.window; steps = from - to; resize!(ws.back_field, steps); resize!(ws.back_pressure, steps)
     @inbounds for k in 1:steps
         i = now.first_step - from + k - 1
@@ -50,7 +50,11 @@ function run_recent!(ws::Workspace, q::StormEquation, wind_run::WindRun, limits:
     last = min(now.first_step - from - 1, WINDOW_BINS)
     before = last >= 1 ? trailing_mean(w.pressure, 6, 0, 0.34, last) : NaN
     isfinite(before) || (before = now.pressure)
-    value, energy = run_back(q, ws.back_field, ws.back_pressure, level - zero_at(zero, issue - 5from), before, slow_at(wind_run, limits, fld(issue, 5) - now.travel_steps - from))
+    slow = slow_at(wind_run, limits, fld(issue, 5) - now.travel_steps - from)
+    # With no observation the fast current starts at zero. Add the same
+    # boundary pressure that run_back subtracts when splitting the level.
+    initial = isnothing(level) ? pressure_level(q,before) + slow : level - zero_at(zero, issue - 5from)
+    value, energy = run_back(q, ws.back_field, ws.back_pressure, initial, before, slow)
     return value + zero_at(zero, issue - 5to), energy
 end
 
@@ -77,19 +81,27 @@ end
 Start value [nT] for the time of issue. An older level is carried forward by the equation with the wind that has arrived since.
 Without any level of the last day the wind of the last day alone gives the start value.
 """
-function start_level(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, limits::KnownUntil, now::PresentWind, zero::ZeroLevel, issue::Int, known::KnownUntil, storm::StormLevel)
+function start_level(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, limits::KnownUntil, now::PresentWind, zero::ZeroLevel, issue::Int, known::KnownUntil, storm::StormLevel; fitted_inputs::Bool=false)
     level, steps = newest_level(h, issue, known, storm); steps == 0 && return level
-    isfinite(level) || (level = pressure_level(q, now.pressure) + slow_at(wind_run, limits, fld(issue, 5) - now.travel_steps - steps) + zero_at(zero, issue - 5steps))
+    if !isfinite(level)
+        # Existing trees and their replay tables were trained with the pressure
+        # at issue. Keep their input convention isolated from the physical fallback.
+        level = fitted_inputs ? pressure_level(q, now.pressure) +
+            slow_at(wind_run, limits, fld(issue, 5) - now.travel_steps - steps) +
+            zero_at(zero, issue - 5steps) : nothing
+    end
     return run_recent!(ws, q, wind_run, limits, now, zero, issue, steps, 0, level)[1]
 end
 
 """
-    prepare!(workspace, history, equation, wind_run, issue, known)
+    prepare!(workspace, history, equation, wind_run, issue, known; fitted_inputs=true)
 
 Reads the known data for one issue and writes the inputs of the wind continuation. Neither a
 measurement nor the end of a gap after the issue or the specified cutoff can enter the forecast.
+Table builders use the fitted input convention. The equation-only service sets
+`fitted_inputs=false` to start an unobserved ring current at the window boundary.
 """
-function prepare!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, issue::Integer, limits::KnownUntil)
+function prepare!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, issue::Integer, limits::KnownUntil; fitted_inputs::Bool=true)
     check_wind_run(wind_run, h, q)
     # The zero-level regression needs the original cutoffs, including gaps longer
     # than newest_known retains. Bound those cutoffs before looking for any data.
@@ -97,8 +109,12 @@ function prepare!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::Wi
     limits = KnownUntil(clamp(limits.field, 0, latest), clamp(limits.plasma, 0, latest),
                         clamp(limits.index, 0, latest), min(limits.hour, fld(issue, 60) - 1), limits.level_error)
     known = newest_known(h, limits, issue); fill_window!(ws.window, h, known)
-    now = PresentWind(ws.window, known, Int(issue)); storm = storm_level(h, known); zero = zero_level!(ws.moments, h, wind_run, limits, known.hour)
-    level = start_level(ws, h, q, wind_run, limits, now, zero, Int(issue), known, storm)
+    now = PresentWind(ws.window, known, Int(issue)); storm = storm_level(h, known)
+    # A ground reading can be too old to initialize a storm and still
+    # inform the quiet baseline. Age those samples relative to the issue.
+    anchor = !fitted_inputs && known.hour == NO_HOUR ? fld(issue,60)-1 : known.hour
+    zero = zero_level!(ws.moments, h, wind_run, limits, anchor)
+    level = start_level(ws, h, q, wind_run, limits, now, zero, Int(issue), known, storm; fitted_inputs)
     clock = ClockInputs(h.origin + Minute(issue))
     ws.wind_inputs.count = 0
     size = wind_inputs!(ws.wind_inputs, ws.window, clock)

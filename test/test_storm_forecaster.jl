@@ -1044,6 +1044,101 @@ end
     end
 end
 
+@testset "Wind-only initialization when both ground indices are missing" begin
+    t = 18*1440
+    q = Q0
+    plain = SF.equation_only_model(q)
+    trained = mktempdir(dir -> (small_model(dir); SF.load_storm_model(dir)))
+    @test trained.equation == q
+    for before in (1.,9.,36.), after in (1.,9.,36.)
+        # No injection and no earlier ring current. Pressure changes halfway
+        # through the last day. The start value must contain only its final term.
+        h = constant_history() do x
+            x.bz .= 5.
+            x.b .= 6.
+            x.p .= before
+            x.p[t÷5-143:end] .= after
+            x.index .= NaN
+            x.dst .= NaN
+        end
+        wr = SF.WindRun(q,h)
+        ws = SF.Workspace()
+        expected = q.pressure_term*sqrt(after) - q.offset
+        f = SF.forecast(plain,h,t;wind_run=wr,workspace=ws)
+        @test f.level ≈ expected atol=1e-10
+        @test f.ages[3:4] == (7200,7200)
+        @test all(isfinite,f.hourly) && f.lowest<=minimum(f.hourly)
+        # Stored training inputs use the issue-time pressure to initialize
+        # the state. The resulting difference decays over exactly 288 steps.
+        decay = (1-1/(12*(q.decay_floor+q.decay_extra)))^288
+        old = expected + q.pressure_term*(sqrt(after)-sqrt(before))*decay
+        g = SF.forecast(trained,h,t;wind_run=wr,workspace=ws)
+        @test g.level ≈ old atol=1e-10
+        @test same(f,SF.forecast(plain,h,t;wind_run=wr,workspace=ws))
+    end
+    # A real level takes precedence through the last eligible step. Once
+    # stale, only the pressure and the estimated zero level should remain.
+    t += 30
+    h = constant_history() do x
+        x.bz .= 5.
+        x.b .= 6.
+        x.index .= NaN
+        x.dst .= NaN
+        x.dst[17*24+1] = -72.
+        x.p .= 1.
+        x.p[t÷5-143:end] .= 9.
+    end
+    k = SF.known_at(t)
+    measured = SF.forecast(plain,h,t;known=k)
+    @test measured.level == SF.forecast(trained,h,t;known=k).level
+    stale = SF.forecast(plain,h,t+5;known=k)
+    s = SF.prepare!(SF.Workspace(),h,q,SF.WindRun(q,h),t+5,k;fitted_inputs=false)
+    @test measured.level != stale.level
+    @test stale.level ≈ 3q.pressure_term-q.offset+SF.zero_at(s.zero,t+5) atol=1e-10
+    # Even a short history with no boundary pressure must give a finite forecast.
+    short = SF.forecast(plain,h,60)
+    @test all(isfinite,short.hourly) && isfinite(short.level)
+end
+
+@testset "Quiet baseline with an expired hourly index" begin
+    t = 18*1440
+    h = constant_history() do x
+        x.bz .= 5.
+        x.b .= 6.
+        x.p .= 1.
+        x.dst .= 18.
+    end
+    fit = SF.equation_only_model(Q0)
+    wr = SF.WindRun(Q0,h)
+    limit = SF.known_at(t;index_delay=10*1440,dst_delay_hours=240)
+    s = SF.prepare!(SF.Workspace(),h,Q0,wr,t,limit;fitted_inputs=false)
+    @test s.known.hour == SF.NO_HOUR && s.zero.hours > 0
+    @test s.level ≈ 2 + SF.zero_at(s.zero,t) atol=1e-10
+    @test 2 < s.level < 18
+    f = SF.forecast(fit,h,t;known=limit,wind_run=wr)
+    @test f.level == s.level
+    @test f.ages[3:4] == (7200,7200)
+    # Neither values after the receipt cutoff nor values outside the
+    # two-week window may change any forecast output.
+    h.dst[limit.hour+2:end] .= -256.
+    h.dst[1:4*24] .= 88.
+    @test same(f,SF.forecast(fit,h,t;known=limit,wind_run=wr))
+    h.dst[limit.hour+2:end] .= NaN
+    h.index[limit.index+1:end] .= NaN
+    @test same(f,SF.forecast(fit,h,t;wind_run=wr))
+    first = SF.known_at(t;index_delay=15*1440,dst_delay_hours=336)
+    outside = SF.forecast(fit,h,t;known=first,wind_run=wr)
+    @test outside.level ≈ 2. atol=1e-10
+    inside = SF.known_at(t;index_delay=15*1440,dst_delay_hours=335)
+    @test SF.forecast(fit,h,t;known=inside,wind_run=wr).level > 2.
+    # The calibration window and data cutoff are independent. A direct
+    # regression on an earlier cutoff cannot see a later observation.
+    ref = SF.zero_level!(zeros(5,6),h,wr,limit,t÷60-1)
+    @test ref == s.zero
+    trained = mktempdir(dir -> (small_model(dir); SF.load_storm_model(dir)))
+    @test SF.forecast(trained,h,t;known=limit,wind_run=wr).level ≈ 2. atol=1e-10
+end
+
 @testset "ranges from an old start value" begin
     # Without the trees the ranges grow with the age of the storm level, and with the hours in which neither the level nor the wind was known.
     @test SF.old_level_error(0, 0) == 0 && SF.old_level_error(1e6, 0) ≈ 4.2 && SF.old_level_error(3.0log(4), 0) ≈ 4.2sqrt(0.75) && SF.old_level_error(3.0log(4), 2) ≈ sqrt(4.2^2 * 0.75 + 3.2^2)
@@ -1052,7 +1147,7 @@ end
     trained = mktempdir(folder -> (small_model(folder); SF.load_storm_model(folder)))
     # Either the index or the hourly value is enough to know the level. An index without any hourly value is not, because nothing ties it to the scale of Dst.
     for (index, dst, wind, more) in ((1, 1, 0, grown(1)), (5, 5, 3, hypot(grown(5), 4.8)), (2, 2, 6, hypot(grown(2), 3.2)), (30, 30, 0, 8.0), (lost, lost, 0, 8.0), (lost, 3, 0, grown(3)), (3, 20, 0, grown(3)), (0, lost, 0, 8.0)), m in (plain, trained)
-        now = known(index, dst, wind); f = SF.forecast(m, h, issue; known=now); wind_run = SF.WindRun(m.equation, h); ws = SF.Workspace(); state = SF.prepare!(ws, h, m.equation, wind_run, issue, now); zero = SF.zero_at(state.zero, issue)
+        now = known(index, dst, wind); f = SF.forecast(m, h, issue; known=now); wind_run = SF.WindRun(m.equation, h); ws = SF.Workspace(); state = SF.prepare!(ws, h, m.equation, wind_run, issue, now; fitted_inputs=m===trained); zero = SF.zero_at(state.zero, issue)
         @test isapprox(SF.old_level_error(state), more; atol=0.15)                                                      # the newest index is a few minutes old at the time of issue
         SF.predict_wind!(ws, m, state); SF.main_inputs!(ws, h, m.equation, wind_run, state, m.spread); x = view(ws.inputs.values, 1:ws.inputs.count); all_ = [f.hourly; f.lowest]
         own = [half(SF.error_distribution(m, x, i, all_[i], zero, state.level, SF.storm_size(i, state.level - zero, ws.runs.base[i] - zero, ws.runs.spread[i], ws.runs.spread[7]))) for i in 1:8]

@@ -312,7 +312,8 @@ Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer;
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                   ground_model::Union{Nothing,GroundModel}=nothing)
-    s = prepare!(workspace, h, m.equation, wind_run, issue, known); predict_wind!(workspace, m, s)
+    s = prepare!(workspace, h, m.equation, wind_run, issue, known; fitted_inputs=!isempty(m.corrections))
+    predict_wind!(workspace, m, s)
     return complete_forecast(m, h, wind_run, s, widths, workspace; plasma_recovery, station_model, plasma_relaxation, dst_lag, station_response, ground_model)
 end
 

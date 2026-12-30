@@ -29,7 +29,7 @@ end
 """
     zero_level!(m, history, run, limits, hour)
 
-Zero level from the hourly Dst up to `hour` and the wind that is known within `limits`. `m` is a 5 x 6 matrix to work in. Hours after
+Zero level from two weeks ending at `hour`, using only Dst and wind within `limits`. `m` is a 5 x 6 matrix to work in. Hours after
 the last measured wind do not count. The regression is made twice: the second time the depth of each hour, and with it its weight, is
 counted from the level that the first one gave.
 """
@@ -38,7 +38,7 @@ zero_level!(m::Matrix{Float64}, h::StormHistory, run::WindRun, limits::KnownUnti
 function zero_level!(m::Matrix{Float64}, h::StormHistory, run::WindRun, limits::KnownUntil, hour::Integer, first::ZeroLevel)
     fill!(m, 0.0); total = 0.0; midnight = 60 * Dates.hour(h.origin)
     newest(a, limit) = (j = min(limit, length(a)); j - last_value(a, j, STEPS_PER_HOUR * ZERO_HOURS)[2])
-    last = min(hour, fld(min(newest(h.bz, limits.field), newest(h.v, limits.plasma)) + DRIVEN_TRAVEL_STEPS, STEPS_PER_HOUR) - 1, length(run.driven) - 1)
+    last = min(hour, limits.hour, fld(min(newest(h.bz, limits.field), newest(h.v, limits.plasma)) + DRIVEN_TRAVEL_STEPS, STEPS_PER_HOUR) - 1, length(run.driven) - 1)
     @inbounds for t in max(hour - ZERO_HOURS + 1, 0):last
         dst = hourly_dst(h, t); isfinite(dst) || continue
         driven = run.driven[t+1]; f = HOUR_WAVES[mod(t + midnight ÷ 60, 24)+1]
