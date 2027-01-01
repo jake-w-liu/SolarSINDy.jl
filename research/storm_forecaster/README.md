@@ -749,6 +749,60 @@ replays from 2014 onwards. Repeat with `outages-all` to include hour five.
 The [forecast guide](../../docs/src/storm-forecaster.md) describes how
 to specify a cutoff at forecast time.
 
+### Test a sustained southward field during a plasma interruption
+
+Use the same chronological fit and input files as for delayed wind.
+The third command runs the strict comparison at all seven leads.
+
+```sh
+julia --project="$F/native" "$F/test/check_plasma_injection.jl" norm "$STORM_HOME/station-carry.txt" "$STORM_HOME/ground.txt" "$MODEL_NORM"
+julia --project="$F/native" "$F/storm.jl" outages norm 2014 2019 0 recovery --station "$STORM_HOME/station-carry.txt" --station-response --ground "$STORM_HOME/ground.txt" --dst-lag --index-gap --plasma-relaxation --plasma-partition --delay-consensus --plasma-injection
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 0 recovery --station "$STORM_HOME/station-carry.txt" --station-response --ground "$STORM_HOME/ground.txt" --dst-lag --index-gap --plasma-relaxation --plasma-partition --delay-consensus --plasma-injection
+```
+
+The first command compares point forecasts with and without the option.
+It checks the seven-hour warning thresholds and counts new hourly
+crossings and false alarms. Supply the model folder to repeat the test at
+each unused five-minute archive issue starting at or below −150 nT.
+It uses one random delay of 1,805 to 5,760 minutes per issue, followed
+by five fixed delays. Each schedule is scored separately.
+
+The rule uses the constant decay time of 7.7 hours in the Burton
+reference. For a driving field E in mV/m above 0.5, write
+Q = 5.4(E − 0.5) in nT per hour. Starting at D₀, the equation
+dD/dt = −Q − D/τ gives D(t) = D₀ − (Q + D₀/τ) τ (1 − exp(−t/τ)).
+Average this solution over the forecast hour. Two other estimates
+use the relaxing and predicted drivers. Use the least negative
+estimate as a lower bound on any downward change. The constant
+input alone can greatly overstate the decline.
+
+The gap to equilibrium falls to one fifth after τ log(5) hours.
+The elapsed southward run must be shorter than this. The use of a
+fraction of the gap follows the saturation argument in
+[Podladchikova and Petrukovich](https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2012SW000786).
+The constant time scale, field tests and limits on the change are
+development choices. See `plasma_injection!` for their exact values.
+Use `--plasma-injection` only in chronological `default` or `recovery`
+replays from 2014 onwards.
+
+In the 2014–2019 archive replay, only two of 3,889 interruptions
+changed, both on 17 March 2015. For the 34 starts at or below −50 nT
+with plasma older than 30 hours, root mean square error fell from
+9.629 to 7.864 nT at hour two and from 12.980 to 12.040 nT at hour
+three. Both new hourly crossings of −200 nT verified. The hour-two
+comparison on seven targets at or below −100 nT still lost to the
+best reference, 14.143 versus 12.927 nT. Removing the week of the
+March storm erased the entire gain.
+
+On the separate schedule of 222 severe starts, the random delay
+reduced the combined error from 21.772 to 21.042 nT. There were 43
+smaller and 14 larger absolute errors. All eight additional hourly
+crossings of −200 nT verified. Only two weeks contributed changes.
+The 95% interval from 27-day blocks extended to zero. The 24-hour
+and 30-hour delays left all forecasts unchanged. These repeated starts
+share storms with the original schedule and with development of the rule.
+The full outage test still reports losses.
+
 ### Test a gap in the minute index
 
 Add `--index-gap` to a development replay in `default` or `recovery` mode.

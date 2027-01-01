@@ -382,7 +382,7 @@ function index_gap_point!(point, equation, level, ages)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, estimated_dst=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, plasma_injection=false, estimated_dst=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths[1:7]` stretch
 the hourly distributions around their medians. `widths[8]` adjusts the 90% range of their minimum around
@@ -448,6 +448,15 @@ Intermediate delays leave the points unchanged. Only the minimum
 may change with the hourly points. Probabilities and intervals stay
 fixed. This is a development option for issues from 2014-01-01 UTC.
 
+With `plasma_injection=true`, a fitted model can lower hours two and
+three during a severe fall with a current magnetic field, a fresh index
+and explicitly delayed plasma more than 30 hours old. The correction
+requires a sustained southward field and excess injection supported by
+the ground measurements. An hourly point can cross a warning threshold
+only if the seven-hour minimum was already at or below it. This option
+leaves probabilities and intervals fixed. Use it for development only
+from 2014-01-01 UTC.
+
 With `index_gap=true`, a fitted model can smooth its sixth-hour point
 correction during a minute-index outage. This requires a starting level at
 or below −50 nT, no minute index in five days, an hourly Dst age of at
@@ -467,10 +476,10 @@ or station errors outside (0, 18.541033] nT at training precision disable the re
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false,
+                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false,
                   estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
     return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,estimated_dst,quiet))
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,estimated_dst,quiet))
 end
 
 # Return the level used to build level_minus_dst, before the display
@@ -522,8 +531,10 @@ end
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false,
+                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false,
                            estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+    plasma_injection && isempty(m.corrections) &&
+        throw(ArgumentError("plasma injection requires a fitted model"))
     delay_consensus && isempty(m.corrections) &&
         throw(ArgumentError("delay consensus requires a fitted model"))
     if !isnothing(quiet) && (isempty(m.quantiles) || isempty(m.corrections))
@@ -707,6 +718,16 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             lag = s.issue - STEP_MINUTES*s.limits.field
             delay_consensus!(value,traces,s.level,ages[1],s.now.driver,s.now.travel_minutes,
                              lag,delay_changes(h,s))
+        end
+    end
+    if plasma_injection
+        instant >= PLASMA_INJECTION_AVAILABLE ||
+            throw(ArgumentError("plasma injection is unavailable before 2014 UTC"))
+        identity *= "+plasma-injection"
+        if isfinite(s.storm.level) && plasma_injection_start(s.issue,s.limits,ages,s.level,s.known.level_error)
+            inputs = map(k->x[k],INJECTION_COLUMNS())
+            traces = delay_trajectories(ws.window,s.now,s.level,ws.hours)
+            plasma_injection!(value,traces,s.level,inputs)
         end
     end
     if !isnothing(m.wind_gap) && isfinite(s.storm.level)

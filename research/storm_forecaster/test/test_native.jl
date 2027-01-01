@@ -918,6 +918,46 @@ end
     end
 end
 
+@testset "Severe plasma chronology and matched input columns" begin
+    S = R.SF
+    for mode in setdiff(collect(R.MODES),[:default,:recovery])
+        @test_throws "default or recovery" R.replay("absent",2014,2019,0,mode;plasma_injection=true)
+    end
+    @test_throws "before 2014" R.replay("absent",2013,2019,0,:default;plasma_injection=true)
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed" R.replay("absent",2014,2019,1,:recovery;plasma_injection=true)
+    end
+    bad = ["absent","2014","2019","0","default"]
+    flag = "--plasma-injection"
+    @test_throws "duplicate --plasma-injection" R.cli(["outages";bad;flag;flag])
+    @test_throws "forecast scores" R.cli(["watches";bad;flag])
+    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
+
+    options = ["--station","station.txt",flag,"--quiet-bias","--delay-consensus"]
+    active,rest = R.score_flag(options,"outages",flag,"plasma injection")
+    @test active && rest==["--station","station.txt","--quiet-bias","--delay-consensus"]
+    @test R.score_flag(rest,"outages",flag,"plasma injection")==(false,rest)
+    @test length(options)==5
+
+    names = last(S.input_name_lists())
+    cols = S.injection_columns(names)
+    @test S.INJECTION_COLUMNS()==cols
+    inputs = Float32[-18,3,20,-13,-10,60,-50,-70,-8,-20,-36,10]
+    row = fill(NaN32,length(names))
+    for (key,value) in zip(S.INJECTION_FIELDS,inputs)
+        row[R.feature(names,key)] = value
+    end
+    @test map(i->row[i],cols)==Tuple(inputs)
+    shifted = reverse(names)
+    @test map(i->row[end+1-i],S.injection_columns(shifted))==Tuple(inputs)
+    output = fill(-190.,8,2)
+    output[8,:] .= -200.
+    refs = fill(-244.,7,4,2)
+    @test S.plasma_injection!(@view(output[:,1]),@view(refs[:,:,1]),-195.,map(i->row[i],cols))
+    @test output[:,1]==[-190.,-204.,-200.,-190.,-190.,-190.,-190.,-204.]
+    @test output[:,2]==[fill(-190.,7);-200.]
+end
+
 @testset "Wind-independent station fit and artifact" begin
     # Two equal weeks, with constant 3 nT change and an intercept only.
     x = zeros(30,15)

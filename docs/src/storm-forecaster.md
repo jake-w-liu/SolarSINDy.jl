@@ -354,6 +354,35 @@ starts with delayed wind changed. A single storm on 22 June 2015
 accounted for most of the gain. See the development comparison in the
 [training guide](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/storm_forecaster/README.md#test-delayed-wind-against-persistence-and-two-equations).
 
+### Falling Dst during a long plasma interruption
+
+Use `plasma_injection=true` only with a fitted model for development
+issues from 1 January 2014 UTC. Supply the actual plasma cutoff.
+
+```julia
+limits = S.known_at(issue; plasma_delay=2880)
+f = S.forecast_if_current(model, history, issue; known=limits, plasma_injection=true)
+```
+
+The cutoff must lag the issue by more than ten minutes. The most recent
+plasma sample must be more than 30 hours and less than five days old.
+The field and minute index must be at most ten minutes old. Hourly Dst
+must be less than one hour old. The starting level must be at or below
+−150 nT with zero reported station error.
+
+A strong southward field, falling ground measurements and an
+underestimate of the recent decline can justify lower points at hours
+two and three. The change stops at the least negative of three
+estimates based on the storm equation. The predicted minimum can
+fall within its original warning class. **An individual hour can
+cross a threshold** if the original minimum already reached it.
+Intervals and probabilities stay fixed. The forecast identity adds
+`+plasma-injection`.
+
+This option is off by default. All four changes on the original
+archive schedule came from the storm of 17 March 2015. See the
+[development tests](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/storm_forecaster/README.md#test-a-sustained-southward-field-during-a-plasma-interruption).
+
 ### Station forecasts during a wind outage
 
 The optional station model uses only ground measurements and time of day to predict
