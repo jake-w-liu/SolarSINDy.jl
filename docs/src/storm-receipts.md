@@ -134,6 +134,38 @@ the mean, 5th, 50th and 95th percentiles in nT and the probabilities of
 falling to or below `levels_nt`, in that order of thresholds, for each
 hour and for the minimum over all seven hours.
 
+### Identify the wind assumption
+
+A fitted Dst forecast can use a wind fallback. For example, a recent
+Dst measurement can support an issue even if no magnetic field arrived.
+To see which wind inputs the equation used, load the model with
+`load_snapshot_model(; report_driving=true)` or use the matching command.
+
+```sh
+julia --project=. examples/storm_snapshot.jl --report-driving snapshot.json
+julia --project=. examples/storm_receipts.jl --report-driving forecast receipts 2017-01-03T00:05:00Z
+julia --project=. examples/storm_receipts.jl --report-driving replay receipts --adaptive < issues.txt
+```
+
+On an issued packet, `forecast.driving` reports the following fields.
+
+| Field | Meaning |
+|---|---|
+| `source` | `fitted` for the wind fit, `relaxation` for a return from recent driving toward quiet or `quiet` when no usable recent driving remains |
+| `reason` | `none` for the fit, `no_model` for a missing wind fit or `no_scale` if the fit lacks a positive, finite product of speed and magnetic field strength |
+| `origin` | UTC end of the last available five-minute Bz bin at L1, or `null` without a bin |
+| `hourly_mv_m` | Seven electric field inputs in mV/m, in order after the last bin. A fitted model predicts hourly means. Relaxation uses hourly midpoints. The quiet assumption uses 0.35 mV/m throughout. |
+
+The wind clock can start before the issue time. The seven Dst hours start
+at issue. A quiet assumption gives no evidence that the wind is quiet.
+Check `source` separately from the Dst `method`. A withheld response still
+has no forecast.
+
+The option leaves Dst estimates, intervals, probabilities and receipt
+hashes unchanged. It changes the replay hash, including for an initial
+withheld issue. Use the same setting when checking a sequence or
+restoring a checkpoint. Leave it off to reproduce existing packets.
+
 ## Reusing a model and history
 
 `load_snapshot_model()` verifies the packaged files. A missing or damaged

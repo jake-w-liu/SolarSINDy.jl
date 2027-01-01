@@ -30,7 +30,9 @@ If ``R`` is the largest rate, the module describes ``\log(1 + R)`` by three part
 
 The centre ``c`` and the spread ``s`` come from two groups of regression trees with 1,600 and 600 trees. All observatories share them. The number ``z`` is random, and a table holds its distribution. The table has a row
 for each of 48 situations. They differ in the region of the observatory, in the size of the centre and in the question whether a shock in the solar wind is about to arrive. Limits and chances follow from these three
-parts, so they never contradict each other.
+parts. At a repeated residual, the chance of exceeding the corresponding rate uses the highest probability level at that residual.
+For nonnegative rates below the first tabulated value, the exceedance probability stays at its empirical maximum of 0.999.
+The loader checks the residual table, the input columns and the structure of each tree before any forecast.
 
 The trees read four kinds of inputs:
 
@@ -58,6 +60,11 @@ the limit was passed, and it falls by a ninth of this amount when the limit held
 The correction stays within fixed bounds. It lowers the limits by at most 0.1 and raises them by at most 1, in units of the spread ``s``. Without bounds an instrument that stands still would teach the module day after day
 that all limits are too high. After thirty days of such a fault only 23% of the 90% limits would hold on the first good day. With the bounds 91% hold. The bounds also help in ordinary times, because a long quiet period
 no longer lowers the limits so far that they fail in the next disturbance. They were chosen with forecasts for 2023 and 2024, made by a model that had been fitted to the years 2001 to 2022.
+
+Use a positive, finite issue interval in minutes when creating a `Corrector`. If a minute is missing, pass `NaN` to `settle!` to retire
+the pending forecast without changing the estimate. An invalid update leaves it pending. Keep a single owner for each corrector
+and serialize its updates. `save_corrector` writes a separate temporary file beside the destination, reads it back and replaces the
+previous file only if the saved correction and all pending forecasts match.
 
 ## How it was tested
 

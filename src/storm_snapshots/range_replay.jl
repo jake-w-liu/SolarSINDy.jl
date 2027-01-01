@@ -68,6 +68,9 @@ function RangeReplay(config::SnapshotModel; quiet_bias::Bool=false)
     end
     history = quiet_bias ? S.QuietHistory() : nothing
     version = quiet_bias ? "SolarSINDy.range-replay.quiet.v1" : "SolarSINDy.range-replay.v1"
+    # Pin the output mode even when the first forecast is withheld.
+    # Preserve the seed of existing replays when the option is off.
+    config.report_driving && (version *= "+driving")
     identity = (version,config.model.identity,
                 config.model_sha256,config.parameters_sha256)
     seed = bytes2hex(sha256(JSON.json(identity)))

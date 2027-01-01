@@ -17,6 +17,7 @@ Options
   --no-stations              Use hourly Dst only for the ground level
   --fallback                 Allow missing model or station files
   --stream                   Read one JSON object per line, loading the model once
+  --report-driving           Include wind inputs and fallback reasons
 
 Write one JSON object per packet on stdout. Each packet is independent.
 Exit 0 when all forecasts were issued and 2 if any were withheld. Invalid
@@ -29,6 +30,7 @@ function options(args)
     stations = StormSnapshots.DEFAULT_STATIONS
     on_missing = :error
     stream = false
+    report_driving = false
     path = nothing
     k = 1
     while k <= length(args)
@@ -50,6 +52,8 @@ function options(args)
                 stations = nothing
             elseif name == "--stream"
                 stream = true
+            elseif name == "--report-driving"
+                report_driving = true
             elseif name == "--fallback"
                 on_missing = :fallback
             else
@@ -61,7 +65,7 @@ function options(args)
     ("--equation" in seen && "--model" in seen) && throw(ArgumentError("choose one forecast model"))
     ("--no-stations" in seen && "--stations" in seen) && throw(ArgumentError("conflicting station options"))
     isnothing(path) && throw(ArgumentError("supply one input file or -"))
-    return (; path, folder, stations, on_missing, stream)
+    return (; path, folder, stations, on_missing, stream, report_driving)
 end
 
 function execute(args; input=stdin, output=stdout)
@@ -70,7 +74,8 @@ function execute(args; input=stdin, output=stdout)
         return 0
     end
     opt = options(args)
-    model = load_snapshot_model(opt.folder; stations=opt.stations, on_missing=opt.on_missing)
+    model = load_snapshot_model(opt.folder; stations=opt.stations, on_missing=opt.on_missing,
+                                report_driving=opt.report_driving)
     consume(io) = process_packets(io,output,model,opt.stream)
     return opt.path == "-" ? consume(input) : open(consume,opt.path,"r")
 end

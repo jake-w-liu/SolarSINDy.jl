@@ -33,14 +33,16 @@ struct SnapshotModel
     parameters_sha256::Union{Nothing,String}
     model_content::String
     station_content::Union{Nothing,String}
-    function SnapshotModel(model,parameters,model_sha256,parameters_sha256)
+    report_driving::Bool
+    function SnapshotModel(model,parameters,model_sha256,parameters_sha256; report_driving::Bool=false)
         new(model,parameters,model_sha256,parameters_sha256,
-            model_digest(model),station_digest(parameters))
+            model_digest(model),station_digest(parameters),report_driving)
     end
 end
 
 """
-    load_snapshot_model(folder=DEFAULT_STORM; stations=DEFAULT_STATIONS, on_missing=:error, wind_gap=nothing)
+    load_snapshot_model(folder=DEFAULT_STORM; stations=DEFAULT_STATIONS,
+                        on_missing=:error, wind_gap=nothing, report_driving=false)
 
 Check and load a fixed forecast model and station estimator. Pass `nothing` for
 the model folder to use the equations alone, or for `stations` to omit stations.
@@ -48,8 +50,13 @@ Missing files fail by default. Explicit `on_missing=:fallback` uses the equation
 when model files are absent, and hourly Dst when station parameters are absent.
 Invalid files fail in either mode. An optional `wind_gap` path requires the
 corresponding fitted model even with fallback. Reload after a model update.
+
+With `report_driving=true`, every issued forecast includes the source,
+reason and seven solar wind inputs to the primary equation in
+`forecast.driving`. Use the same choice to restart a range replay.
 """
-function load_snapshot_model(folder=DEFAULT_STORM; stations=DEFAULT_STATIONS, on_missing=:error, wind_gap=nothing)
+function load_snapshot_model(folder=DEFAULT_STORM; stations=DEFAULT_STATIONS, on_missing=:error,
+                             wind_gap=nothing, report_driving::Bool=false)
     on_missing in (:error, :fallback) || throw(ArgumentError("unknown missing-file policy"))
     fallback = on_missing == :fallback
     digest = nothing
@@ -84,7 +91,7 @@ function load_snapshot_model(folder=DEFAULT_STORM; stations=DEFAULT_STATIONS, on
             pars = D.load_parameters(IOBuffer(bytes))
         end
     end
-    return SnapshotModel(model, pars, digest, checksum)
+    return SnapshotModel(model, pars, digest, checksum; report_driving)
 end
 
 include("pages.jl")

@@ -306,6 +306,7 @@ table(file) = [split(l, ',') for l in readlines(joinpath(HERE, file))[2:end]]
             for s in stations, (t, (always, below)) in zip((18, 42, 66, 90), cuts); @test alert_cutoff(s, t, true) == always && alert_cutoff(s, t, false) == below; end
         end
     end
+    include("ground_model_checks.jl")
     @testset "a damaged model file is refused" begin
         L = readlines(MODEL); p = tempname(); write(p, join([L[1:8]; "0 0 1"; L[10:end]], "\n")); @test_throws Exception load_forecaster(p)
         write(p, join(["something else"; L[2:end]], "\n")); @test_throws Exception load_forecaster(p); write(p, join(L[1:end-3], "\n")); @test_throws Exception load_forecaster(p)

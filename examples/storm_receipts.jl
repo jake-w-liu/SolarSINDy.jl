@@ -6,8 +6,8 @@ import JSON
 const USAGE = """
 Usage
   julia --project=. examples/storm_receipts.jl capture DIR mag|plasma|dst
-  julia --project=. examples/storm_receipts.jl forecast DIR UTC [SHA256]
-  julia --project=. examples/storm_receipts.jl replay DIR [--adaptive [--quiet-bias]
+  julia --project=. examples/storm_receipts.jl [--report-driving] forecast DIR UTC [SHA256]
+  julia --project=. examples/storm_receipts.jl [--report-driving] replay DIR [--adaptive [--quiet-bias]
       [--checkpoints STATE_DIR [--resume SHA256]]] < issues.txt
 
 DIR must already exist. Capture makes one request and never issues a
@@ -18,6 +18,9 @@ reads one UTC time with an optional hash per line in chronological order
 and writes one JSON object per issue. Only wind and hourly Dst are
 collected. Exit 2 means at least one issue was withheld. Exit 1 means
 an error and ends the stream before the failed issue.
+
+Use --report-driving before forecast or replay to include the wind inputs
+and fallback reasons. Keep the option unchanged on checkpoint restarts.
 
 With --adaptive, update intervals from mature hourly Dst in the same
 receipt stream. A third field after UTC and receipt hash may pin the
@@ -54,17 +57,22 @@ function execute(args; input=stdin, output=stdout, capture=capture_receipt)
         println(output,JSON.json(receipt))
         return 0
     end
+    report_driving = !isempty(args) && first(args)=="--report-driving"
+    if report_driving
+        length(args)>=2 && args[2] in ("forecast","replay") || throw(ArgumentError(USAGE))
+        args = args[2:end]
+    end
     if length(args) in (3,4) && args[1]=="forecast"
         expected = length(args)==4 ? args[4] : nothing
         req = receipt_request(args[2],args[3]; expected_sha256=expected)
-        model = load_snapshot_model(;stations=nothing)
+        model = load_snapshot_model(;stations=nothing,report_driving)
         result = forecast_snapshot(model,req)
         println(output,JSON.json(merge(result,(receipts=req.receipts,))))
         return result.status=="issued" ? 0 : 2
     end
     if length(args)>=2 && args[1]=="replay"
         adaptive,quiet_bias,folder,digest = replay_options(args)
-        model = load_snapshot_model(;stations=nothing)
+        model = load_snapshot_model(;stations=nothing,report_driving)
         state = if !isnothing(digest)
             restore_replay(model,args[2],folder,digest;quiet_bias)
         elseif adaptive

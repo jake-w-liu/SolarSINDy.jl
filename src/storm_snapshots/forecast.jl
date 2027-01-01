@@ -113,6 +113,25 @@ function provenance(s::Snapshot)
                            s.ace_rotation,s.accepted,s.skipped))
 end
 
+# A fitted Dst model can still be using a wind fallback. Only export
+# the actual finite continuation, never the raw missing tree outputs.
+function driving_details(f,field_age,has_wind_model)
+    d = f.driving
+    isnothing(d) && error("missing storm driving")
+    origin = isnothing(field_age) ? nothing : f.time - Minute(field_age)
+    valid = if d.source === :fitted
+        has_wind_model && d.reason === :none && !isnothing(origin) && d.hourly==Tuple(f.driver)
+    else
+        d.reason === (has_wind_model ? :no_scale : :no_model) &&
+            all(isnan,f.driver) &&
+            ((d.source === :relaxation && !isnothing(origin)) ||
+             (d.source === :quiet && all(==(S.QUIET_FIELD_MV_M),d.hourly)))
+    end
+    valid && d.origin==origin && all(x->0<=x<Inf,d.hourly) || error("invalid storm driving")
+    return (origin=isnothing(origin) ? nothing : stamp(origin), source=String(d.source),
+            reason=String(d.reason), hourly_mv_m=d.hourly)
+end
+
 function results(f)
     n = S.FORECAST_HOURS
     # The seven hourly events must account for every new crossing
@@ -165,7 +184,12 @@ function predict_snapshot(config::SnapshotModel, s::Snapshot, widths, quiet=noth
         return merge(header,(status="withheld",reason="no current field or ground level",forecast=nothing))
     end
     f.time == issued || error("forecast issue does not match the snapshot")
-    return merge(header,(status="issued",reason=nothing,forecast=results(f)))
+    forecast = results(f)
+    if config.report_driving
+        driving = driving_details(f,header.input.ages_minutes.field,!isempty(model.wind))
+        forecast = merge(forecast,(;driving))
+    end
+    return merge(header,(status="issued",reason=nothing,forecast=forecast))
 end
 forecast_snapshot(config::SnapshotModel, request; previous=(), wind_cache=nothing) =
     forecast_snapshot(config, prepare_snapshot(config,request; previous,wind_cache))

@@ -33,17 +33,46 @@ end
 
 "Read the fitted model from its text file. An error names what is wrong when the file belongs to another version or is damaged."
 function load_forecaster(path)
-    lines = readlines(path); at = 1; take() = (at += 1; lines[at-1])
-    take() == "ground-rate-forecast 2" || error("$path is not a model file of this version")
-    note = take(); names = String.(split(take())); all_names = feature_names(); inputs = Int[]
-    for n in names; k = findfirst(==(n), all_names); k === nothing && error("model input $n is unknown to this code"); push!(inputs, k); end
-    rate = parse(Float64, take()); shock = Tuple(parse.(Float64, split(take()))); edges = parse.(Float64, split(take())); levels = parse.(Float64, split(take()))
-    rows = [parse.(Float64, split(take())) for _ in 1:2length(GROUPS)*(length(edges)+1)]
-    all(r -> length(r) == length(levels) && issorted(r), rows) && issorted(levels) || error("residual table of $path is broken")
-    a, centre, at = read_ensemble(lines, at); b, spread, at = read_ensemble(lines, at); (a, b) == ("centre", "spread") || error("unexpected ensembles in $path")
+    lines = readlines(path)
+    length(lines)>=7 && lines[1]=="ground-rate-forecast 2" ||
+        error("$path is not a complete model file of this version")
+    note = lines[2]
+    names = split(lines[3])
+    !isempty(names) && allunique(names) || error("missing or duplicate model input in $path")
+    all_names = feature_names()
+    inputs = Int[]
+    for n in names
+        k = findfirst(==(n), all_names)
+        k === nothing && error("model input $n is unknown to this code")
+        push!(inputs, k)
+    end
+    rate = parse(Float64, lines[4])
+    isfinite(rate) && rate>0 || error("invalid correction rate in $path")
+    vector(i) = parse.(Float64, split(lines[i]))
+    shock = Tuple(vector(5))
+    length(shock)==3 && all(isfinite,shock) || error("invalid shock thresholds in $path")
+    edges = vector(6)
+    all(isfinite,edges) && issorted(edges) && allunique(edges) ||
+        error("invalid class boundaries in $path")
+    levels = vector(7)
+    all(p->0<p<1,levels) && issorted(levels) && allunique(levels) ||
+        error("invalid probability levels in $path")
+    # Extrapolation needs two distinct levels in the upper tail.
+    tail_start(levels)<length(levels) || error("incomplete residual tail in $path")
+    n = 2length(GROUPS)*(length(edges)+1)
+    length(lines)>=7+n || error("incomplete residual table in $path")
+    rows = [vector(i) for i in 8:7+n]
+    all(r->length(r)==length(levels) && all(isfinite,r) && issorted(r),rows) ||
+        error("residual table of $path is broken")
+    a, centre, at = read_ensemble(lines, 8+n, length(inputs))
+    b, spread, at = read_ensemble(lines, at, length(inputs))
+    (a, b)==("centre","spread") || error("unexpected ensembles in $path")
+    all(s->isempty(strip(s)), view(lines,at:length(lines))) || error("extra model data in $path")
     return Forecaster(inputs, centre, spread, levels, permutedims(reduce(hcat, rows)), edges, shock,
         (findfirst(==("s_b"), all_names), findfirst(==("s_v"), all_names)), rate, note)
 end
+
+tail_start(levels) = searchsortedfirst(levels, 0.995 - 1e-9)
 "Row of the residual table: shock ahead or not, station group, class of the centre. `x` is the full input vector."
 function class_of(f::Forecaster, station, centre, x)
     n = length(f.class_edges) + 1; field, speed = x[f.shock_rows[1]], x[f.shock_rows[2]]                              # comparisons with NaN are false
@@ -61,18 +90,51 @@ function interpolate(x, y, at)
 end
 "Scale of the exponential tail of the scaled residual beyond the last level of the table, from the levels 0.995 and last."
 function tail_scale(f::Forecaster, class)
-    j = searchsortedfirst(f.levels, 0.995 - 1e-9); r = view(f.residual, class, :)
+    j = tail_start(f.levels); r = view(f.residual, class, :)
     return max((r[end] - r[j])/log((1 - f.levels[j])/(1 - f.levels[end])), 1e-6)
 end
-"Rate that is exceeded with probability 1 - `level`. `shift` is the online correction."
+function check_scale(o, shift)
+    isfinite(o.centre) && isfinite(o.spread) && o.spread>0 && isfinite(shift) ||
+        throw(ArgumentError("expected finite centre, positive finite spread and finite shift"))
+end
+
+"Quantile of the largest rate [nT/min] at probability `level`. `shift` is the online correction."
 function limit(f::Forecaster, o::Outlook, level; shift=0.0)
-    r = view(f.residual, o.class, :); z = level <= f.levels[end] ? interpolate(f.levels, r, level) : r[end] + tail_scale(f, o.class)*log((1 - f.levels[end])/(1 - level))
+    0<=level<=1 || throw(DomainError(level,"probability must be between zero and one"))
+    check_scale(o,shift)
+    r = view(f.residual, o.class, :)
+    z = level <= f.levels[end] ? interpolate(f.levels, r, level) :
+        r[end] + tail_scale(f, o.class)*log((1 - f.levels[end])/(1 - level))
     return max(expm1(o.centre + o.spread*(z + shift)), 0.0)
 end
+
 "Probability that the largest rate exceeds `rate` [nT/min]. Values below 1e-4 are rough: in the cross-validation such events were more frequent."
 function probability(f::Forecaster, o::Outlook, rate; shift=0.0)
-    r = view(f.residual, o.class, :); z = (log1p(rate) - o.centre)/o.spread - shift
-    return z <= r[end] ? 1 - interpolate(r, f.levels, z) : (1 - f.levels[end])*exp((r[end] - z)/tail_scale(f, o.class))
+    isnan(rate) && throw(DomainError(rate,"undefined ground rate"))
+    check_scale(o,shift)
+    r = view(f.residual, o.class, :)
+    rate<0 && return 1.0
+    rate==Inf && return 0.0
+    z = (log1p(rate) - o.centre)/o.spread - shift
+    # The inverse of a flat stretch of quantiles has a jump. Strict
+    # exceedance uses the last equal knot. Compare in rate units so
+    # that the log1p round trip cannot move a query across a jump.
+    knot(k) = expm1(o.centre + o.spread*(r[k] + shift))
+    j = searchsortedlast(r,z)
+    while j>0 && knot(j)>rate
+        j -= 1
+    end
+    while j<length(r) && knot(j+1)<=rate
+        j += 1
+    end
+    # Below the table retain its empirical cap on exceedance.
+    j==0 && return 1 - first(f.levels)
+    knot(j)==rate && return 1 - f.levels[j]
+    if j==length(r)
+        return (1 - f.levels[end])*exp(min(0.,r[end] - z)/tail_scale(f, o.class))
+    end
+    u = clamp(z,r[j],r[j+1])
+    return 1 - (f.levels[j] + (f.levels[j+1]-f.levels[j])*(u-r[j])/(r[j+1]-r[j]))
 end
 
 """
@@ -176,39 +238,84 @@ struct Corrector
     waiting::Dict{Tuple{String,DateTime},Tuple{Bool,Float64}}      # state and limit [nT/min] of the forecasts without an outcome yet
 end
 "Fresh corrector for a service that issues a forecast every `minutes` minutes: with fewer forecasts each one has to teach more."
-Corrector(f::Forecaster; minutes=1) = Corrector(minutes*f.rate, Dict{Tuple{String,Bool},Float64}(), Dict{Tuple{String,DateTime},Tuple{Bool,Float64}}())
+function Corrector(f::Forecaster; minutes=1)
+    rate = Float64(minutes*f.rate)
+    isfinite(rate) && rate>0 || throw(ArgumentError("expected a positive finite correction step"))
+    return Corrector(rate, Dict{Tuple{String,Bool},Float64}(),
+                     Dict{Tuple{String,DateTime},Tuple{Bool,Float64}}())
+end
 "Shift for `limit` and `probability` of this forecast."
 correction(c::Corrector, o::Outlook) = get(c.shift, (o.station, isdisturbed(o)), 0.0)
 "Remember an issued forecast. Returns its corrected limit [nT/min] at level 0.9."
 function record!(c::Corrector, f::Forecaster, o::Outlook)
-    u = limit(f, o, CORRECTED_LEVEL; shift=correction(c, o)); c.waiting[(o.station, o.issue)] = (isdisturbed(o), u); return u
+    u = limit(f, o, CORRECTED_LEVEL; shift=correction(c, o))
+    isfinite(u) || throw(ArgumentError("nonfinite ground-rate limit"))
+    c.waiting[(o.station, o.issue)] = (isdisturbed(o), u)
+    return u
 end
 """
 Learn from the outcome of the forecast of `station` issued at `issue`: the largest rate [nT/min] of the thirty minutes that followed,
 or NaN when a minute is missing (then nothing is learned). Call it once the last minute has arrived, 31 minutes after the issue or later.
 """
 function settle!(c::Corrector, station, issue::DateTime, largest_rate)
-    entry = pop!(c.waiting, (station, issue), nothing); (entry === nothing || !isfinite(largest_rate)) && return c
-    state, u = entry; key = (String(station), state)
-    c.shift[key] = bounded(get(c.shift, key, 0.0) + c.rate*((largest_rate > u) - (1 - CORRECTED_LEVEL))); return c
+    forecast = (station, issue)
+    entry = get(c.waiting, forecast, nothing)
+    entry === nothing && return c
+    largest_rate isa Real && !isinf(largest_rate) ||
+        throw(ArgumentError("expected a finite ground rate or NaN for an incomplete window"))
+    if !isnan(largest_rate)
+        state, u = entry
+        key = (String(station), state)
+        delta = c.rate*((largest_rate > u) - (1 - CORRECTED_LEVEL))
+        c.shift[key] = bounded(get(c.shift, key, 0.0) + delta)
+    end
+    delete!(c.waiting, forecast)
+    return c
 end
 "Largest one-minute rate centred on issue+1 ... issue+30 from the rates on the grid that begins at `start`; NaN if one of them is missing."
 function outcome(rates, start::DateTime, issue::DateTime)
     i = Dates.value(Minute(issue - start)) + 1; (i < 1 || i + 30 > length(rates)) && return NaN
     return Float64(maximum(view(rates, i+1:i+30)))
 end
+# Windows can briefly deny another process an open or a replacement
+# during a rename. Retry only the filesystem operation, never parsing,
+# serialization or an update to the in-memory correction.
+function correction_io(operation)
+    for attempt in 0:6
+        try
+            return operation()
+        catch err
+            Sys.iswindows() && attempt<6 || rethrow()
+            transient = (err isa SystemError && err.errnum==Base.Libc.EACCES) ||
+                (err isa Base.IOError && err.code in (Base.UV_EACCES,Base.UV_EPERM,Base.UV_EBUSY))
+            transient || rethrow()
+            sleep(0.001 * (1<<attempt))
+        end
+    end
+end
+
 "The learned shifts must survive a restart of the service; open forecasts are kept too."
 function save_corrector(path, c::Corrector)
-    open(path * ".part", "w") do io
+    # Keep the previous restart until the replacement can be read in
+    # full. Each writer has its own temporary file on the same volume.
+    mktemp(dirname(abspath(path))) do temp, io
         println(io, "ground-rate-corrector 1\n", c.rate)
-        for ((s, d), v) in sort!(collect(c.shift); by=first); println(io, "shift ", s, ' ', Int(d), ' ', v); end
-        for ((s, t), (d, u)) in sort!(collect(c.waiting); by=first); println(io, "open ", s, ' ', t, ' ', Int(d), ' ', u); end
+        for ((s, d), v) in sort!(collect(c.shift); by=first)
+            println(io, "shift ", s, ' ', Int(d), ' ', v)
+        end
+        for ((s, t), (d, u)) in sort!(collect(c.waiting); by=first)
+            println(io, "open ", s, ' ', t, ' ', Int(d), ' ', u)
+        end
+        close(io)
+        check = load_corrector(temp)
+        check.rate==c.rate && check.shift==c.shift && check.waiting==c.waiting ||
+            error("ground correction changed while saving $path")
+        correction_io(() -> Base.Filesystem.rename(temp, path))
     end
-    Base.Filesystem.rename(path * ".part", path)
 end
 "Read what `save_corrector` has written: the learned shifts and the forecasts without an outcome yet."
 function load_corrector(path)
-    lines = readlines(path)
+    lines = correction_io(() -> readlines(path))
     length(lines) >= 2 && lines[1] == "ground-rate-corrector 1" || error("$path has an invalid ground correction header")
     rate = tryparse(Float64, lines[2])
     rate !== nothing && isfinite(rate) && rate > 0 || error("$path has an invalid correction rate")
