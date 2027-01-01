@@ -1533,6 +1533,77 @@ are development checks. A change in mean error can hide losses on
 individual cases. Repeat the strict command without `--ground-decline`
 to see which comparisons change.
 
+### Check short declines when both wind feeds are delayed
+
+Use the same measured table and history stores as for `norm`. Leave the
+post-2019 assessment sealed. Create a fresh `$STORM_HOME/runs/cal`
+folder and save this earlier split in its `split.json`. Set `MODEL_CAL`
+to a new model folder.
+
+```json
+{"train": [720, 105000], "test": [105192, 166559]}
+```
+
+```sh
+julia --project="$F/native" --threads=4 "$F/storm.jl" train cal 720 105000
+julia --project="$F/native" "$F/storm.jl" package cal "$MODEL_CAL" "early calibration"
+julia --project="$F/native" "$F/storm.jl" verify cal "$MODEL_CAL"
+julia --project="$F/native" "$F/test/check_short_decline.jl" calibrate cal "$MODEL_CAL"
+```
+
+The calibration uses training outcomes ending before 2007. For each
+delay or loss of both wind feeds it compares two forecasts from the
+same omitted group of trees. The second restores the wind available
+at issue and keeps the ground inputs fixed. A constant ground offset
+cancels from the ten-minute difference. Divide that difference by
+one sixth of an hour and limit the fall to 50 nT per hour.
+
+For each of the first three leads, regress the forecast change and
+the observed residual separately on this rate through the origin.
+Omit one calendar year or one 27-day block at a time. Use the smallest
+slope across omissions, both responses, both types of interruption and
+both data views. The calibration requires zero station uncertainty.
+The forecast also accepts supported station estimates. The additional
+five- and fifteen-minute checks were chosen during 2014–2019 development.
+
+Use the `norm` fits from the previous check for the following comparisons.
+Run the strict test with and without `--short-decline`.
+
+```sh
+for v in 0 1; do
+    for schedule in original hours rotating long; do
+        julia --project="$F/native" "$F/test/check_short_decline.jl" "$schedule" norm "$v" "$MODEL_NORM" "$GAP" "$STATION" "$GROUND"
+    done
+done
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 1 recovery --station "$STATION" --station-response --dst-lag --index-gap --index-trend --delay-consensus --plasma-injection --wind-gap "$GAP" --dst-offset --silence-alignment "$MODEL_NORM" --ground-decline --short-decline
+```
+
+The original check distinguishes all outage rows from issued forecasts.
+The second schedule repeats the full-hour test above. The other two
+use ordinary issue times between hours, excluding all original outage
+times in either view. One holds the wind at a cutoff that resets every
+25 hours. The other withholds the last 25 days of wind. The schedules
+share storms and verification hours. They measure sensitivity to issue
+times and missing inputs.
+
+Across the seven leads the changes in root mean square error (RMSE)
+and mean absolute error (MAE) were small. Negative changes mean lower
+error. Values are in nT. The first row includes the withheld cases for
+comparison with the strict test. The other rows use issued forecasts.
+
+| Schedule | Archive RMSE | Archive MAE | Received RMSE | Received MAE |
+|---|---:|---:|---:|---:|
+| Original | −0.00098 | −0.00019 | −0.00140 | −0.00034 |
+| Full hours | −0.00211 | −0.00059 | −0.00192 | −0.00096 |
+| Rotating cutoff | −0.00466 | −0.00166 | −0.00540 | −0.00273 |
+| 25 days without wind | −0.00405 | −0.00138 | −0.00396 | −0.00186 |
+
+For the original schedule, both errors rose among the changed forecasts
+in 2016 in the archive and in 2018 in the received view. MAE also rose
+for received wind delays overall. The strict comparisons still lost
+160 of 646 groups in the archive and 120 of 609 in the received view.
+Keep this option off for a baseline run.
+
 ### Check point estimates when Dst arrives late
 
 Use `forecast(...; dst_offset=true)` with a fitted model. The option

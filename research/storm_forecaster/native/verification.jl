@@ -73,16 +73,23 @@ function verify_wind_inputs(training,fields,folder=table())
     return nothing
 end
 
+function verify_history_sources(saved;received=true)
+    inputs = saved["inputs"]["files"]
+    archive = ["history.bin"; ["$i.f64" for i in 1:10]]
+    verify_source_group(inputs,STORE,"history.bin",archive,"archive")
+    if received
+        shown = collect(StationReceipt.shown())
+        realtime = [["$i.f64" for i in 1:8]; collect(StationReceipt.starts())]
+        verify_source_group(inputs,SHOWN_STORE,first(shown),shown,"shown")
+        verify_source_group(inputs,REALTIME_STORE,first(StationReceipt.starts()),realtime,"received")
+    end
+    return nothing
+end
+
 function verified_package(dir,folder)
     verify_replay_files(dir)
     saved,_ = training_record(dir)
-    inputs = saved["inputs"]["files"]
-    archive = ["history.bin"; ["$i.f64" for i in 1:10]]
-    shown = collect(StationReceipt.shown())
-    realtime = [["$i.f64" for i in 1:8]; collect(StationReceipt.starts())]
-    verify_source_group(inputs,STORE,"history.bin",archive,"archive")
-    verify_source_group(inputs,SHOWN_STORE,first(shown),shown,"shown")
-    verify_source_group(inputs,REALTIME_STORE,first(StationReceipt.starts()),realtime,"received")
+    verify_history_sources(saved)
     s = masks_for(dir)
     z = read_ranges(dir,s)
     files,_ = SF.checked_model_files(folder,:error)

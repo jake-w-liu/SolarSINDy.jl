@@ -656,6 +656,33 @@ error at individual hours and during some types of wind interruption.
 See the [paired comparisons](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/storm_forecaster/README.md#check-a-falling-ground-index-during-wind-interruptions)
 for the separate tests with measured and received wind.
 
+### Short declines when both wind feeds are delayed
+
+With a fitted model, `forecast(...; short_decline=true)` uses the latest
+five-minute ground readings to adjust the first three hourly points.
+It is off by default and adds `+short-decline` to the forecast identity.
+Use it for development from 1 January 2014 UTC. When both corrections
+are enabled, this one follows `ground_decline`.
+
+Both wind receipt cutoffs must lag the issue by at least 30 minutes.
+The last magnetic field reading must be old enough that even after
+its estimated flight time it predates the latest ground reading by
+at least 70 minutes. The ground index must be five or ten minutes old
+and the hourly Dst less than an hour old. The correction skips estimated
+Dst, unsupported station uncertainty and starting levels at or below
+−50 nT.
+
+The latest reading must be lower than the readings five and ten minutes
+earlier. The latest ten-minute mean must also be lower than the mean
+15 minutes earlier. The earlier mean can use one valid reading. The
+change over ten minutes gives an hourly rate capped at a fall of
+50 nT per hour. A point can fall by at most 1.96 nT, and the forecast
+minimum can fall with it. Points at or below −100 nT, warning classes,
+hours four through seven, intervals and probabilities stay fixed.
+
+The [paired tests](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/storm_forecaster/README.md#check-short-declines-when-both-wind-feeds-are-delayed)
+show small average gains. They do not establish a gain during severe storms.
+
 ### Wind speed and pressure during a long plasma outage
 
 `forecast_outage_speed` gives seven hourly mean speeds at L1. It runs

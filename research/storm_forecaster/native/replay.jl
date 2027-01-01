@@ -64,7 +64,33 @@ function add_station_error!(q,sd,tail)
     return q
 end
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false, wind_gap=nothing, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_model=nothing, dst_offset::Bool=false, ground_decline::Bool=false)
+# Only this option needs the actual five-minute index in both views.
+# Authenticate the stores before restoring any issue-time station readings.
+function replay_short_decline!(point,dir,v,r,issue,level,ages,sd,travel)
+    saved,_ = training_record(dir)
+    verify_history_sources(saved;received=v==1)
+    h = stored_history()
+    h.origin==EPOCH || error("unexpected history epoch")
+    estimates = v==1 ? read_estimates() : nothing
+    rows = v==1 ? table_rows(estimates) : table_rows()
+    verify_issue_rows(rows)
+    reader = v==1 ? ReceivedView(received_history(h,estimates),estimates) : nothing
+    for (j,i) in pairs(r)
+        row = rows[i]
+        t = issue[j]
+        SF.short_decline_start(t,row.known,ages[j],sd[j],level[j],travel[j]) || continue
+        data = v==0 ? h : seen_by!(reader,row)
+        known = SF.newest_known(data,row.known,t)
+        SF.elapsed_minutes(t,known)==Tuple(ages[j]) &&
+            Float32(known.level_error)==Float32(sd[j]) &&
+            Float32(SF.storm_level(data,known).level)==Float32(level[j]) ||
+            error("ground inputs differ from training at issue $t")
+        SF.short_decline_point!(@view(point[:,j]),data,known.index)
+    end
+    return nothing
+end
+
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false, wind_gap=nothing, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_model=nothing, dst_offset::Bool=false, ground_decline::Bool=false, short_decline::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
@@ -92,9 +118,9 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         error("plasma injection requires default or recovery")
     plasma_injection && firstyear<year(SF.PLASMA_INJECTION_AVAILABLE) &&
         error("plasma injection is unavailable before 2014 UTC")
-    ground_decline && !(mode in (:default,:recovery)) &&
+    (short_decline || ground_decline) && !(mode in (:default,:recovery)) &&
         error("ground decline requires default or recovery")
-    ground_decline && firstyear<year(SF.GROUND_DECLINE_AVAILABLE) &&
+    (short_decline || ground_decline) && firstyear<year(SF.GROUND_DECLINE_AVAILABLE) &&
         error("ground decline is unavailable before 2014 UTC")
     dst_offset && !(mode in (:default,:recovery)) &&
         error("Dst offset correction requires default or recovery")
@@ -108,13 +134,13 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     has_gap = !isnothing(wind_gap)
     has_gap && !(mode in (:default,:recovery)) &&
         error("wind gap correction requires default or recovery")
-    (ground_decline || dst_offset || align || plasma_injection || delay_consensus || has_gap || quiet_bias || ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
+    (short_decline || ground_decline || dst_offset || align || plasma_injection || delay_consensus || has_gap || quiet_bias || ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
     verify_replay_files(dir;ground,activity=plasma_partition)
     s = masks_for(dir)
-    ground_decline && held(s.spec) && error("ground decline requires a chronological split")
+    (short_decline || ground_decline) && held(s.spec) && error("ground decline requires a chronological split")
     dst_offset && held(s.spec) && error("Dst offset correction requires a chronological split")
     align && held(s.spec) && error("silence alignment requires a chronological split")
     index_trend && held(s.spec) && error("index trend requires a chronological split")
@@ -318,6 +344,9 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
             last_level[j]==level[j] || error("ground decline needs the latest ground level")
             SF.ground_decline_point!(@view(point[:,j]),level[j],map(k->x[k,i],cols))
         end
+    end
+    if short_decline
+        replay_short_decline!(point,dir,view,r,issue,level,ages,error_sd,input("travel"))
     end
     # Preserve the original extrapolation of the lowest knot for every
     # adjusted column. Rebuilding the tail from the new 5% value changes odds.

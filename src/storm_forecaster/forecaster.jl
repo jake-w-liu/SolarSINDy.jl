@@ -435,7 +435,7 @@ function index_gap_point!(point, equation, level, ages)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, plasma_injection=false, index_trend=false, silence_alignment=false, dst_offset=false, ground_decline=false, estimated_dst=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, plasma_injection=false, index_trend=false, silence_alignment=false, dst_offset=false, ground_decline=false, short_decline=false, estimated_dst=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths[1:7]` stretch
 the hourly distributions around their medians. `widths[8]` adjusts the 90% range of their minimum around
@@ -554,6 +554,15 @@ support a faster decline. Hourly and minimum warning classes, ranges
 and probabilities are preserved. The minimum itself can fall.
 This development option adds `+ground-decline` to the identity.
 
+With `short_decline=true`, a fitted model can lower the first three
+hourly points during an interruption of both wind feeds. The latest
+five-minute reading must confirm a decline over ten and fifteen
+minutes. The starting value must exceed −50 nT, and a point at or
+below −100 nT stays fixed. This option runs after `ground_decline`
+if both are enabled. It preserves the same warning classes, ranges
+and probabilities and adds `+short-decline` to the identity. Use
+only from 2014-01-01 UTC.
+
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. The optional `--carry` fit also updates
 the second hour for starts at or below −50 nT if its storm classification stays the same.
@@ -565,9 +574,9 @@ Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer;
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                   ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
-                  ground_decline::Bool=false, estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+                  ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
     return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,dst_offset,ground_decline,estimated_dst,quiet))
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,dst_offset,ground_decline,short_decline,estimated_dst,quiet))
 end
 
 # Return the level used to build level_minus_dst, before the display
@@ -620,7 +629,9 @@ end
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                            ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
-                           ground_decline::Bool=false, estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+                           ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+    short_decline && isempty(m.corrections) &&
+        throw(ArgumentError("short decline requires a fitted model"))
     ground_decline && isempty(m.corrections) &&
         throw(ArgumentError("ground decline requires a fitted model"))
     dst_offset && isempty(m.corrections) &&
@@ -869,6 +880,15 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         if !estimated_dst && source===:index && ground_decline_start(s.issue,s.limits,ages,s.known.level_error)
             changes = map(k->x[k],GROUND_DECLINE_COLUMNS())
             ground_decline_point!(value,s.level,changes)
+        end
+    end
+    if short_decline
+        instant >= GROUND_DECLINE_AVAILABLE ||
+            throw(ArgumentError("short decline is unavailable before 2014 UTC"))
+        identity *= "+short-decline"
+        if !estimated_dst && source===:index &&
+                short_decline_start(s.issue,s.limits,ages,s.known.level_error,s.level,s.now.travel_minutes)
+            short_decline_point!(value,h,s.known.index)
         end
     end
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions, factor, knots,

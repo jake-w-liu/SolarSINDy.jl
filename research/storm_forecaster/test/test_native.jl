@@ -1021,6 +1021,26 @@ end
     @test all(==(-60.),buffer[:,2])
 end
 
+@testset "Short decline in chronological outage replays" begin
+    for mode in setdiff(collect(R.MODES),[:default,:recovery])
+        @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;short_decline=true)
+    end
+    @test_throws "before 2014" R.replay("absent",2013,2019,1,:default;short_decline=true)
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:recovery;short_decline=true)
+    end
+    bad = ["absent","2014","2019","0","default"]
+    flag = "--short-decline"
+    @test_throws "duplicate --short-decline" R.cli(["outages";bad;flag;flag])
+    @test_throws "forecast scores" R.cli(["watches";bad;flag])
+    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
+    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
+        opts = ["--ground-decline",flag,"--dst-lag"]
+        active,rest = R.score_flag(opts,stage,flag,"short decline")
+        @test active && rest==["--ground-decline","--dst-lag"]
+    end
+end
+
 @testset "Missing minute index and trend timing" begin
     S = R.SF
     flags = (;index_gap=true,index_trend=true)

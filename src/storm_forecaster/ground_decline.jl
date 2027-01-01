@@ -55,3 +55,51 @@ function ground_decline_point!(point,level,changes)
     end
     return moved
 end
+
+# The latest five-minute reading must lie below both earlier readings.
+# Require agreement with the change of ten-minute means 15 minutes apart.
+# The ten-minute difference cancels a constant station offset.
+const SHORT_DECLINE_GAIN = (0.022212007710134905,0.026026739594968415,0.03919911896693224)
+
+function short_decline_start(issue,limits::KnownUntil,ages,sd,level,travel)
+    field,plasma,index,dst = ages
+    index in (5,10) && 0<=dst<60 && min(field,plasma)>=30 || return false
+    iszero(sd) || supported_station_error(sd) || return false
+    issue>=30 && max(limits.field,limits.plasma)<=fld(issue-30,STEP_MINUTES) || return false
+    # Use table precision for the two inputs shared by replay and service.
+    start = Float32(level)
+    flight = Float64(Float32(travel))
+    isfinite(start) && start> -50 && 0<flight<Inf || return false
+    # The two ten-minute windows used to measure the past hour
+    # reach back 70 minutes from the last usable ground measurement.
+    return field>=flight+index+70
+end
+
+function short_decline_rate(h::StormHistory,j::Int)
+    5<=j<=length(h.index) || return 0.
+    data = IndexReadings(h.index)
+    a,b,c = data[j],data[j-1],data[j-2]
+    a<b && a<c || return 0.
+    before = trailing_mean(data,2,3,0.34,j)
+    isfinite(before) && Float32((a+b)/2-before)<0 || return 0.
+    return max(-50.,6*(a-c)) # nT per hour
+end
+
+function short_decline_point!(point,h::StormHistory,index::Int)
+    Base.require_one_based_indexing(point)
+    length(point)==TARGET_COUNT || throw(DimensionMismatch("expected eight Dst points"))
+    all(isfinite,point) || throw(ArgumentError("nonfinite Dst estimates"))
+    rate = short_decline_rate(h,index)
+    iszero(rate) && return false
+    moved = false
+    for k in eachindex(SHORT_DECLINE_GAIN)
+        old = point[k]
+        old> -100 || continue
+        y = oftype(old,old+rate*SHORT_DECLINE_GAIN[k])
+        (y>=old || changes_warning_class(old,y)) && continue
+        point[k] = y
+        point[end] = min(point[end],y)
+        moved = true
+    end
+    return moved
+end

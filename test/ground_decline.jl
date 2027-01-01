@@ -136,3 +136,111 @@ end
     h.index[k.index+1:end].=-200.
     @test same(f,SF.forecast(m,h,t;known=k,ground_decline=true))
 end
+
+@testset "Short ground declines during an interruption of both wind feeds" begin
+    t = 18*1440+45
+    k = SF.known_at(t;wind_delay=240)
+    aged = (135,120,5,45)
+    start(cut=k,ages=aged,sd=0.,level=-32.,travel=60.) =
+        SF.short_decline_start(t,cut,ages,sd,level,travel)
+    @test start()
+    @test start(k,(140,120,10,55),18.541033f0,nextfloat(-50f0))
+    @test !start(k,aged,0.,nextfloat(-50.))
+    @test !start(k,aged,1.,-50.)
+    @test !start(k,aged,1.,-32.,nextfloat(60f0))
+    for value in (NaN,Inf,-Inf)
+        @test !start(k,aged,0.,value)
+        @test !start(k,aged,0.,-32.,value)
+    end
+    for bad in (NaN,Inf,-1.,nextfloat(18.541033f0))
+        @test !start(k,aged,bad)
+    end
+    for ages in ((134,120,5,45),(135,120,10,45),(135,25,5,45),
+                 (135,120,0,45),(135,120,15,45),(135,120,5,60))
+        @test !start(k,ages)
+    end
+    @test start(SF.known_at(t;wind_delay=30,plasma_delay=30))
+    for (a,b) in ((5,240),(240,5),(240,25),(25,240))
+        @test !start(SF.known_at(t;wind_delay=a,plasma_delay=b))
+    end
+    j = k.index
+    h = constant_history()
+    sample!(v) = (h.index[j-4:j] .= v)
+    p = fill(-20.,8)
+    for bad in (NaN,Inf,-Inf,1.e6)
+        for i in j-2:j
+            sample!((-20.,-20.,-21.,-22.,-23.))
+            h.index[i] = bad
+            @test SF.short_decline_rate(h,j)==0.
+        end
+    end
+    @test SF.short_decline_rate(h,0)==SF.short_decline_rate(h,length(h.index)+1)==0.
+    for v in ((-21.,-21.,-18.,-22.,-21.),(-21.,-21.,-22.,-20.,-21.),
+              (-26.,-26.,-20.,-21.,-22.),(NaN,NaN,-20.,-21.,-22.))
+        sample!(v)
+        @test !SF.short_decline_point!(p,h,j)
+        @test p==fill(-20.,8)
+    end
+    sample!((-20.,NaN,-20.,-21.,-22.))
+    @test SF.short_decline_rate(h,j)==-12.
+    @test SF.short_decline_point!(p,h,j)
+    @test p[1:3] ≈ -20 .- 12 .* [0.022212007710134905,0.026026739594968415,0.03919911896693224]
+    @test all(==(-20.),p[4:7]) && p[8]==p[3]
+    @test_throws DimensionMismatch SF.short_decline_point!(zeros(7),h,j)
+    bad = [zeros(7);NaN]
+    @test_throws ArgumentError SF.short_decline_point!(bad,h,j)
+    @test isequal(bad,[zeros(7);NaN])
+    sample!((-20.,-20.,-20.,-25.,-31.))
+    @test SF.short_decline_rate(h,j)==-50.
+    for T in (Float32,Float64), bound in (-30,-50,-100,-150,-200,-250,-300)
+        buffer = fill(nextfloat(T(bound)),8)
+        saved = copy(buffer)
+        @test !SF.short_decline_point!(buffer,h,j)
+        @test buffer==saved
+        fill!(buffer,T(bound))
+        @test SF.short_decline_point!(buffer,h,j)==(bound> -100)
+        @test buffer[8]==minimum(buffer[1:7])
+    end
+    p = [-12.,-49.95,-103.,-28.,-33.,-10.,-9.,-111.]
+    @test SF.short_decline_point!(p,h,j)
+    @test p[1]<-12. && p[2:end]==[-49.95,-103.,-28.,-33.,-10.,-9.,-111.]
+end
+
+@testset "Short declines respect issue-time limits" begin
+    m = mktempdir(dir -> (small_model(dir); SF.load_storm_model(dir)))
+    t = 18*1440+45
+    k = SF.known_at(t;wind_delay=240)
+    function fall!(x)
+        x.index[k.index-4:k.index] .= (-20.,-20.,-21.,-22.,-23.)
+    end
+    h = constant_history(fall!)
+    a = SF.forecast(m,h,t;known=k)
+    b = SF.forecast_if_current(m,h,t;known=k,short_decline=true)
+    @test b.identity==a.identity*"+short-decline"
+    @test b.ages==(240,240,5,45)
+    @test b.hourly[1:3] ≈ a.hourly[1:3] .- 12 .* collect(SF.SHORT_DECLINE_GAIN)
+    @test b.hourly[4:7]==a.hourly[4:7]
+    @test b.lowest==min(a.lowest,minimum(b.hourly))
+    for key in fieldnames(SF.StormForecast)
+        key in (:identity,:hourly,:lowest) && continue
+        @test isequal(content(getfield(a,key)),content(getfield(b,key)))
+    end
+    @test same(a,SF.forecast(m,h,t;known=k,short_decline=false))
+    @test a.hourly==SF.forecast(m,h,t;known=k,short_decline=true,estimated_dst=true).hourly
+    @test_throws ArgumentError SF.forecast(SF.equation_only_model(),h,t;known=k,short_decline=true)
+    early = constant_history(fall!;origin=DateTime(2013))
+    @test_throws ArgumentError SF.forecast(m,early,t;known=k,short_decline=true)
+    for sd in (3.,18.541033f0,nextfloat(18.541033f0))
+        c = SF.known_at(t;wind_delay=240,level_error=sd)
+        pre = SF.forecast(m,h,t;known=c)
+        post = SF.forecast(m,h,t;known=c,short_decline=true)
+        @test (pre.hourly!=post.hourly)==(sd<=18.541033f0)
+    end
+    h.index[k.index+1:end].=-200.
+    h.dst[k.hour+2:end].=-200.
+    h.bz[k.field+1:end].=-40.
+    h.b[k.field+1:end].=45.
+    h.v[k.plasma+1:end].=1100.
+    h.p[k.plasma+1:end].=37.
+    @test same(b,SF.forecast(m,h,t;known=k,short_decline=true))
+end
