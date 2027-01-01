@@ -1368,6 +1368,83 @@ using Sockets
             utc_clock=()->wall[],max_retries=1,min_hourly_samples=1)
     end
 
+    @testset "Supplied tables use the entry clock and one coverage policy" begin
+        t = DateTime(2012,2,29,22)
+        times = collect(t:Minute(1):t+Hour(4))
+        n = length(times)
+        base = DataFrame(time_tag=times,speed=fill(500.,n),density=fill(5.,n))
+        field = DataFrame(time_tag=times,bz_gsm=fill(-5.,n),by_gsm=fill(2.,n))
+        poll(p,m,propagate=false) = fetch_realtime_solar_wind(;plasma=p, mag=m,
+            utc_clock=()->last(times), propagate_l1_to_earth=propagate,
+            dst=(times[1:60:end],fill(-40.,5)))
+        for (src,key) in ((base,:speed),(field,:bz_gsm))
+            extra = src[[n,n],:]
+            extra.time_tag .+= Millisecond(1)
+            extra[1,key] += 1.
+            for x in (vcat(src,extra), vcat(extra,src))
+                @test_throws "timestamp follows receipt" src === base ? poll(x,field) : poll(base,x)
+            end
+            stamped = allowmissing(src,:time_tag)
+            @test last(poll(src === base ? stamped : base, src === field ? stamped : field)) ==
+                  t + Minute(239)
+            stamped.time_tag[3] = missing
+            @test_throws ArgumentError src === base ? poll(stamped,field) : poll(base,stamped)
+        end
+        for (src,key,outside) in ((base,:speed,9999.),(base,:density,-1.),
+                                   (field,:bz_gsm,-999.),(field,:by_gsm,999.))
+            observed(x,propagate) = src === base ? poll(x,field,propagate) : poll(base,x,propagate)
+            hole = copy(src)
+            hole[end-14:end,key] .= NaN
+            variants = Any[missing,nothing,true,outside,Inf]
+            for propagate in (false,true)
+                a,u,f,j = observed(hole,propagate)
+                for value in variants
+                    v = copy(src)
+                    v[!,key] = convert(Vector{Union{Float64,typeof(value)}},v[!,key])
+                    v[end-14:end,key] .= value
+                    before = copy(v)
+                    b,g,h,k = observed(v,propagate)
+                    @test (u,f,j) == (g,h,k)
+                    @test all(c -> isequal(getfield(a,c),getfield(b,c)),fieldnames(typeof(a)))
+                    @test isequal(v,before)
+                end
+            end
+        end
+    end
+
+    @testset "Supplied field vectors and simultaneous boundary values" begin
+        t = DateTime(2004,2,29,23)
+        ticks = collect(t:Minute(1):t+Hour(3))
+        n = length(ticks)
+        p = DataFrame(time_tag=ticks, speed=fill(500.,n), density=ones(n))
+        m = DataFrame(time_tag=ticks, by_gsm=fill(400.,n), bz_gsm=fill(-300.,n))
+        readwind(p,m) = fetch_realtime_solar_wind(;plasma=p, mag=m)
+        good = readwind(p,m)
+        @test all(==(-300.),first(good).Bz)
+        @test last(good) == t+Minute(179)
+        m.by_gsm[end-9:end-1] .= nextfloat(400.)
+        saved = copy(m)
+        z = readwind(p,m)
+        @test last(z) == t+Minute(170)
+        @test all(==(400.),first(z).By)
+        @test isequal(saved,m)
+        m.by_gsm .= 401.
+        @test_throws "no common" readwind(p,m)
+        m.by_gsm .= 0.
+        p.speed .= 50.
+        p.density .= 1000.
+        m.bz_gsm .= -500.
+        a = first(readwind(p,m))
+        @test all(==(50.),a.V) && all(==(-500.),a.Bz)
+        @test_throws ArgumentError readwind(transform(p, :speed => ByRow(string) => :speed),m)
+        # Invalid supplied measurements are refused before other HTTP calls.
+        calls = Ref(0)
+        p.time_tag[1] = ticks[end]+Millisecond(1)
+        @test_throws "timestamp follows receipt" fetch_realtime_solar_wind(;
+            plasma=p, utc_clock=()->ticks[end], http_get=(args...;kw...)->(calls[]+=1))
+        @test calls[] == 0
+    end
+
     @testset "A missing speed row cannot change the field transit" begin
         t=DateTime(2018,1,31,23)
         times=collect(t:Minute(1):t+Hour(4))
@@ -1393,6 +1470,22 @@ using Sockets
         tiny.speed.=[-Inf,NaN,Inf]
         _,nominal=SolarSINDy._l1_earth_arrival_times(tiny,probes)
         @test nominal==probes.time_tag.+Millisecond(SolarSINDy._l1_transit_ms(400.))
+    end
+
+    @testset "Both arrival clocks agree with a direct nearest-speed search" begin
+        t = DateTime(2012,12,31,23)
+        ticks = t .+ Second.([0,30,45,90,105,240,360])
+        probes = t .+ Second.(-20:5:405)
+        speed = Float32[50,NaN,250,NaN,600,5000,400]
+        valid = findall(isfinite,speed)
+        lag(v) = Millisecond(round(Int,1.5e9/clamp(Float64(v),100,5000)))
+        nearest(u) = argmin(j -> (abs(ticks[j]-u), -j), valid)
+        p,m = SolarSINDy._l1_earth_arrival_times(ticks,speed,probes)
+        @test p == [ticks[j]+lag(isfinite(speed[j]) ? speed[j] : 400) for j in eachindex(ticks)]
+        @test m == [u+lag(speed[nearest(u)]) for u in probes]
+        @test_throws DimensionMismatch SolarSINDy._l1_earth_arrival_times(ticks,speed[1:6],probes)
+        empty,unchanged = SolarSINDy._l1_earth_arrival_times(DateTime[],Float64[],probes)
+        @test isempty(empty) && unchanged == probes && unchanged !== probes
     end
 
     @testset "The live clock precedes propagation" begin

@@ -33,6 +33,8 @@ end
 # ≈60-min OMNI hourly means) while still admitting legitimately partial boundary
 # hours (a live sample showed ≥13 samples in every real hour).
 const MIN_HOURLY_DRIVER_SAMPLES = 10
+const RTSW_SPEED_RANGE = (50.0, 5.0e3)
+const RTSW_DENSITY_RANGE = (0.0, 1.0e3)
 
 # L1 standoff and speed bounds for ballistic L1 -> Earth propagation. A solar-wind
 # parcel measured at L1 at time t with bulk speed V arrives at Earth (magnetosphere
@@ -58,13 +60,18 @@ _l1_transit_ms(V::Real) =
 # parcel's field and plasma get the same lag and remain in one hour bin. Hourly
 # binning is order-independent, so no re-sort is required afterward.
 function _l1_earth_arrival_times(plasma::DataFrame, mag::DataFrame)
-    ptimes = plasma.time_tag
-    pspeed = plasma.speed
-    p_earth = DateTime[ptimes[j] +
-                       Millisecond(_l1_transit_ms(isfinite(pspeed[j]) ? pspeed[j] : 400.0))
-                       for j in eachindex(ptimes)]
-    m_earth = Vector{DateTime}(undef, nrow(mag))
-    mtimes = mag.time_tag
+    return _l1_earth_arrival_times(plasma.time_tag, plasma.speed, mag.time_tag)
+end
+
+# Specialize on the columns once. Reading numbers by way of an
+# untyped table inside the minute loop boxes every transit time.
+function _l1_earth_arrival_times(ptimes, pspeed, mtimes)
+    p_earth = Vector{DateTime}(undef, length(ptimes))
+    for j in eachindex(ptimes, pspeed)
+        speed = isfinite(pspeed[j]) ? pspeed[j] : 400.0
+        p_earth[j] = ptimes[j] + Millisecond(_l1_transit_ms(speed))
+    end
+    m_earth = Vector{DateTime}(undef, length(mtimes))
     if isempty(ptimes)
         # No plasma speeds to propagate the field; leave mag times unshifted.
         copyto!(m_earth, mtimes)
@@ -298,8 +305,8 @@ function _swpc_plasma_rows(raw; received=nothing)
     for obj in raw
         _rtsw_usable(obj) || continue
         t = _rtsw_time(obj); t === nothing && continue
-        V = _rtsw_num(obj, :proton_speed; lo=50.0, hi=5.0e3)
-        n = _rtsw_num(obj, :proton_density; lo=0.0, hi=1.0e3)
+        V = _rtsw_num(obj, :proton_speed; lo=first(RTSW_SPEED_RANGE), hi=last(RTSW_SPEED_RANGE))
+        n = _rtsw_num(obj, :proton_density; lo=first(RTSW_DENSITY_RANGE), hi=last(RTSW_DENSITY_RANGE))
         (isfinite(V) && isfinite(n)) || continue        # need both for Pdyn = k n V^2
         _check_swpc_receipt(t,obj[:time_tag],received,"plasma")
         push!(time_tag, t); push!(speed, V); push!(density, n)
@@ -660,6 +667,77 @@ function _measured_time_of_arrival(t_arrival::DateTime,
     return min(tp,tm)
 end
 
+# Normalize only supplied channels. A nullable Julia column can contain
+# valid measurements even if its element type includes Missing. Preserve
+# the original numeric precision when comparing retransmissions.
+function _supplied_driver(values, bounds)
+    lo, hi = bounds
+    valid(x) = x isa Real && !(x isa Bool) && lo <= x <= hi
+    if eltype(values) <: Real && all(v -> valid(v) || isnan(v), values)
+        return values
+    end
+    T = Base.nonmissingtype(eltype(values))
+    U = T <: Real ? Union{T,Float64} : Real
+    out = Vector{U}(undef,length(values))
+    for i in eachindex(values)
+        x = values[i]
+        x isa Union{Real,Missing,Nothing} ||
+            throw(ArgumentError("expected numeric solar wind readings or missing values"))
+        out[i] = valid(x) ? x : NaN
+    end
+    return out
+end
+
+# These are the two components used by this forecast. Their combined
+# magnitude is a lower bound even when the third component is unknown.
+function _check_supplied_field(data, by, bz)
+    function inconsistent(i)
+        yi, zi = by[i], bz[i]
+        isfinite(yi) && isfinite(zi) &&
+            !StormForecaster.field_vector_ok(0.,Float64(yi),Float64(zi),Inf)
+    end
+    inds = eachindex(by,bz)
+    any(inconsistent,inds) || return data
+    rows = copy(data; copycols=false)
+    y = Vector{Union{Float64,eltype(by)}}(by)
+    z = Vector{Union{Float64,eltype(bz)}}(bz)
+    for i in inds
+        if inconsistent(i)
+            y[i] = z[i] = NaN
+        end
+    end
+    rows[!,:by_gsm] = y
+    rows[!,:bz_gsm] = z
+    return rows
+end
+
+function _supplied_measurements(data, channels, product, received)
+    hasproperty(data,:time_tag) && all(c -> hasproperty(data,first(c)),channels) ||
+        throw(ArgumentError("$product data is missing required columns"))
+    times = data.time_tag
+    eltype(times) <: DateTime || all(t -> t isa DateTime,times) ||
+        throw(ArgumentError("$product timestamps must be DateTime values"))
+    # Before sorting or discarding conflicts, check every original
+    # timestamp against the clock captured on entry.
+    if !isnothing(received) && any(t -> t > received,times)
+        throw(ArgumentError("$product timestamp follows receipt"))
+    end
+    rows = data
+    if !(eltype(times) <: DateTime)
+        rows = copy(data; copycols=false)
+        rows[!,:time_tag] = Vector{DateTime}(times)
+    end
+    for (name, bounds) in channels
+        original = data[!,name]
+        checked = _supplied_driver(original,bounds)
+        if checked !== original
+            rows === data && (rows = copy(data; copycols=false))
+            rows[!,name] = checked
+        end
+    end
+    return _ordered_measurements(rows)
+end
+
 """
     fetch_realtime_solar_wind(; hours=168, min_hourly_samples=MIN_HOURLY_DRIVER_SAMPLES, utc_clock=nothing)
 
@@ -689,7 +767,12 @@ arrivals in that hour. Use it to check the age of the common measurements.
 Supply a UTC callback `utc_clock` returning a `DateTime` to check each
 download against its own completion time. A future usable record invalidates
 that response before duplicate removal, including fractions below a millisecond.
-Supplied inputs must already be available on entry. The live monitor supplies
+Supplied tables require `DateTime` timestamps and numeric driver columns.
+A `missing`, `nothing`, Boolean, nonfinite or out-of-range reading is a gap
+in that channel. The ranges are 50–5000 km/s for speed, 0–1000 cm⁻³ for
+density and −500 to 500 nT for each field component. If the combined
+magnitude of By and Bz exceeds 500 nT, both are unusable. Every supplied
+timestamp must already be available on entry. The live monitor supplies
 its clock. Replay may provide a historical clock or omit the check for
 pre-censored inputs.
 """
@@ -713,6 +796,24 @@ function fetch_realtime_solar_wind(; hours::Int=168,
     # cutoff cannot advance during a transfer of another product.
     supplied = !isnothing(plasma) || !isnothing(mag) || !isnothing(dst)
     received = supplied && !isnothing(utc_clock) ? (utc_clock()::DateTime) : nothing
+    if plasma !== nothing
+        plasma = _supplied_measurements(plasma, ((:speed,RTSW_SPEED_RANGE),
+            (:density,RTSW_DENSITY_RANGE)), "plasma", received)
+        nrow(plasma) >= 1 || throw(ArgumentError("plasma data is empty"))
+    end
+    if mag !== nothing
+        bounds = StormForecaster.FIELD_COMPONENT_RANGE
+        mag = _supplied_measurements(mag, ((:bz_gsm,bounds),(:by_gsm,bounds)),
+                                     "magnetic-field", received)
+        mag = _check_supplied_field(mag,mag.by_gsm,mag.bz_gsm)
+        nrow(mag) >= 1 || throw(ArgumentError("magnetic-field data is empty"))
+    end
+    if !isnothing(received) && dst !== nothing
+        for time in dst[1]
+            t = time isa DateTime ? time : DateTime(String(time))
+            t <= received || throw(ArgumentError("Dst timestamp follows receipt"))
+        end
+    end
     plasma_data = plasma === nothing ? fetch_swpc_plasma(;
         utc_clock=utc_clock,
         max_retries=max_retries,
@@ -725,30 +826,6 @@ function fetch_realtime_solar_wind(; hours::Int=168,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
     ) : mag
-    required_plasma = (:time_tag, :speed, :density)
-    required_mag = (:time_tag, :bz_gsm, :by_gsm)
-    all(col -> col in propertynames(plasma_data), required_plasma) ||
-        throw(ArgumentError("plasma data is missing required columns"))
-    all(col -> col in propertynames(mag_data), required_mag) ||
-        throw(ArgumentError("magnetic-field data is missing required columns"))
-    # Callers can inject newest-first tables. The nearest-plasma walk
-    # needs both raw time axes in ascending order.
-    plasma === nothing || (plasma_data = _ordered_measurements(plasma_data))
-    mag === nothing || (mag_data = _ordered_measurements(mag_data))
-    nrow(plasma_data) >= 1 || throw(ArgumentError("plasma data is empty"))
-    nrow(mag_data) >= 1 || throw(ArgumentError("magnetic-field data is empty"))
-    if !isnothing(received)
-        isnothing(plasma) || last(plasma_data.time_tag) <= received ||
-            throw(ArgumentError("plasma timestamp follows receipt"))
-        isnothing(mag) || last(mag_data.time_tag) <= received ||
-            throw(ArgumentError("field timestamp follows receipt"))
-        if dst !== nothing
-            for time in dst[1]
-                t = time isa DateTime ? time : DateTime(String(time))
-                t <= received || throw(ArgumentError("Dst timestamp follows receipt"))
-            end
-        end
-    end
     # Observed Dst lookup for anchoring (hour-keyed). When absent, the
     # forecaster runs unanchored (Dst* stays NaN) — but the monitor supplies it.
     dst_lookup = dst === nothing ? Dict{DateTime,Float64}() :
