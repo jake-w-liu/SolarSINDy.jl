@@ -191,13 +191,57 @@ function input_name_lists()
 end
 
 """
+    DriverForecast
+
+Solar wind driving supplied to the primary storm equation. `hourly`
+contains seven finite inputs in mV/m. Wind hour one starts at `origin`,
+the end of the newest available Bz bin at L1. It need not start at
+the issue time. With no usable Bz bin, `origin` is `nothing`.
+
+The `source` is `:fitted` for predicted hourly means, `:relaxation` for
+midpoints of a return from recent driving to the quiet value, or `:quiet`
+when recent driving is also unavailable. The `reason` for using a fallback
+is `:no_model` when no wind fit was supplied or `:no_scale` when the
+fit lacks a positive finite speed times field strength. A fitted
+prediction has reason `:none`. A quiet fallback is an assumption.
+"""
+struct DriverForecast
+    origin::Union{Nothing,DateTime}
+    hourly::NTuple{FORECAST_HOURS,Float64}
+    source::Symbol
+    reason::Symbol
+end
+
+@inline function wind_fallback(m::StormModel, s::IssueState)
+    isempty(m.wind) && return :no_model
+    return isfinite(s.size) && s.size > 0 ? :none : :no_scale
+end
+
+function driving_forecast(m::StormModel, h::StormHistory, s::IssueState, ws::Workspace)
+    origin = s.known.field == NO_DATA ? nothing : h.origin + Minute(STEP_MINUTES * s.known.field)
+    reason = wind_fallback(m,s)
+    if reason === :none
+        all(isfinite, ws.hours) || throw(ArgumentError("incomplete wind prediction"))
+        source = :fitted
+    else
+        all(isnan, ws.hours) || throw(ArgumentError("unexpected wind prediction"))
+        source = isfinite(recent_driver(ws.window)) ? :relaxation : :quiet
+    end
+    hourly = driving_knots(s.now, ws.hours)
+    all(isfinite, hourly) || throw(ArgumentError("invalid driving continuation"))
+    return DriverForecast(origin, hourly, source, reason)
+end
+
+"""
     StormForecast
 
 Forecast issued at `time`. `hourly[h]` is the mean index of hour `h` after the issue [nT], `lowest` the
 expected lowest hourly mean. `low`, `median` and `high` bound the central 90% range for the seven hours and
 the lowest value (last element). `odds[level, target]` is the probability of a value at or below
-`STORM_LEVELS_NT[level]`; [`chance_of_lowest`](@ref) gives it for any other level. `equation` is the forecast of the storm equation alone, `driver` the predicted mean driving
-[mV/m] in the hours after the newest measurement. `ages` are elapsed minutes since the newest field, plasma and index
+`STORM_LEVELS_NT[level]`; [`chance_of_lowest`](@ref) gives it for any other level. `equation` gives the storm equation alone.
+`driving` gives its finite wind inputs and their source (see [`DriverForecast`](@ref)).
+`driver` retains the raw wind fit in mV/m for replay and contains seven `NaN`s when the fit cannot run.
+`ages` are elapsed minutes since the newest field, plasma and index
 data and since the end of the last hour with a known Dst. Missing streams use 7200 minutes.
 `distributions[end]` is the width-adjusted fit of the minimum before enforcing the hourly bounds.
 `minimum_width` is its effective width factor after accounting for start uncertainty. Use
@@ -219,7 +263,12 @@ struct StormForecast
     distributions::Vector{ErrorDistribution}
     minimum_width::Float64
     minimum_grid::Union{Vector{CrossingKnot},ControlledCrossing}
+    driving::Union{Nothing,DriverForecast}
 end
+
+# Older positional calls do not supply the inputs needed to identify the wind source.
+StormForecast(time,identity,level,hourly,lowest,low,median,high,odds,equation,driver,ages,distributions,factor,grid) =
+    StormForecast(time,identity,level,hourly,lowest,low,median,high,odds,equation,driver,ages,distributions,factor,grid,nothing)
 
 # Forecasts constructed with the earlier argument list have no extra
 # adjustment of the minimum after the hourly bounds are enforced.
@@ -285,7 +334,7 @@ function predict_wind!(ws::Workspace, m::StormModel, s::IssueState)
     fill!(ws.hours, NaN)
     fill!(ws.pressures, NaN)
     p = measured_pressure(ws.window)
-    wind = !isempty(m.wind) && isfinite(s.size) && s.size > 0
+    wind = wind_fallback(m,s) === :none
     pressure = !isempty(m.pressure) && isfinite(p)
     wind || pressure || return nothing
     x = checked_tree_inputs(view(ws.wind_inputs.values, 1:ws.wind_inputs.count))
@@ -756,7 +805,8 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     if !isnothing(m.wind_gap) && isfinite(s.storm.level)
         wind_gap_point!(value,initial,m.wind_gap,s.known.level_error,ages,x,m.second,s.level-present)
     end
-    return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions, factor, knots)
+    return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions, factor, knots,
+                         driving_forecast(m,h,s,ws))
 end
 
 # Errors with relaxing wind in units of storm_size (training years, storm.jl fallback).

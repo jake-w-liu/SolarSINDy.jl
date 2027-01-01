@@ -246,8 +246,15 @@ struct PresentWind
     travel_minutes::Float64
     first_step::Int           # window element that reaches Earth in the first step after the issue
 end
+
+@inline function recent_driver(w::WindWindow)
+    driver = trailing_mean(w.driver, 6)
+    return isfinite(driver) ? driver : trailing_mean(w.driver, 36)
+end
+
 function PresentWind(w::WindWindow, known::KnownUntil, issue::Int)
-    driver = trailing_mean(w.driver, 6); isfinite(driver) || (driver = trailing_mean(w.driver, 36)); isfinite(driver) || (driver = QUIET_FIELD_MV_M)
+    driver = recent_driver(w)
+    isfinite(driver) || (driver = QUIET_FIELD_MV_M)
     pressure = measured_pressure(w); isfinite(pressure) || (pressure = QUIET_PRESSURE_NPA)
     minutes = travel_time(w); steps = round(Int, minutes / STEP_MINUTES)
     first_step = WINDOW_BINS + (fld(issue, 5) + 1 - steps) - known.field
@@ -376,6 +383,15 @@ function run_winds!(r::CoreRuns, q::StormEquation, now::PresentWind, level::Floa
     return r
 end
 
+# Hourly means when the wind fit can run. Otherwise evaluate the
+# three-hour relaxation at the midpoint of each wind hour.
+@inline function driving_knots(now::PresentWind, hours)
+    return ntuple(FORECAST_HOURS) do k
+        isfinite(hours[k]) ? hours[k] :
+            QUIET_FIELD_MV_M + (now.driver - QUIET_FIELD_MV_M) * exp(-(60k - 30) / 180)
+    end
+end
+
 """
     run_core!(runs, equation, window, now, level, slow, hours, spread, size, pressures, zero)
 
@@ -388,7 +404,7 @@ seven hours; with missing values the pressure relaxes to its ordinary value.
 """
 function run_core!(r::CoreRuns, q::StormEquation, w::WindWindow, now::PresentWind, level::Float64, slow::Float64, hours::AbstractVector{Float64}, spread::Union{Nothing,WindSpread}=nothing, size::Float64=NaN, pressures::AbstractVector{Float64}=NO_PRESSURES, zero::AbstractVector{Float64}=NO_ZERO, curve::HourlyCurve=Midpoints)
     predicted = all(isfinite, pressures)
-    filled = ntuple(k -> isfinite(hours[k]) ? hours[k] : QUIET_FIELD_MV_M + (now.driver - QUIET_FIELD_MV_M) * exp(-(60k - 30) / 180), FORECAST_HOURS)
+    filled = driving_knots(now, hours)
     drawn = spread !== nothing && isfinite(size) && size > 0 && all(isfinite, hours); fill!(r.spread, NaN)
     for (c, kind) in enumerate(CONTINUATIONS)
         @inbounds for k in 1:FORECAST_STEPS

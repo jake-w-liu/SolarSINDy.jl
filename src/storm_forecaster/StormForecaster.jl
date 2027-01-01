@@ -75,7 +75,7 @@ if Base.generating_output()
     end
 end
 
-export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast
+export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast, DriverForecast
 export forecast_if_current, forecast_outage_speed, forecast_with_onset_priority
 export OutageWindModel, load_outage_wind_model
 export StationModel, load_station_model, GroundModel, load_ground_model

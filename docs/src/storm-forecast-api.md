@@ -24,6 +24,7 @@ SolarSINDy.StormForecaster.forecast_outage_speed
 SolarSINDy.StormForecaster.OutageWindModel
 SolarSINDy.StormForecaster.load_outage_wind_model
 SolarSINDy.StormForecaster.StormForecast
+SolarSINDy.StormForecaster.DriverForecast
 SolarSINDy.StormForecaster.STORM_LEVELS_NT
 SolarSINDy.StormForecaster.chance_of_lowest
 SolarSINDy.StormForecaster.RangeControl

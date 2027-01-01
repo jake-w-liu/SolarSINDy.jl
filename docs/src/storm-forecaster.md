@@ -209,7 +209,29 @@ true
 
 julia> size(f.odds)                                  # -50, -100, -200, -300 nT for seven hours and their lowest value
 (4, 8)
+
+julia> f.driving.source, f.driving.reason
+(:relaxation, :no_model)
+
+julia> all(isfinite, f.driving.hourly) && all(isnan, f.driver)
+true
 ```
+
+Wind and Dst use different clocks. The first Dst hour starts at `f.time`.
+The first wind hour starts at `f.driving.origin`, the end of the newest
+available magnetic field bin. After a long delay some or all of those
+wind hours can already have passed. With no Bz the origin is `nothing`.
+
+Use `f.driving.hourly` for the seven solar wind inputs in mV/m.
+With `:fitted` driving, the forecast can draw many wind histories around
+the fitted means. With `:relaxation`, the equation uses the recent
+driving at L1 and an exponential return to 0.35 mV/m with a three-hour
+time constant. It samples this return at the middle of each wind hour.
+With `:quiet`, even the recent driving is unavailable. Treat this as
+missing information when making decisions. The raw tree outputs in
+`f.driver` remain available for reproducing historical comparisons and
+are all `NaN` when either fallback is active. Older forecasts constructed
+by hand without wind metadata have `f.driving === nothing`.
 
 For live use, call `S.forecast_if_current(model, h, t; known=k)`. This
 requires a magnetic-field measurement (Bz), an hourly Dst observation or
