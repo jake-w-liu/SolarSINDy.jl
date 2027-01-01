@@ -20,6 +20,7 @@ module NonfiniteUpper
 using Printf
 using Statistics: mean
 import ..StormResearch: calibration_score, PROBS, STREAMS, require_assessment
+import ..StormResearch: score_difference, score_order, upper_negative
 # A nonfinite bootstrap endpoint must fail a point comparison.
 quantile(sample,p) = NaN
 include(joinpath(@__DIR__,"..","..","native","full_hours.jl"))

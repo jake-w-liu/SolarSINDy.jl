@@ -231,7 +231,7 @@ function conditions(d,idx,start,y,yr)
         push!(known,"year $yr0"=>(yr .== yr0))
     end
     observed = ["reached $k"=>(y .<= k) for k in (-50,-100,-150,-200)]
-    push!(observed,"fall20"=>(y .- start .<= -20),"fall40"=>(y .- start .<= -40),
+    push!(observed,"fall20"=>(score_difference.(y,start) .<= -20),"fall40"=>(score_difference.(y,start) .<= -40),
           "onset"=>((start .> -30) .& (y .<= -50)))
     return known,observed
 end
@@ -252,16 +252,24 @@ function point_checks(io, h, y, point, refs, groups, t)
     check_groups(groups,nrows)
     any(g->count(last(g))>=50,groups) || error("no eligible point comparison")
     w = weeks(t,500,1)
-    errors = (hcat(point,refs) .- y).^2
+    errors = hcat(abs2.(score_difference.(point,y)),abs2.(score_difference.(refs,y)))
+    all(isfinite,errors) || error("nonfinite point comparison")
+    report = IOBuffer()
     bad = 0
     for (name,mask) in groups
         n = count(mask)
         n >= 50 || continue
-        mse = vec(mean(errors[mask,:];dims=1))
-        ok = mse[1] <= minimum(@view mse[2:end])
+        idx = findall(mask)
+        mse = vec(mean(errors[idx,:];dims=1))
+        all(isfinite,mse) || error("nonfinite point comparison")
+        p = view(point,idx)
+        observed_y = view(y,idx)
+        ok = all(axes(refs,2)) do j
+            score_order(p,view(refs,idx,j),observed_y,sqrt(mse[1]),sqrt(mse[j+1]))<=0
+        end
         if n >= 1000
             data = zeros(size(w.count,2),size(errors,2)+1)
-            for i in findall(mask)
+            for i in idx
                 data[w.wk[i],1] += 1
                 data[w.wk[i],2:end] .+= @view errors[i,:]
             end
@@ -273,14 +281,16 @@ function point_checks(io, h, y, point, refs, groups, t)
                 rms = sqrt.(samples[observed,2:end] ./ samples[observed,1])
                 for j in 2:size(rms,2)
                     upper = quantile(rms[:,1]-rms[:,j],.975)
-                    ok &= isfinite(upper) && upper<0
+                    scale = max(maximum(view(rms,:,1)),maximum(view(rms,:,j)))
+                    ok &= upper_negative(upper,scale,p,view(refs,idx,j-1),observed_y,w,idx,observed)
                 end
             end
         end
         bad += !ok
-        @printf(io,"C2 %dh %s n=%d RMSE %.6f best %.6f %s\n",h,name,n,sqrt(mse[1]),
+        @printf(report,"C2 %dh %s n=%d RMSE %.6f best %.6f %s\n",h,name,n,sqrt(mse[1]),
                 sqrt(minimum(mse[2:end])),ok ? "pass" : "FAIL")
     end
+    write(io,take!(report))
     return bad
 end
 
@@ -316,7 +326,12 @@ function range_checks(io,d,c,h,y,pick,known)
             bad=true
         end
     end
-    interval(l,u) = mean((u .- l) .+ 20 .* (max.(0.,l .- y) .+ max.(0.,y .- u)))
+    function interval(l,u)
+        value = mean(score_difference.(u,l) .+ 20 .* (max.(0.,score_difference.(l,y)) .+
+                                                      max.(0.,score_difference.(y,u))))
+        isfinite(value) || error("nonfinite interval comparison")
+        return value
+    end
     score = interval(a,b)
     for run in 1:2
         l,u = c.old[2,run,h,pick], c.old[3,run,h,pick]

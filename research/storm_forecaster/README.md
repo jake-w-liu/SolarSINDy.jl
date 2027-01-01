@@ -560,6 +560,14 @@ blocks direct calls to the score functions. Warning comparisons require at least
 one distinct control. A missing reference (`NaN`) removes its pair, while an
 infinite reference or a probability outside [0, 1] invalidates the comparison.
 
+An ordinary row and an outage at the same time in the same view must have
+identical targets, including gaps. The interruption changes only the inputs.
+Each outage type may occur once per issue. For stored integer and
+single-precision forecasts, the scorer computes differences in double
+precision. When rounding could affect a point comparison it compares
+the exact sums of squared errors of the stored numbers. A printed RMSE
+tie can therefore be a loss.
+
 The study scores outages at hours 1, 2, 3, 4, 6 and 7. For a service check, run
 `outages-all` in each view. It takes the same options as `outages` and includes hour 5
 in every outage and between-hour comparison. It returns a failing exit status for a
@@ -1676,6 +1684,8 @@ The two checks cover the selected data view and period. They do not authorize de
 - C2 requires paired hours in each requested year, at least 50 pairs per lead overall and no
   higher RMSE than the best deciding reference in any deciding group with at least 50 pairs.
   With 1,000 or more pairs the 95% interval for each difference must be finite and below zero.
+  If the upper endpoint is close enough to zero for rounding to change the decision, the check
+  uses exact sums of squared errors for the same weekly draws and the same 97.5th percentile.
 - C3 requires the before-onset warning comparisons to pass at both −50 and −100 nT. A threshold
   with no qualifying storms fails.
 - C4 requires better mean CRPS and Brier scores than both stored mixtures and the O’Brien–McPherron

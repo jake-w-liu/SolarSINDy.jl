@@ -514,16 +514,30 @@ function groups_for!(groups, k, issue, arrived, ages, view, i)
     end
 end
 
+function outage_comparison(d,h,rows)
+    y = d.y[h,rows]
+    point = d.point[h,rows]
+    ref = d.last_level[rows]
+    best = score_rmse(ref,y)
+    for k in 1:4
+        candidate = d.refs[h,k,rows]
+        value = score_rmse(candidate,y)
+        if score_order(candidate,ref,y,value,best)<0
+            ref,best = candidate,value
+        end
+    end
+    model = score_rmse(point,y)
+    order = score_order(point,ref,y,model,best)
+    return (;model,best,ref,order)
+end
+
 function weekly_loss(d,h,rows)
     labels = (d.issue[rows] .÷ 60 .- 1) .÷ 168
     weeks = unique(labels)
     length(weeks)==1 && return :single
     for week in weeks
         r = rows[labels .!= week]
-        y = d.y[h,r]
-        mse(v) = mean(abs2,v-y)
-        ref = minimum((mse(d.last_level[r]),(mse(d.refs[h,k,r]) for k in 1:4)...))
-        mse(d.point[h,r])<=ref && return :reverses
+        outage_comparison(d,h,r).order<=0 && return :reverses
     end
     return :persists
 end
@@ -559,6 +573,21 @@ function check_outage_keys(issue,kind)
         push!(seen,key)
     end
     return nothing
+end
+
+# A simulated interruption changes the predictors. It cannot change the
+# observations, including missing values, at the same issue in one view.
+function check_outage_observations(issue,y)
+    first = Dict{Int,Int}()
+    for i in eachindex(issue)
+        j = get!(first,issue[i],i)
+        j==i && continue
+        for h in axes(y,1)
+            a,b = y[h,i],y[h,j]
+            a==b || (isnan(a) && isnan(b)) ||
+                error("inconsistent outage observations at minute $(issue[i]) for lead $h")
+        end
+    end
 end
 
 joint_age_label(label) = startswith(label,"storm level silent through ") ||
@@ -603,6 +632,14 @@ function outage_check(d; io=stdout, all_leads::Bool=false)
 end
 
 function score_outage_groups(d,supplement;io=stdout,all_leads::Bool=false)
+    # A late numerical failure invalidates the entire comparison.
+    report = IOBuffer()
+    summary = write_outage_groups(d,supplement,report,all_leads)
+    write(io,take!(report))
+    return summary
+end
+
+function write_outage_groups(d,supplement,io,all_leads)
     require_outage_assessment(d)
     leads = all_leads ? (1:SF.FORECAST_HOURS) : LEADS
     nrows = length(d.issue)
@@ -616,6 +653,7 @@ function score_outage_groups(d,supplement;io=stdout,all_leads::Bool=false)
     for j in 1:nrows, h in 1:8, k in 1:6
         d.q[k,h,j]<d.q[k+1,h,j] || error("unordered outage quantiles")
     end
+    check_outage_observations(d.issue,d.y)
     groups = checked_outage_groups(d,supplement)
     all_leads && println(io,"Outage checks for all ",SF.FORECAST_HOURS," service hours")
     stability = Dict(:single=>0,:reverses=>0,:persists=>0)
@@ -634,34 +672,31 @@ function score_outage_groups(d,supplement;io=stdout,all_leads::Bool=false)
                 end
                 continue
             end
-            y = d.y[h,rows]
-            rmse(f) = sqrt(mean(abs2,f .- y))
-            best = minimum((rmse(d.last_level[rows]),(rmse(d.refs[h,j,rows]) for j in 1:4)...))
-            model = rmse(d.point[h,rows])
-            isfinite(model) && isfinite(best) || error("nonfinite comparison")
+            (;model,best,order) = outage_comparison(d,h,rows)
+            lost = quarter ? order>=0 : order>0
             hits = count(i -> clamp(d.q[2,h,i],-2000,100) <= d.y[h,i] <= clamp(d.q[6,h,i],-2000,100), rows)
             if quarter
-                quarters += model>=best || !(85n<=100hits<=95n)
+                quarters += lost || !(85n<=100hits<=95n)
             else
                 if n < 30
                     small += 1
-                    if model > best
+                    if lost
                         small_lost += 1
                         stability[weekly_loss(d,h,rows)] += 1
                     end
                 else
                     large += 1
-                    large_lost += model > best
+                    large_lost += lost
                 end
                 coverage += n>=200 && 100hits<85n
             end
             @printf(io,"%s %s %dh n=%d RMSE %.7f best %.7f hits=%d%s\n",name,cell,h,n,model,best,hits,
-                    (quarter ? model>=best : model>best) ? " LOSS" : "")
+                    lost ? " LOSS" : "")
         end
     end
     loss = findall(!iszero,d.kind)
     valid = filter(i->isfinite(d.y[7,i]),loss)
-    score7 = isempty(valid) ? NaN : sqrt(mean(abs2,d.point[7,valid]-d.y[7,valid]))
+    score7 = isempty(valid) ? NaN : score_rmse(d.point[7,valid],d.y[7,valid])
     passed = iszero(small_lost+large_lost+coverage+missing+quarters)
     summary = (; view=d.view,mode=d.mode,issues=length(loss),score7,small_lost,small,large_lost,large,coverage,missing,quarters,stability,passed)
     println(io,summary)

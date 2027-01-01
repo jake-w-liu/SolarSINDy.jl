@@ -45,12 +45,11 @@ end
 function warning_bound(d,h,rows,limits,ref,best)
     projected = [warning_projection(d.point[h,i],d.y[h,i],limits) for i in rows]
     y = d.y[h,rows]
-    bound = sqrt(mean(abs2,projected.-y))
-    # Check any apparent separation using the exact binary inputs.
-    # A decimal display rounded for a report cannot establish a loss.
-    if bound>best
-        squared(a) = sum((Rational{BigInt}(x)-Rational{BigInt}(t))^2 for (x,t) in zip(a,y))
-        return bound,squared(projected)>squared(ref)
+    bound = score_rmse(projected,y)
+    # Check the separation on the exact inputs even when the two
+    # displayed bounds round to the same number.
+    if bound>=best || score_order(projected,ref,y,bound,best)>0
+        return bound,score_squares(projected,y)>score_squares(ref,y)
     end
     return bound,false
 end
@@ -62,16 +61,13 @@ function warning_limits(d,groups,leads,io)
         for h in leads, cell in (:all,:start,:observed)
             rows = comparison_rows(d,groups[name],h,cell)
             isempty(rows) && continue
-            y = d.y[h,rows]
-            rmse(a) = sqrt(mean(abs2,a.-y))
-            controls = (d.last_level[rows],eachrow(d.refs[h,:,rows])...)
-            best,k = findmin(map(rmse,controls))
-            rmse(d.point[h,rows])>best || continue
+            (;best,ref,order) = outage_comparison(d,h,rows)
+            order>0 || continue
             losses += 1
-            lower,locked = warning_bound(d,h,rows,WARNING_LIMITS,controls[k],best)
+            lower,locked = warning_bound(d,h,rows,WARNING_LIMITS,ref,best)
             locked || continue
             blocked += 1
-            storm,strict = warning_bound(d,h,rows,SF.STORM_LEVELS_NT,controls[k],best)
+            storm,strict = warning_bound(d,h,rows,SF.STORM_LEVELS_NT,ref,best)
             storm_blocked += strict
             println(io,(;group=name,lead=h,cell,n=length(rows),best,
                         warning_bound=lower,storm_bound=storm,storm_blocked=strict))

@@ -74,6 +74,63 @@ end
     @test take!(output)==before
 end
 
+@testset "Stored errors before squaring, rounding and resampling" begin
+    for n in (50,1000), T in (Int16,Float64)
+        output = IOBuffer()
+        @test R.point_checks(output,1,zeros(T,n),fill(T(-256),n),ones(T,n,1),
+                             ["all"=>trues(n)],collect(0:n-1))==1
+        @test occursin("RMSE 256.000000 best 1.000000 FAIL",String(take!(output)))
+    end
+    n = 50
+    t = collect(0:n-1)
+    g = ["all"=>trues(n)]
+    for T in (Float32,Float64)
+        point = ones(T,n)
+        @test R.point_checks(devnull,1,zeros(T,n),point,ones(T,n,1),g,t)==0
+        point[end] = nextfloat(one(T))
+        @test R.point_checks(devnull,1,zeros(T,n),point,ones(T,n,1),g,t)==1
+    end
+    io = IOBuffer()
+    @test_throws "nonfinite point" R.point_checks(io,1,zeros(n),fill(1.e200,n),fill(1.e200,n,1),g,t)
+    @test position(io)==0
+    @test R.score_difference(Int64(2)^60+1,Int64(2)^60)==1
+    @test R.score_rmse([1.e-200],[0.])≈1.e-200
+    @test R.score_order([1.e-200],[0.],[0.],1.e-200,0.)==1
+
+    # The interval [-120,60] has width 180, which cannot fit in Int8.
+    for T in (Int8,Float64)
+        y = zeros(T,n)
+        y[1:5] .= -5
+        old = zeros(T,3,2,7,n)
+        old[2,:,:,:] .= -120
+        old[3,:,:,:] .= 60
+        d = (;full=1:n,issue=60 .* (1:n),kind=zeros(Int,n),view=1,y=repeat(y',7,1),
+             nominal=repeat(reshape(-1.5:.5:1.5,7,1,1),1,7,n),gap=zeros(7,n),error_sd=zeros(n))
+        @test R.range_checks(devnull,d,(;t,old),1,y,1:n,g)==0
+    end
+end
+
+@testset "Close weekly comparisons before and after resampling" begin
+    n = 6*168
+    t,y,g = collect(0:n-1),zeros(n),["all"=>trues(n)]
+    check(a,b) = R.point_checks(devnull,1,y,a,reshape(b,n,1),g,t)
+    @test check(ones(n),fill(nextfloat(1.),n))==0
+    @test check(fill(1.e-200,n),fill(2.e-200,n))==0
+    # Each week has identical squared errors in opposite orders.
+    a = repeat(vcat(4.,fill(1.e-8,167)),6)
+    @test check(a,reverse(a))==1
+    @test check(reverse(a),a)==1
+    @test R.score_order([0.],[1.e-200],[0.],0.,1.e-200)==-1
+
+    # Three nonempty draws at rank 2.95, a zero endpoint for gaps
+    # (-24,-19,1), and the two adjacent representable outcomes.
+    w = (;wk=[1,2,3],count=[1 0 0; 0 1 0; 0 0 1])
+    below(x) = R.exact_upper_negative([0.,0.,1.],[24.,x,0.],zeros(3),w,1:3,1:3)
+    @test !below(19.)
+    @test !below(prevfloat(19.))
+    @test below(nextfloat(19.))
+end
+
 @testset "Matched outcomes at every lead" begin
     n = 50
     t = collect(0:n-1)
@@ -161,6 +218,49 @@ end
     issue[41] = arrived[41] = issue[1]
     @test service(d).passed
     @test service(subset(n:-1:1)).passed
+
+    # Each scenario at a single clock must use the same observations,
+    # including the last lead and the mask of unavailable targets.
+    for value in (-0.125,NaN)
+        bad = deepcopy(d)
+        bad.y[7,41] = value
+        for report in (service,R.outage_check,R.outage_warnings,R.outage_watches)
+            io = IOBuffer()
+            @test_throws "inconsistent outage" report(bad;io)
+            @test position(io)==0
+        end
+    end
+    same = deepcopy(d.y)
+    same[1,41] = -0.
+    same[7,1] = same[7,41] = NaN
+    @test isnothing(R.check_outage_observations(issue,same))
+
+    # Squaring 256 in Int16 gives zero. The correct seventh-hour RMSE
+    # includes eight outages. The same error loses in two groups.
+    for T in (Int16,Float32,Float64)
+        x = (;d...,issue=copy(d.issue),arrived=copy(d.arrived),y=T.(d.y),point=T.(d.point),
+             refs=T.(d.refs),last_level=T.(d.last_level))
+        x.issue[end] += 7*1440
+        x.arrived[end] = x.issue[end]
+        x.point[7:8,41] .= -256
+        a = service(x)
+        @test !a.passed && a.small_lost==2 && a.stability[:reverses]==2
+        @test a.score7≈256/sqrt(8)
+        @test R.warning_limits(x,R.outage_groups(x),1:7,devnull).losses==2
+        T==Int16 && continue
+        x.point[7:8,41] .= 0
+        x.point[1,41] = 1
+        x.point[1,end] = nextfloat(one(T))
+        @test service(x).small_lost==2
+        x.point[1,end] = 1
+        @test service(x).passed
+    end
+    # No partial report if a late comparison overflows.
+    huge = deepcopy(d)
+    huge.point[7,end] = 1.e200
+    io = IOBuffer()
+    @test_throws "nonfinite comparison" service(huge;io)
+    @test position(io)==0
 
     # The two errors 1.6 and 0 lose to a reference RMSE of 1.
     # Counting the zero twice would make that same comparison pass.
