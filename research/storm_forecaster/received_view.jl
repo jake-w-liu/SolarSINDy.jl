@@ -295,3 +295,36 @@ function seen_by!(v::ReceivedView, r::TableRow)
     end
     return h
 end
+
+# In the two station-only experiments even a nominally settled hour is
+# an estimate. Follow the same substitutions as seen_by!, including the
+# estimate made during a page interruption. A displayed Dst is different.
+function station_hour_error(e::Estimates, r::TableRow, hour)
+    r.view==1 && !isnothing(e.station_hash) && hour>=e.first || return nothing
+    last = fld(r.moment,60)-1
+    hour<=min(last,r.known.hour) || error("unavailable station hour at issue $(r.issue)")
+    SF.steps_since(hour,r.issue)<=SF.CARRY_LIMIT_STEPS || return nothing
+    without = hours_without_page(r.moment,r.late)
+    sd = if hour==last && r.estimate>0
+        station_error(e.rows,r.estimate)
+    elseif hour>final_hour(r) && hour in without
+        station_error(e.late,e.before[r.estimate]+hour-first(without)+1)
+    else
+        station_error(e.hourly,hour+1)
+    end
+    isfinite(sd) || error("unavailable station estimate at issue $(r.issue)")
+    return Float64(sd)
+end
+
+# Supply the error of the hour that actually provided the start. Keep
+# the original limits for the wind run, zero level and missing index.
+function station_forecast_options(e::Estimates,r::TableRow,data::StormHistory)
+    normal = (;known=r.known,estimated_dst=false)
+    r.view==1 && !isnothing(e.station_hash) || return normal
+    k = SF.newest_known(data,r.known,r.issue)
+    isfinite(SF.storm_level(data,k).level) && return normal
+    sd = station_hour_error(e,r,k.hour)
+    isnothing(sd) && return normal
+    a = r.known
+    return (;known=SF.KnownUntil(a.field,a.plasma,a.index,a.hour,sd),estimated_dst=true)
+end

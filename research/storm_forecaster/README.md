@@ -109,6 +109,16 @@ the target receipt and the training record distinguish them. The new
 option is for the station-only archive experiment through 2019. Operational
 forecasts still use their configured start method.
 
+In either station-only experiment an hourly Dst can supply the starting
+level when the minute index is missing. The replay uses the standard
+error of the actual hour used, including any delay or gap. For each
+target it adds the variance above the 4 nT standard error already
+represented in training. The median, point forecast and the missing
+minute feature are unchanged. A start based on wind alone adds no
+station error. The saved training quantiles retain their original
+meaning. The package check verifies those quantiles first and then
+checks the adjusted hourly starts against the forecast service.
+
 ## Julia workflow
 
 Use Julia 1.13.5 or later in the 1.x series. Forecasting with an existing model uses the package
