@@ -122,9 +122,8 @@ function _fetch_usgs(station::AbstractString, minutes::Int; http_get::Function=H
     try
         # Valid USGS responses can exceed a few seconds. Retrieval runs behind the bounded
         # background worker; API callers retain their separate, nonblocking wait budget.
-        r = http_get(url; read_idle_timeout=15,
-                     connect_timeout=5, retries=0, status_exception=true)
-        return JSON.parse(r.body)
+        return _upstream_json(http_get, url, UPSTREAM_SMALL_MAX_BYTES;
+                              readtimeout=15, connect_timeout=5)
     catch e
         e isa InterruptException && rethrow()
         @warn "USGS dB/dt fetch failed" station exception=e

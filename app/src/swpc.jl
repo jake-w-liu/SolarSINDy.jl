@@ -11,6 +11,8 @@
 
 using HTTP, JSON, Dates
 
+include(_shared_source(joinpath("storm_forecaster","field_quality.jl")))
+
 const SWPC_BASE = "https://services.swpc.noaa.gov"
 const SWPC_TTL = 50.0                       # seconds; SWPC products update ~1/min
 const SWPC_REQUEST_WAIT_S = 2.0              # bounded wait; refresh continues in background
@@ -76,15 +78,43 @@ function _source_freshness(timestamp, max_age_min::Real;
             stale = stale, invalid_future = future)
 end
 
+# Keep a single attempt within the shared NOAA/USGS refresh slot. An
+# idle timeout alone does not stop a response that keeps dribbling in.
+const SWPC_MAX_BYTES = 16 * 1024^2
+const UPSTREAM_SMALL_MAX_BYTES = 2 * 1024^2
+function _upstream_json(http_get, url, limit; readtimeout, connect_timeout, allownan=false)
+    buffer = Vector{UInt8}(undef,limit)
+    response = http_get(url; read_idle_timeout=readtimeout, connect_timeout,
+                       request_timeout=connect_timeout + 2 * readtimeout,
+                       retries=0, status_exception=true, cookies=false, redirect=false,
+                       response_stream=buffer, max_decompressed_size=limit)
+    # Injected body-only transports need no HTTP metadata.
+    hasproperty(response,:status) && response.status != 200 &&
+        error("unexpected upstream HTTP status $(response.status)")
+    data = response.body
+    if data isa AbstractString
+        ncodeunits(data) <= limit || error("upstream response too large")
+        body = data
+    elseif data isa AbstractVector{UInt8}
+        length(data) <= limit || error("upstream response too large")
+        # Only the scratch buffer belongs to us. Preserve a transport's
+        # own storage if it returned the body some other way.
+        body = String(data === buffer ? buffer : copy(data))
+    else
+        error("expected an upstream JSON text or byte response")
+    end
+    isvalid(body) || error("invalid upstream UTF-8")
+    return JSON.parse(body; allownan, duplicate_keys=:error)
+end
+
 function _swpc_get(path; readtimeout=1, connect_timeout=1,
                    http_get::Function=HTTP.get)
     try
-        # Avoid OpenSSL's I/O-capable stream finalizer after a late TLS connection.
-        r = http_get(SWPC_BASE * path; read_idle_timeout=readtimeout,
-                     connect_timeout=connect_timeout, retries=0, status_exception=true)
-        # NOAA RTSW occasionally emits bare NaN tokens for missing measurements. Accept that
-        # non-standard spelling here; _rtsw_field/jnum still reject non-finite physical inputs.
-        return JSON.parse(r.body; allownan=true)
+        limit = startswith(path,"/json/rtsw/") ? SWPC_MAX_BYTES : UPSTREAM_SMALL_MAX_BYTES
+        # NOAA RTSW sometimes emits bare NaN tokens. Field validation
+        # still rejects nonfinite measurements after decoding.
+        return _upstream_json(http_get, SWPC_BASE * path, limit;
+                              readtimeout, connect_timeout, allownan=true)
     catch e
         e isa InterruptException && rethrow()
         @warn "SWPC fetch failed" path exception=e
@@ -100,7 +130,8 @@ end
 # Records from several spacecraft (e.g. SOLAR1, ACE) are interleaved and can repeat a time_tag;
 # `active=true` marks the currently designated primary L1 source. Prefer
 # the newest usable active reading and fall back to a secondary source
-# only if none of the active readings can be used.
+# only if none of the active readings can be used. The upstream panel
+# can display a fresh backup. Forecast inputs have a separate source policy.
 
 # Named-key numeric field from a JSON object, or nothing on
 # missing key / null / non-finite value.
@@ -128,6 +159,32 @@ function _rtsw_active(obj)
     end
 end
 
+# The magnitude and Bz drive this panel. Optional components still
+# constrain the norm. A missing component contributes zero to its lower
+# bound. A corrupt value invalidates the measurement.
+function _rtsw_field_usable(row)
+    function component(key)
+        v = get(row,key,nothing)
+        if v === nothing || (v isa AbstractFloat && isnan(v)) ||
+           (v isa AbstractString && lowercase(strip(v)) in ("","nan","null"))
+            return 0.
+        end
+        return _bounded_reading(v, FIELD_COMPONENT_RANGE...)
+    end
+    bx, by = component(:bx_gsm), component(:by_gsm)
+    bz = _rtsw_field(row,:bz_gsm)
+    b = _bounded_reading(get(row,:bt,nothing), FIELD_MAGNITUDE_RANGE...)
+    any(isnothing,(bx,by,bz,b)) && return false
+    return field_vector_ok(bx,by,bz,b)
+end
+
+# Report the provider's flag only when it is explicit. An omitted
+# flag can be usable in a single-source feed but has no designation.
+function _primary_flag(obj)
+    active = get(obj, :active, nothing)
+    return active isa Bool ? active : nothing
+end
+
 # Newest physically-valid RTSW record: schema-validated (all `reqkeys` present, finite, within
 # `bounds`), preferring the currently-active source and falling back to any valid source. Records
 # are documented newest-first but we select by parsed time_tag so ordering is not assumed.
@@ -135,6 +192,7 @@ function _rtsw_latest(arr, reqkeys::Vector{Symbol};
                       bounds::Dict{Symbol,Tuple{Float64,Float64}} = Dict{Symbol,Tuple{Float64,Float64}}(),
                       reference::DateTime = now(UTC))
     arr isa Union{AbstractVector,Tuple} || return nothing
+    magnetic = :bz_gsm in reqkeys && :bt in reqkeys
     _valid(obj) = begin
         time_value = try
             haskey(obj, :time_tag) ? obj[:time_tag] : nothing
@@ -158,32 +216,37 @@ function _rtsw_latest(arr, reqkeys::Vector{Symbol};
                 (v < lo || v > hi) && return (false, missing)
             end
         end
+        magnetic && !_rtsw_field_usable(obj) && return (false, missing)
         return (true, t)
     end
-    # Zero marks a conflicting time for one source. A later copy cannot
-    # restore it, and a different spacecraft at that time stays eligible.
-    seen = Dict{Tuple{DateTime,String},Int}()
+    # The product has one sample per minute per source. A disagreement
+    # removes that whole source-minute. Equal retransmissions keep the
+    # earliest timestamp, so jitter cannot make an old reading fresh.
+    seen = Dict{Tuple{DateTime,String},Tuple{Int,DateTime}}()
     for (i, obj) in pairs(arr)
         ok, t = _valid(obj)
         ok || continue
         source = get(obj, :source, nothing)
         (source === nothing || source isa AbstractString) || continue
-        key = (t, isnothing(source) ? "" : String(source))
-        j = get!(seen, key, i)
+        key = (floor(t, Minute), isnothing(source) ? "" : String(source))
+        j, time = get!(seen, key, (i,t))
         (j == i || j == 0) && continue
         prior = arr[j]
         if _rtsw_active(prior) != _rtsw_active(obj) ||
            any(k -> _rtsw_field(prior, k) != _rtsw_field(obj, k), reqkeys)
-            seen[key] = 0
+            seen[key] = (0,time)
+        elseif t < time
+            seen[key] = (i,t)
         end
     end
     # Break equal-time ties between spacecraft by name, independent of
     # both the incoming record order and the dictionary iteration order.
     best = nothing
     rank = nothing
-    for ((t, source), i) in seen
+    for ((_, source), (i,t)) in seen
         i == 0 && continue
-        candidate = (_rtsw_active(arr[i]), t, source)
+        fresh = !_source_freshness(t, SW_INPUT_MAX_AGE_MIN; reference).stale
+        candidate = (fresh, _rtsw_active(arr[i]), t, source)
         if isnothing(rank) || candidate > rank
             rank, best = candidate, arr[i]
         end
@@ -191,29 +254,31 @@ function _rtsw_latest(arr, reqkeys::Vector{Symbol};
     return best
 end
 
-function swpc_solar_wind()
+function swpc_solar_wind(; fetch_product=_swpc_get, reference::Union{Nothing,DateTime}=nothing)
     sw = Dict{Symbol,Any}(:available => false)
     # The RTSW products are ~1-2 MB (the retired 1-day products were KB-scale), so the 1 s default
     # read timeout is too tight for a cold-connection download + parse; 5 s tolerates it while
     # still bounding a stalled feed (the snapshot is cached and fetched off the request lock).
-    mag = _swpc_get("/json/rtsw/rtsw_mag_1m.json"; readtimeout=5, connect_timeout=3)
-    # bt is a magnitude (>= 0); |B| components rarely exceed a few hundred nT at L1 — generous
-    # bounds only reject sentinel/garbage fill values, not real extreme-storm readings.
-    magrow = _rtsw_latest(mag, [:bz_gsm, :bt];
-                          bounds = Dict(:bt => (0.0, 1.0e3), :bz_gsm => (-1.0e3, 1.0e3)))
+    mag = fetch_product("/json/rtsw/rtsw_mag_1m.json"; readtimeout=5, connect_timeout=3)
+    pls = fetch_product("/json/rtsw/rtsw_wind_1m.json"; readtimeout=5, connect_timeout=3)
+    instant = isnothing(reference) ? now(UTC) : reference
+    magrow = _rtsw_latest(mag, [:bz_gsm, :bt]; reference=instant,
+                          bounds = Dict(:bt => FIELD_MAGNITUDE_RANGE, :bz_gsm => FIELD_COMPONENT_RANGE))
     if magrow !== nothing
         sw[:bz_gsm_nt]    = _rtsw_field(magrow, :bz_gsm)
         sw[:bt_nt]        = _rtsw_field(magrow, :bt)
         sw[:mag_time_utc] = jdt(_swpc_dt(magrow[:time_tag]))
         sw[:mag_source]   = haskey(magrow, :source) && magrow[:source] !== nothing ? String(magrow[:source]) : nothing
+        sw[:mag_active]   = _primary_flag(magrow)
         sw[:available]    = true
     end
-    pls = _swpc_get("/json/rtsw/rtsw_wind_1m.json"; readtimeout=5, connect_timeout=3)
     # Solar-wind speed spans ~200-1000 km/s in quiet-to-storm conditions, up to ~3000 in extreme
     # events; density is a few to a few hundred cm^-3. Bounds gate obvious non-physical fills.
-    plsrow = _rtsw_latest(pls, [:proton_speed, :proton_density];
+    plsrow = _rtsw_latest(pls, [:proton_speed, :proton_density]; reference=instant,
                           bounds = Dict(:proton_speed => (50.0, 5.0e3), :proton_density => (0.0, 1.0e3)))
     if plsrow !== nothing
+        sw[:plasma_active]   = _primary_flag(plsrow)
+        sw[:available]       = true
         sw[:speed_kms]       = _rtsw_field(plsrow, :proton_speed)
         sw[:density_cm3]     = _rtsw_field(plsrow, :proton_density)
         sw[:plasma_time_utc] = jdt(_swpc_dt(plsrow[:time_tag]))
@@ -231,8 +296,10 @@ end
 
 # array of objects {time_tag, Kp, a_running, station_count} — no header row
 function _parse_swpc_kp(kp; reference::DateTime=now(UTC))
-    (kp === nothing || length(kp) < 1) && return nothing
-    valid = NamedTuple[]
+    kp isa Union{AbstractVector,Tuple} || return nothing
+    # A second copy cannot occupy another trend slot. When the same
+    # interval carries incompatible values its storm status is unknown.
+    by_time = Dict{DateTime,Union{Nothing,Float64}}()
     for row in kp
         t_raw = try get(row, :time_tag, nothing) catch e
             e isa InterruptException && rethrow()
@@ -243,36 +310,50 @@ function _parse_swpc_kp(kp; reference::DateTime=now(UTC))
             nothing
         end
         t = _swpc_dt(t_raw)
-        value = jnum(_pf(v_raw))
-        (t === missing || value === nothing || !(0.0 <= value <= 9.0) ||
+        value = _bounded_reading(v_raw, 0., 9.)
+        (t === missing || value === nothing ||
          t > reference + Millisecond(round(Int, SWPC_FUTURE_TOL_MIN * 60_000))) && continue
-        push!(valid, (time=t, value=value))
+        old = get!(by_time,t,value)
+        old == value || (by_time[t] = nothing)
     end
-    isempty(valid) && return nothing
-    sort!(valid; by=row -> row.time)
-    newest = last(valid)
-    first_trend = max(1, length(valid) - 7)
-    trend = [(time_utc=jdt(row.time), kp=row.value)
-             for row in @view valid[first_trend:end]]
-    return (value=newest.value, time_utc=jdt(newest.time), trend=trend)
+    times = sort!([t for (t,x) in by_time if !isnothing(x)])
+    isempty(times) && return nothing
+    latest = last(times)
+    trend = [(time_utc=jdt(t), kp=by_time[t]) for t in @view times[max(1,end-7):end]]
+    return (value=by_time[latest], time_utc=jdt(latest), trend=trend)
 end
 
-function swpc_kp()
-    kp = _swpc_get("/products/noaa-planetary-k-index.json")
-    return _parse_swpc_kp(kp)
+function swpc_kp(; fetch_product=_swpc_get, reference::Union{Nothing,DateTime}=nothing)
+    kp = fetch_product("/products/noaa-planetary-k-index.json")
+    return _parse_swpc_kp(kp; reference=isnothing(reference) ? now(UTC) : reference)
 end
 
-# object keyed "0".."N"; "0" is current conditions, R/S/G each with Scale/Text
-function swpc_scales()
-    sc = _swpc_get("/products/noaa-scales.json")
+function _bounded_reading(x, lo, hi)
+    value = _pf(x)
+    return !isnothing(value) && lo <= value <= hi ? value : nothing
+end
+
+# NOAA uses a single digit. An unrecognised string is neither G0 nor
+# evidence of a storm. Apply the same validation to retained snapshots.
+_scale_code(x) = x isa AbstractString && x in ("0","1","2","3","4","5") ? String(x) : nothing
+
+function swpc_scales(; fetch_product=_swpc_get)
+    sc = fetch_product("/products/noaa-scales.json")
     sc === nothing && return nothing
     try
         cur = sc[Symbol("0")]
-        gv(k) = haskey(cur, k) && cur[k] !== nothing ? String(cur[k].Scale) : nothing
-        gt(k) = haskey(cur, k) && cur[k] !== nothing ? String(cur[k].Text)  : nothing
-        ts = (haskey(cur, :DateStamp) && haskey(cur, :TimeStamp)) ?
-             string(String(cur.DateStamp), "T", String(cur.TimeStamp), "Z") : nothing
-        return (time_utc = ts, G = gv(:G), G_text = gt(:G), S = gv(:S), R = gv(:R))
+        current = _swpc_dt(string(String(cur.DateStamp), "T", String(cur.TimeStamp)))
+        ismissing(current) && return nothing
+        function value(k, field)
+            item = get(cur, k, nothing)
+            item isa Union{AbstractDict,NamedTuple} || return nothing
+            return get(item, field, nothing)
+        end
+        g,s,r = map(k -> _scale_code(value(k, :Scale)), (:G,:S,:R))
+        all(isnothing,(g,s,r)) && return nothing
+        description = value(:G, :Text)
+        text = !isnothing(g) && description isa AbstractString ? String(description) : nothing
+        return (time_utc=jdt(current), G=g, G_text=text, S=s, R=r)
     catch e
         e isa InterruptException && rethrow()
         @warn "SWPC scales parse failed" exception=e
@@ -322,11 +403,15 @@ function _alerts_from(al, n::Int)
 end
 
 # array of {product_id, issue_datetime, message}; extract a readable summary line per alert
-swpc_alerts(n::Int = 6) = _alerts_from(_swpc_get("/products/alerts.json"), n)
+swpc_alerts(n::Int = 6; fetch_product=_swpc_get) =
+    _alerts_from(fetch_product("/products/alerts.json"), n)
 
 # --- combined snapshot (cached) --------------------------------------------------------
-function _build_swpc_snapshot()
-    sw = swpc_solar_wind(); kp = swpc_kp(); sc = swpc_scales(); al = swpc_alerts(6)
+function _build_swpc_snapshot(; fetch_product=_swpc_get, reference::Union{Nothing,DateTime}=nothing)
+    sw = swpc_solar_wind(; fetch_product, reference)
+    kp = swpc_kp(; fetch_product, reference)
+    sc = swpc_scales(; fetch_product)
+    al = swpc_alerts(6; fetch_product)
     available = sw[:available] || kp !== nothing || sc !== nothing
     return (source = "NOAA SWPC", fetched_utc = jdt(now(UTC)), available = available,
             solar_wind = sw, kp = kp, scales = sc, alerts = al)
@@ -463,9 +548,10 @@ function upstream_assessment(snap; reference::DateTime=now(UTC))
     sc = get(snap, :scales, nothing)
     kp = get(snap, :kp, nothing)
     sw = get(snap, :solar_wind, Dict{Symbol,Any}())
-    g = sc === nothing ? nothing : get(sc, :G, nothing)
-    kpv = kp === nothing ? nothing : get(kp, :value, nothing)
-    bz = get(sw, :bz_gsm_nt, nothing); sp = get(sw, :speed_kms, nothing)
+    g = sc === nothing ? nothing : _scale_code(get(sc, :G, nothing))
+    kpv = kp === nothing ? nothing : _bounded_reading(get(kp, :value, nothing), 0., 9.)
+    bz = _bounded_reading(get(sw, :bz_gsm_nt, nothing), -1.0e3, 1.0e3)
+    sp = _bounded_reading(get(sw, :speed_kms, nothing), 50., 5.0e3)
     scf = _source_freshness(sc === nothing ? nothing : get(sc, :time_utc, nothing),
                             SCALES_MAX_AGE_MIN; reference=reference)
     kpf = _source_freshness(kp === nothing ? nothing : get(kp, :time_utc, nothing),
@@ -483,10 +569,10 @@ function upstream_assessment(snap; reference::DateTime=now(UTC))
     return (available = any(!isnothing, inputs), elevated = !isempty(reasons), reasons = reasons,
             inputs = inputs,
             g_scale = g, kp = kpv, bz_gsm_nt = bz, speed_kms = sp,
-            scales_age_min = scf.age_min, scales_stale = scf.stale,
-            kp_age_min = kpf.age_min, kp_stale = kpf.stale,
-            mag_age_min = swf.mag.age_min, mag_stale = swf.mag.stale,
-            plasma_age_min = swf.plasma.age_min, plasma_stale = swf.plasma.stale,
-            solar_wind_age_min = swf.age_min, solar_wind_stale = swf.stale,
+            scales_age_min = scf.age_min, scales_stale = scf.stale || isnothing(g),
+            kp_age_min = kpf.age_min, kp_stale = kpf.stale || isnothing(kpv),
+            mag_age_min = swf.mag.age_min, mag_stale = swf.mag.stale || isnothing(bz),
+            plasma_age_min = swf.plasma.age_min, plasma_stale = swf.plasma.stale || isnothing(sp),
+            solar_wind_age_min = swf.age_min, solar_wind_stale = swf.stale || isnothing(bz) || isnothing(sp),
             invalid_future = scf.invalid_future || kpf.invalid_future || swf.invalid_future)
 end

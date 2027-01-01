@@ -13,7 +13,8 @@ Smallest and largest believable value of `bx`, `by`, `bz`, `b`, `v`, `n`, `t`, `
 The fastest solar wind measured at 1 AU moved at about 2200 km/s and the strongest field was about 110 nT.
 The limits leave room for storms several times larger than those of the space age.
 """
-const VALID_RANGE = ((-500.0, 500.0), (-500.0, 500.0), (-500.0, 500.0), (0.01, 500.0), (150.0, 5000.0),
+const VALID_RANGE = (FIELD_COMPONENT_RANGE, FIELD_COMPONENT_RANGE, FIELD_COMPONENT_RANGE,
+                     FIELD_MAGNITUDE_RANGE, (150.0, 5000.0),
                      (0.0, 1000.0), (100.0, 1e9), (0.0, PRESSURE_MAXIMUM_NPA), (-3000.0, 500.0))
 @inline valid_value(x, limits) = isfinite(x) && limits[1] <= x <= limits[2] ? Float64(x) : NaN
 valid_values(x, limits) = Float64[valid_value(a, limits) for a in x]

@@ -148,6 +148,13 @@ These thresholds follow the classifications used by
   ablation rather than the current served product.
 - **Solar wind (L1)**: NOAA SWPC real-time products (`rtsw_wind_1m`, `rtsw_mag_1m`) for live
   issuance; the NASA OMNI archive (CDAWeb) is used for offline calibration and historical replay.
+  For the upstream panel the newest usable primary reading takes precedence
+  while it is at most 15 minutes old. If it is missing or stale, a current
+  secondary reading from that product can be displayed. The API records the
+  spacecraft and its `mag_active` or `plasma_active` flag, or null if unspecified.
+  The panel can warn on a lone current speed or field reading. Forecast
+  ingestion retains its primary-only policy. Conflicting copies of one
+  source-minute or Kp interval are discarded. An invalid NOAA scale is unknown.
   **Dst**: Kyoto WDC (via NOAA SWPC `kyoto-dst`). **Ground dB/dt**: the provisional USGS
   adjusted near-real-time observatory product, with a same-station uncorrected variation
   fallback when adjusted measurements are missing, stale, malformed, or unreachable.

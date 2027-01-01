@@ -24,6 +24,7 @@ include(joinpath(APPSRC, "server.jl"))
     @test _SWPC_CACHE[] === nothing && _SWPC_REFRESH_TASK[] === nothing
 end
 
+include(joinpath(@__DIR__, "test_swpc_products.jl"))
 include(joinpath(@__DIR__, "test_dbdt_freshness.jl"))
 include(joinpath(@__DIR__, "test_notify_restore.jl"))
 

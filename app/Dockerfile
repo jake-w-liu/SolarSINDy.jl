@@ -19,8 +19,9 @@ COPY app/Project.toml app/Manifest.toml* ./
 RUN julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
 
 COPY app/src ./src
-# The application includes three definitions of the package rather than restating them.
+# Use the same validation and calibration definitions as the package.
 COPY src/serving_depth_safe.jl src/calibration_shadow_trials.jl src/tables.jl ./src_shared/
+COPY src/storm_forecaster/field_quality.jl ./src_shared/storm_forecaster/
 COPY app/public ./public
 COPY app/models ./models
 COPY app/vendor-plotly.sh ./vendor-plotly.sh

@@ -13,10 +13,9 @@
 
 using CSV, DataFrames, Dates, Statistics
 
-# This application runs in its own environment and cannot load the package. It includes three definitions of
-# the package instead of repeating them, because a second copy of a rule would drift from the served
-# contract: the registered calibration trials, the depth-safe alerting center and the reading of tables. The
-# container image holds these files in `src_shared`.
+# The app runs in a separate environment. It shares the calibration trials,
+# depth-safe center, table readers and field quality checks with the package.
+# The container image holds these files in `src_shared`.
 function _shared_source(name)
     for folder in (joinpath(@__DIR__, "..", "..", "src"), joinpath(@__DIR__, "..", "src_shared"))
         path = normpath(joinpath(folder, name))

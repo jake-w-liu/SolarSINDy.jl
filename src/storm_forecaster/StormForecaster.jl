@@ -15,6 +15,7 @@ using Dates
 using SHA: sha256
 
 include("storm_equation.jl")
+include("field_quality.jl")
 include("history.jl")
 include("sensors.jl")
 include("ace_orbit.jl")
