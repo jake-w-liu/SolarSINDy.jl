@@ -1497,6 +1497,42 @@ remained. To repeat the archive assessment use
 julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 recovery BASELINE_ROOT --station-response --dst-lag --plasma-relaxation
 ```
 
+### Check a falling ground index during wind interruptions
+
+The `--ground-decline` option requires chronological `default` or
+`recovery` forecasts from 2014 onward. It is off by default. To compare
+the fitted corrections, use the same storm, wind, station and ground
+fits in both runs. Set `STATION` to the station carry fit, `GROUND` to
+the ground fit and `GAP` to the corresponding wind gap file. The received
+view uses the station fit and omits the separate ground fit.
+
+```sh
+julia --project="$F/native" "$F/test/check_ground_decline.jl" norm 0 "$MODEL_NORM" "$GAP" "$STATION" "$GROUND"
+julia --project="$F/native" "$F/test/check_ground_decline.jl" norm 1 "$MODEL_NORM" "$GAP" "$STATION" "$GROUND"
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 1 recovery --station "$STATION" --station-response --dst-lag --index-gap --index-trend --delay-consensus --plasma-injection --wind-gap "$GAP" --dst-offset --silence-alignment "$MODEL_NORM" --ground-decline
+```
+
+The paired check reconstructs the gains from training predictions. It
+uses targets ending by the start of 2007 and a base model fitted with
+interleaved folds through 2013. For a linear decline, the mean of the
+first hour differs from the starting value by half the hourly rate.
+The median of the three ground rates must be more negative than this
+implied rate. The smaller decline supported by the excess rate and the
+last equation error drives a decaying input. The response is averaged
+over each forecast hour. The fit takes the smaller nonnegative gain
+across the two views and allows no increase with lead time.
+
+The additional 2014–2019 schedule uses ordinary hours in both views,
+excluding all original outage times. It includes the issue at midnight
+on 1 January 2014, whose last completed hour belongs to 2013. The two
+views use the same random draws for the type and duration of each loss.
+All forecasts precede construction of the verification targets. Hours
+and storms can overlap between schedules. Compare the results for field
+delays, missing plasma and missing wind separately. The two schedules
+are development checks. A change in mean error can hide losses on
+individual cases. Repeat the strict command without `--ground-decline`
+to see which comparisons change.
+
 ### Check point estimates when Dst arrives late
 
 Use `forecast(...; dst_offset=true)` with a fitted model. The option

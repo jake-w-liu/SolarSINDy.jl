@@ -631,6 +631,31 @@ An adjustment that would cross a warning threshold is discarded for
 that hour. A new lower point can lower the reported minimum. The
 intervals, median and event probabilities stay fixed.
 
+### Falling ground index during a wind interruption
+
+Use `forecast(model, history, issue; known=limits, ground_decline=true)`
+to try a point correction with a fitted model. This option is off by default.
+It adds `+ground-decline` to the forecast identity and requires an issue
+on or after 1 January 2014 UTC. Pass the actual field and plasma receipt
+cutoffs. One must be at least 30 minutes old. Missing samples alone do
+not establish an interruption.
+
+The starting level must come from an index at most ten minutes old,
+with hourly Dst less than an hour old. An estimated hourly Dst or an
+unsupported station uncertainty rules out the correction. The index
+must have fallen over the last 15, 30 and 60 minutes, and the equation
+must have overestimated the latest index in a one-hour hindcast.
+The first forecast hour must also show a decline. If the median of the
+three measured rates is steeper than the rate implied by that first mean,
+the correction can lower hours one through three by at most 2.92 nT.
+Each hour keeps its warning class. The minimum can fall. Probabilities,
+intervals, the median and hours four through seven stay fixed.
+
+This is a development option. An average improvement can include higher
+error at individual hours and during some types of wind interruption.
+See the [paired comparisons](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/storm_forecaster/README.md#check-a-falling-ground-index-during-wind-interruptions)
+for the separate tests with measured and received wind.
+
 ### Wind speed and pressure during a long plasma outage
 
 `forecast_outage_speed` gives seven hourly mean speeds at L1. It runs
