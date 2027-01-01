@@ -554,6 +554,12 @@ comparisons and exits unsuccessfully if either fails. The output includes a week
 for sparse losses. Intervals use only observations that had arrived. A probability tie that prevents
 an exact match of false-alarm counts fails the warning comparison.
 
+When scoring a saved replay, supply distinct ordinary hours in chronological order.
+The date check includes the last forecast target. Setting `HOLD_SCORES=1` also
+blocks direct calls to the score functions. Warning comparisons require at least
+one distinct control. A missing reference (`NaN`) removes its pair, while an
+infinite reference or a probability outside [0, 1] invalidates the comparison.
+
 The study scores outages at hours 1, 2, 3, 4, 6 and 7. For a service check, run
 `outages-all` in each view. It takes the same options as `outages` and includes hour 5
 in every outage and between-hour comparison. It returns a failing exit status for a

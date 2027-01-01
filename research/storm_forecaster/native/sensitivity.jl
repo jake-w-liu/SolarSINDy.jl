@@ -54,6 +54,7 @@ function describe_group(io, d, original, name, h, indices; storms=false)
 end
 
 function sparse_groups(io,d,original,groups)
+    require_outage_assessment(d)
     bins = (1:1,2:5,6:10,11:29)
     counts = zeros(Int,3,length(bins))
     unique_pairs = [Set{Tuple{Int,Int}}() for _ in bins]

@@ -121,10 +121,47 @@ function align_baselines!(old,now)
     return old
 end
 
+# An hour labels the *beginning* of the last completed Dst reading.
+# A seven-hour comparison therefore uses data through hour t + 7.
+# Validate retained replays too, before indexing or printing scores.
+function check_assessment_hours(t)
+    t isa AbstractVector && !isempty(t) && all(u->u isa Integer && !(u isa Bool) && 0<=u<=typemax(Int)-7,t) &&
+        issorted(t) && allunique(t) || error("expected distinct chronological hourly forecasts")
+    require_assessment(Int(last(t))+7)
+    return nothing
+end
+
+function ordinary_hours(d)
+    idx = d.full
+    isempty(idx) && error("empty full-hour assessment")
+    valid_indices(idx,length(d.issue)) || error("invalid full-hour rows")
+    issue = d.issue[idx]
+    all(t->t isa Integer && 60<=t<=typemax(Int) && t%60==0,issue) &&
+        (!hasproperty(d,:kind) || (axes(d.issue)==axes(d.kind) && all(i->iszero(d.kind[i]),idx))) ||
+        error("expected ordinary full hours")
+    t = Int.(issue) .÷ 60 .- 1
+    check_assessment_hours(t)
+    return t
+end
+
+function valid_indices(rows,n)
+    return rows isa AbstractVector && !isempty(rows) && allunique(rows) &&
+        all(i->i isa Integer && !(i isa Bool) && 1<=i<=n,rows)
+end
+
+function check_control_hours(d,c)
+    if hasproperty(d,:issue)
+        ordinary_hours(d)==c.t || error("control hours differ from the replay")
+    else
+        check_assessment_hours(c.t)
+        length(c.t)==length(d.full) && valid_indices(d.full,size(d.y,2)) ||
+            error("misaligned control hours")
+    end
+    return nothing
+end
+
 function controls(d,folder)
-    t = d.issue[d.full] .÷ 60 .- 1
-    isempty(t) && error("empty full-hour assessment")
-    require_assessment(maximum(t)+7)
+    t = ordinary_hours(d)
     verify_control_inputs(d.dir,d.view,STORE,SHOWN_STORE)
     old = older_forecasts(folder,d.years,t)
     firsthour = number(STORE,"history.bin")
@@ -199,7 +236,21 @@ function conditions(d,idx,start,y,yr)
     return known,observed
 end
 
+function check_groups(groups,n)
+    all(g->last(g) isa AbstractVector{Bool} && length(last(g))==n,groups) ||
+        error("misaligned score groups")
+    return nothing
+end
+
 function point_checks(io, h, y, point, refs, groups, t)
+    check_assessment_hours(t)
+    nrows = length(t)
+    y isa AbstractVector && point isa AbstractVector && refs isa AbstractMatrix &&
+        nrows==length(y)==length(point)==size(refs,1) && size(refs,2)>0 ||
+        error("misaligned point comparison")
+    all(v->all(isfinite,v),(point,refs,y)) || error("invalid point comparison")
+    check_groups(groups,nrows)
+    any(g->count(last(g))>=50,groups) || error("no eligible point comparison")
     w = weeks(t,500,1)
     errors = (hcat(point,refs) .- y).^2
     bad = 0
@@ -233,8 +284,29 @@ function point_checks(io, h, y, point, refs, groups, t)
     return bad
 end
 
+# Point, interval and probability scores may use a different set of
+# complete hours at each lead. A target must belong to its picked hour.
+function check_targets(d,c,h,y,pick)
+    check_control_hours(d,c)
+    h isa Integer && !(h isa Bool) && 1<=h<=7 && size(d.y,1)==7 &&
+        valid_indices(pick,length(c.t)) && issorted(pick) && y isa AbstractVector &&
+        length(y)==length(pick) && all(isfinite,y) &&
+        y==view(d.y,h,d.full[pick]) || error("misaligned forecast targets")
+    return nothing
+end
+
+function ordered_interval(lo,hi,n)
+    lo isa AbstractVector && hi isa AbstractVector && length(lo)==length(hi)==n &&
+        all(isfinite,lo) && all(isfinite,hi) && all(lo .<= hi) ||
+        error("invalid forecast interval")
+    return nothing
+end
+
 function range_checks(io,d,c,h,y,pick,known)
+    check_targets(d,c,h,y,pick)
+    check_groups(known,length(y))
     lo,hi,_ = interval_replay(d,h)
+    ordered_interval(lo,hi,length(c.t))
     a,b = lo[pick],hi[pick]
     hits = a .<= y .<= b
     bad = !(88length(y)<=100count(hits)<=92length(y))
@@ -282,7 +354,15 @@ function crps_normal(center,sd,y)
 end
 pinball(e,p) = 2*(e>=0 ? p : p-1)*e
 
+function check_probability_rows(d,c,h,y,pick,odds)
+    check_targets(d,c,h,y,pick)
+    size(odds)==(8,length(c.t),length(THRESHOLDS)) &&
+        all(p->0<=p<=1,odds) || error("invalid forecast probabilities")
+    return nothing
+end
+
 function odds_checks(io,d,c,h,y,pick,odds)
+    check_probability_rows(d,c,h,y,pick,odds)
     errors = past_errors(d,h)
     ranked = zeros(4)
     brier = zeros(4,3)
@@ -358,6 +438,10 @@ function storm_odds(d)
 end
 
 function paired_alerts(odds, forecast, target, free, x)
+    all(v->v isa AbstractVector && axes(v)==axes(odds),(odds,forecast,target,free)) ||
+        error("misaligned warning pairs")
+    all(p->0<=p<=1,odds) || error("invalid warning probability")
+    isfinite(x) && !any(isinf,target) && !any(isinf,forecast) || error("invalid warning level")
     paired = free .& isfinite.(forecast) .& isfinite.(target)
     event = target .<= x
     other = paired .& (forecast .<= x)
@@ -373,12 +457,28 @@ function paired_alerts(odds, forecast, target, free, x)
 end
 
 function warning_checks(io,d,c,odds)
+    check_control_hours(d,c)
+    valid_indices(c.decide,length(CONTROLS)) || error("invalid warning controls")
+    c.now isa AbstractVector && length(c.now)==length(c.t) && size(d.y,1)==7 &&
+        !any(isinf,c.now) && !any(isinf,view(d.y,:,d.full)) || error("invalid warning observations")
+    if !isnothing(odds)
+        ndims(c.grid)==3 && size(c.grid,1)==length(c.t) && size(c.grid,2)>=maximum(c.decide) &&
+            size(c.grid,3)==7 && !any(isinf,view(c.grid,:,c.decide,:)) ||
+            error("invalid warning control grid")
+        ndims(odds)==3 && size(odds,1)==8 && size(odds,2)==length(c.t) && size(odds,3)>=2 &&
+            all(p->0<=p<=1,odds) || error("invalid warning probabilities")
+    end
     bad = 0
     w = weeks(c.t,5000,3)
     times = Dict(zip(c.t,c.now))
     truth = d.y[:,d.full]
-    for (l,x) in pairs(THRESHOLDS[1:2])
-        events = [t for t in c.t if times[t]<=x && all(k->get(times,t-k,-Inf)>x,1:12)]
+    thresholds = THRESHOLDS[1:2]
+    onsets = map(thresholds) do x
+        [t for t in c.t if times[t]<=x && all(k->get(times,t-k,-Inf)>x,1:12)]
+    end
+    isnothing(odds) && any(!isempty,onsets) && error("missing warning probabilities")
+    for (l,x) in pairs(thresholds)
+        events = onsets[l]
         if isempty(events)
             println(io,"C3 no qualifying storms for $x")
             bad += length(c.decide)

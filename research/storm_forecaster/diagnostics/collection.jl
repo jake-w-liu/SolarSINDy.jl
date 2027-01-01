@@ -56,6 +56,7 @@ end
 # The native single-run C4 report uses one training residual distribution.
 # Select its counterpart for each run before averaging any losses.
 function R.odds_checks(io,d::Series,c,h,y,pick,odds)
+    R.check_probability_rows(d,c,h,y,pick,odds)
     errors = map(p->R.past_errors(p,h),d.histories)
     lookup(i) = errors[d.ids[i]]
     idx = d.full[pick]

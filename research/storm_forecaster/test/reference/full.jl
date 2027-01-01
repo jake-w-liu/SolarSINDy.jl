@@ -19,7 +19,7 @@ R.warning_checks(io,d::FullExample,c,odds) = d.warnings[]
 module NonfiniteUpper
 using Printf
 using Statistics: mean
-import ..StormResearch: calibration_score, PROBS, STREAMS
+import ..StormResearch: calibration_score, PROBS, STREAMS, require_assessment
 # A nonfinite bootstrap endpoint must fail a point comparison.
 quantile(sample,p) = NaN
 include(joinpath(@__DIR__,"..","..","native","full_hours.jl"))

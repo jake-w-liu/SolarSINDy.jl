@@ -127,6 +127,7 @@ include("test_receipt.jl")
 include("test_wind_clocks.jl")
 include("test_outage_warnings.jl")
 include("test_outage_watches.jl")
+include("test_score_guards.jl")
 
 @testset "Calendar folds, holdouts and embargo" begin
     mktempdir() do d

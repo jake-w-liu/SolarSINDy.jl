@@ -86,13 +86,15 @@ end
 
 function watch_rates(d; io=stdout)
     d.mode in (:default,:recovery) || error("watches require default or recovery mode")
+    hasproperty(d,:kind) || error("expected ordinary full hours")
     idx = d.full
-    !isempty(idx) && all(i->d.kind[i]==0 && d.issue[i]%60==0,idx) || error("expected ordinary full hours")
-    hours = d.issue[idx].÷60 .- 1
-    require_assessment(maximum(hours)+7)
+    hours = ordinary_hours(d)
     y = d.y[:,idx]
+    all(isfinite,view(d.level,idx)) && all(isfinite,view(d.point,:,idx)) ||
+        error("invalid point alert")
     point = min.(d.level[idx],vec(minimum(d.point[:,idx];dims=1)))
-    all(isfinite,point) || error("invalid point alert")
+    # Catch a contradiction at any threshold before emitting a partial report.
+    outcomes = map(limit->watch_outcomes(hours,y,limit),WATCH_LIMITS)
     watch = falses(length(idx),length(WATCH_PROBS),length(WATCH_LIMITS))
     for (j,i) in pairs(idx)
         dist = [replay_distribution(d,h,i) for h in 1:8]
@@ -107,7 +109,7 @@ function watch_rates(d; io=stdout)
     end
     println(io,(;view=d.view,mode=d.mode,forecasts=length(idx),years=length(idx)/8766))
     for (l,limit) in pairs(WATCH_LIMITS)
-        events = watch_outcomes(hours,y,limit)
+        events = outcomes[l]
         level = point .<= limit
         println(io,(;limit,crossings=count(events.crossed),known=count(events.known),unknown=count(.!events.known)))
         for k in 0:length(WATCH_PROBS)
