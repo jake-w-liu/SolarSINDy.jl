@@ -38,6 +38,13 @@ jobs:
       - uses: julia-actions/cache@v3
         with:
           delete-old-caches: 'false'
+      # Each worker loads and compiles the whole Julia package. Leave
+      # room for the runner and the parent process on the Intel Macs.
+      - name: Limit simultaneous Julia processes on macOS
+        if: runner.os == 'macOS'
+        run: |
+          echo 'JULIA_NUM_PRECOMPILE_TASKS=2' >> "$GITHUB_ENV"
+          echo 'SOLARSINDY_TEST_JOBS=2' >> "$GITHUB_ENV"
       - name: Tests of the package and the dashboard server
         uses: julia-actions/julia-runtest@v1
         with:
