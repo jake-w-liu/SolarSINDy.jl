@@ -64,10 +64,11 @@ end
 Main monitoring loop. Fetches real-time solar wind data, runs the SINDy
 forecaster, checks alarms, and optionally displays status.
 
-The forecaster advances exactly one hour of ODE dynamics per new hourly data
-bin, not once per poll cycle: `poll_interval_min` controls how often the feed is
-refreshed and the display redrawn, while model time stays synchronized with wall
-clock. Between new bins the last forecast is reused for display and alarms.
+The model advances by the elapsed number of hourly driver bins. Repeated
+polls refresh the projection and alerts when wind values change. A newer
+or revised Dst* observation that can be carried to the current hour also
+replaces the current estimate, without advancing the clock. The log keeps
+the first successfully recorded estimate for each hour.
 
 `history_cap` bounds the retained per-step forecast history (the monitor never
 reads it back, so it is a rolling window sized for daemon memory safety, about
@@ -113,7 +114,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
     max_log_bytes >= 0 || throw(ArgumentError("max_log_bytes must be nonnegative"))
     # A frozen first download must not seed a permanent state or a future
     # model clock. Warm only after the same checks as any subsequent poll.
-    dst_feed = state = last_result = last_obs_time = nothing
+    dst_feed = state = last_result = last_obs_time = last_obs_value = nothing
     fetch_wind = _monitor_wind(fetch_wind,clock)
     last_block = nothing
     last_alarm_time = DateTime(1970)
@@ -127,6 +128,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
     # A state that was just warmed has no forecast and no alarm check yet, and an alarm whose
     # delivery failed is still due. Both are settled on the next poll, without a new bin.
     needs_evaluation = true
+    projected_wind = last_arrival = nothing
     last_logged::Union{Nothing,DateTime} = nothing
     consecutive_failures = 0
     cycle_failures = 0
@@ -135,7 +137,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
     try
         for cycle in 1:max_cycles
             cycle > 1 && pause(poll_interval_min * 60)
-            swd_new, t_new, _, t_measured = try
+            swd_new, t_new, t_fresh, t_measured = try
                 dst_feed = _monitor_dst(dst_feed,fetch_dst,clock)
                 data = if isnothing(state)
                     _fetch_with_retry(; hours=48, dst=dst_feed, fetch_wind, pause)
@@ -169,6 +171,11 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
                 :stale_drivers
             elseif !isnothing(state) && t_new[latest_idx] < state.t_current
                 :regressed_drivers
+            elseif !isnothing(last_arrival) && !isnothing(state) &&
+                   t_new[latest_idx] == state.t_current && t_fresh < last_arrival
+                # Compare coverage on the arrival clock. Raw L1 measurements
+                # can be reordered by the different transit times.
+                :regressed_arrival
             end
             if !isnothing(block)
                 if block != last_block
@@ -184,6 +191,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
             if isnothing(state)
                 state, last_result, last_obs_time = _warmup_and_init_monitor(
                     initialize, swd_new, t_new; history_cap)
+                last_obs_value = _warm_anchor_value(swd_new, t_new, last_obs_time)
             end
 
             # Safe solar wind values (replace NaN with defaults)
@@ -193,6 +201,9 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
             n_val = _safe_val(swd_new.n[latest_idx], 5.0)
             Pdyn = _safe_val(swd_new.Pdyn[latest_idx], 1.6726e-6 * n_val * V^2)
 
+            # A corrected driver changes the projection even if there has
+            # been no elapsed model hour. Re-evaluate from the current state.
+            wind = (V, Bz, By, n_val, Pdyn)
             # Advance the model (anti-compounding new-bin gate + delayed-anchor
             # replay + forecast + alarms) in one testable step. Guard it: the replay
             # bridge raises ArgumentError in reachable feed-gap states (an interior
@@ -205,7 +216,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
             cyc = try
                 _monitor_cycle!(state, swd_new, t_new, latest_idx,
                                 V, Bz, By, n_val, Pdyn;
-                                evaluate=needs_evaluation,
+                                evaluate=needs_evaluation || projected_wind != wind,
                                 forecast_horizon_hr=forecast_horizon_hr,
                                 alarm_config=alarm_config,
                                 history_cap=history_cap,
@@ -215,6 +226,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
                                 last_alarm_time=last_alarm_time,
                                 last_horizon_alarm=last_horizon_alarm,
                                 last_obs_time=last_obs_time,
+                                last_obs_value=last_obs_value,
                                 horizon_seen=horizon_seen)
             catch e
                 e isa InterruptException && rethrow()
@@ -229,6 +241,8 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
                     state, last_result, last_obs_time, last_forecast = _rewarm_monitor(
                         initialize, swd_new, t_new, V, Bz, By, n_val, Pdyn;
                         history_cap=history_cap, forecast_horizon_hr=forecast_horizon_hr)
+                    last_obs_value = _warm_anchor_value(swd_new, t_new, last_obs_time)
+                    last_arrival = t_fresh
                     last_alarm = nothing
                     last_horizon_alarm = nothing
                     needs_evaluation = true
@@ -252,6 +266,9 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
             last_alarm_time = cyc.last_alarm_time
             last_horizon_alarm = cyc.last_horizon_alarm
             last_obs_time = cyc.last_obs_time
+            last_obs_value = cyc.last_obs_value
+            projected_wind = wind
+            last_arrival = t_fresh
             needs_evaluation = cyc.delivery_error !== nothing
             needs_evaluation && @warn "Alarm delivery failed; retrying on the next poll" exception=cyc.delivery_error
 
@@ -332,7 +349,7 @@ function _warmup_and_init_monitor(initialize::Function, swd::SolarWindData,
         first_step = warm_start + 1
     end
 
-    println("Initialising from contiguous rows $(first_step):$(warm_end)...")
+    println("Initialising from contiguous rows $(first_step - 1):$(warm_end)...")
     for i in first_step:warm_end
         # Never use the target row's driver average, which belongs to the following
         # (future) interval.
@@ -348,8 +365,23 @@ function _warmup_and_init_monitor(initialize::Function, swd::SolarWindData,
                        dst_observed=swd.Dst_star[i])
         isfinite(swd.Dst_star[i]) && (last_obs_time = t_tags[i])
     end
+    # Keep the one-step hindcast in history. At the current observation
+    # the display and alarms must see the same state as the projection.
+    if last_obs_time == t_tags[warm_end]
+        last_result = _monitor_current(state, state.dst_current)
+    end
     _cap_history!(state, history_cap)
     return state, last_result, last_obs_time
+end
+
+function _monitor_current(state::ForecastState, observed::Float64)
+    d = state.dst_current
+    return ForecastResult(state.t_current, d, d, d, d, observed)
+end
+
+function _warm_anchor_value(swd, times, time)
+    time === nothing && return nothing
+    return swd.Dst_star[findlast(==(time), times)]
 end
 
 """
@@ -412,16 +444,11 @@ end
 One poll cycle of model advancement, extracted from `run_monitor`'s loop so the glue
 is unit-testable (no fetch, sleep, log, or display side effects).
 
-The anti-compounding gate advances the model only when a genuinely new hourly bin has
-appeared: `step_forecast!` integrates a fixed 1 h of dynamics per call, so re-stepping
-the same bin every poll (default 5 min) would compound one model-hour per cycle —
-during a Dst outage the unanchored forecaster would free-run ~12× faster than wall
-clock. On a new bin the forecaster re-anchors on the most recent observed Dst*, replays
-each intervening bin (a delayed anchor must not be compressed into one Euler step),
-projects the multi-hour forecast, checks alarms, prunes and updates the horizon-alarm
-dedup set. On a repeated bin the previous result/forecast/alarms are returned unchanged,
-unless `evaluate` is set: then the current state is forecast and checked for alarms without
-being stepped again. The loop sets it after a warm-up and after a failed alarm delivery.
+A poll at the same model hour reuses the forecast unless a new or revised Dst*
+can be replayed through every intervening driver bin, or `evaluate` requests
+a fresh assessment after warm-up or failed delivery. Replay always starts at
+the observation and ends at the current driver hour. The state is committed
+only after the entire projection has passed validation.
 
 An alarm callback that throws does not stop the cycle. The error is returned as
 `delivery_error`, and the undelivered alarm stays due.
@@ -433,7 +460,7 @@ the first new-bin advance this keyword carries an `AlarmCooldownState`, which is
 the strict-escalation cooldown bypass across cycles.
 
 Returns a named tuple `(new_bin, result, forecast, last_alarm, last_alarm_time,
-last_horizon_alarm, last_obs_time, delivery_error)`. `last_horizon_alarm` is the strongest
+last_horizon_alarm, last_obs_time, delivery_error, last_obs_value)`. `last_horizon_alarm` is the strongest
 threshold crossing in the forecast, whether or not it was announced in this cycle.
 """
 function _monitor_cycle!(state::ForecastState, swd_new::SolarWindData,
@@ -450,42 +477,48 @@ function _monitor_cycle!(state::ForecastState, swd_new::SolarWindData,
                          last_alarm_time::Union{DateTime,AlarmCooldownState},
                          last_horizon_alarm::Union{Nothing,Alarm},
                          last_obs_time::Union{Nothing,DateTime},
+                         last_obs_value::Union{Nothing,Float64}=nothing,
                          horizon_seen::Dict{DateTime,StormSeverity})
-    new_bin = last_result === nothing || t_new[latest_idx] > state.t_current
-    if !new_bin && !evaluate
-        # No new hourly bin: reuse the last forecast rather than re-integrating.
-        return (; new_bin=false, result=last_result, forecast=last_forecast,
-                last_alarm=last_alarm, last_alarm_time=last_alarm_time,
-                last_horizon_alarm=last_horizon_alarm, last_obs_time=last_obs_time,
-                delivery_error=nothing)
+    now = t_new[latest_idx]
+    now >= state.t_current || throw(ArgumentError("monitor driver time regressed"))
+    new_bin = last_result === nothing || now > state.t_current
+    obs_idx = findlast(i -> isfinite(swd_new.Dst_star[i]), 1:latest_idx)
+    # A re-warm may have advanced past an interior gap while the ground
+    # feed still points to a pre-gap hour. Keep the usable state in that case.
+    if obs_idx !== nothing &&
+       ((last_obs_time !== nothing && t_new[obs_idx] < last_obs_time) ||
+        !all(i -> isfinite(swd_new.V[i]) && isfinite(swd_new.Bz[i]), obs_idx:(latest_idx - 1)))
+        obs_idx = nothing
+    end
+    refresh = obs_idx !== nothing && (last_obs_time === nothing ||
+              t_new[obs_idx] > last_obs_time ||
+              (last_obs_value !== nothing && swd_new.Dst_star[obs_idx] != last_obs_value))
+    if !new_bin && !refresh && !evaluate
+        return (; new_bin, result=last_result, forecast=last_forecast, last_alarm,
+                last_alarm_time, last_horizon_alarm, last_obs_time,
+                delivery_error=nothing, last_obs_value)
     end
 
-    if new_bin
-        obs_idx = findlast(i -> isfinite(swd_new.Dst_star[i]), 1:latest_idx)
-        # Re-anchor only on an observation the replay can bridge (finite V/Bz in every
-        # driver bin obs_idx:latest_idx-1) and that is not older than the state's current
-        # anchor. Otherwise (e.g. a lagging Kyoto hour before an interior driver gap that a
-        # re-warm has already moved past) continue from the current state: rewinding to a
-        # pre-gap anchor would throw on every new bin and wedge the monitor.
-        if obs_idx !== nothing &&
-           (!all(i -> isfinite(swd_new.V[i]) && isfinite(swd_new.Bz[i]), obs_idx:(latest_idx - 1)) ||
-            (last_obs_time !== nothing && t_new[obs_idx] < last_obs_time))
-            obs_idx = nothing
+    if new_bin || refresh
+        if obs_idx !== nothing
+            last_obs_time = t_new[obs_idx]
+            last_obs_value = swd_new.Dst_star[obs_idx]
         end
-        obs_idx !== nothing && (last_obs_time = t_new[obs_idx])
-        result = _replay_monitor_from_anchor!(state, swd_new, t_new, obs_idx, latest_idx)
-        _cap_history!(state, history_cap)
+        proposed, result = _monitor_replay(state, swd_new, t_new, obs_idx, latest_idx)
     else
-        result = last_result
+        proposed, result = state, last_result
     end
-
-    forecast = forecast_ahead(state, V, Bz, By, n_val, Pdyn, forecast_horizon_hr)
+    forecast = forecast_ahead(proposed, V, Bz, By, n_val, Pdyn, forecast_horizon_hr)
     # Validate the whole horizon before the first callback can change the
     # cooldown. The primary forecast need not lie in the ensemble interval.
     for r in Iterators.flatten(((result,), forecast))
         (isfinite(r.dst_predicted) && isfinite(r.dst_ci_05) && isfinite(r.dst_ci_95) &&
             r.dst_ci_05 <= r.dst_median <= r.dst_ci_95) ||
             throw(ArgumentError("invalid forecast or ensemble quantiles at $(r.t)"))
+    end
+    if proposed !== state
+        _commit_monitor_replay!(state, proposed)
+        _cap_history!(state, history_cap)
     end
 
     delivery_error = nothing
@@ -499,8 +532,9 @@ function _monitor_cycle!(state::ForecastState, swd_new::SolarWindData,
         delivery_error = e
         (nothing, last_alarm_time)
     end
-    # Evaluated again within the same hour: keep showing the alarm that was already raised.
-    !new_bin && alarm === nothing && (alarm = last_alarm)
+    # Keep a previous alert on a retry, but do not label a corrected
+    # current estimate with a superseded alarm.
+    !new_bin && !refresh && alarm === nothing && (alarm = last_alarm)
 
     _prune_horizon_seen!(horizon_seen, result.t)
     for fr in forecast
@@ -514,7 +548,7 @@ function _monitor_cycle!(state::ForecastState, swd_new::SolarWindData,
 
     return (; new_bin, result, forecast, last_alarm=alarm, last_alarm_time=alarm_time,
             last_horizon_alarm=_strongest_crossing(alarm_config, forecast),
-            last_obs_time, delivery_error)
+            last_obs_time, delivery_error, last_obs_value)
 end
 
 """
@@ -526,11 +560,10 @@ the earliest one on ties, or `nothing`. It is used for display and calls no call
 function _strongest_crossing(config::AlarmConfig, forecast::Vector{ForecastResult})
     strongest = nothing
     for fr in forecast
-        severity = classify_severity(config.use_worst_case ? fr.dst_ci_05 : fr.dst_predicted,
-                                     config.thresholds)
+        severity = classify_severity(_alarm_value(config, fr), config.thresholds)
         if severity > (strongest === nothing ? QUIET : strongest.severity)
             strongest = Alarm(fr.t, severity, fr.dst_predicted, fr.dst_ci_05,
-                              _alarm_message(severity, fr))
+                              _alarm_message(config, severity, fr))
         end
     end
     return strongest
@@ -582,6 +615,30 @@ leakage.
 function _replay_monitor_from_anchor!(state::ForecastState, swd::SolarWindData,
                                       times::AbstractVector{DateTime},
                                       obs_idx::Union{Nothing,Int}, latest_idx::Int)
+    proposed, result = _monitor_replay(state, swd, times, obs_idx, latest_idx)
+    _commit_monitor_replay!(state, proposed)
+    return result
+end
+
+# Replay can overlap several hours already in the history. Replace that
+# suffix so successive revisions of one hour never duplicate timestamps.
+function _commit_monitor_replay!(state, proposed)
+    start = first(proposed.history).t
+    while !isempty(state.history) && last(state.history).t >= start
+        pop!(state.history)
+    end
+    append!(state.history, proposed.history)
+    state.t_current = proposed.t_current
+    state.dst_current = proposed.dst_current
+    return state
+end
+
+function _monitor_replay(previous::ForecastState, swd::SolarWindData,
+                         times::AbstractVector{DateTime},
+                         obs_idx::Union{Nothing,Int}, latest_idx::Int)
+    # Share the read-only model and collect only the newly integrated rows.
+    state = ForecastState(previous.t_current, previous.dst_current, previous.lib,
+                          previous.ξ_primary, previous.ξ_ensemble, previous.dt, ForecastResult[])
     n = length(times)
     1 <= latest_idx <= n || throw(BoundsError(times, latest_idx))
     all(length(v) == n for v in
@@ -610,12 +667,10 @@ function _replay_monitor_from_anchor!(state::ForecastState, swd::SolarWindData,
         # rather than applying a one-hour step at the same timestamp.
         state.t_current == times[latest_idx] ||
             throw(ArgumentError("no driver bin follows the current forecast state"))
-        current = state.dst_current
-        observed = obs_idx === latest_idx ? current : NaN
-        result = ForecastResult(times[latest_idx], current, current,
-                                current, current, observed)
+        observed = obs_idx === latest_idx ? state.dst_current : NaN
+        result = _monitor_current(state, observed)
         push!(state.history, result)
-        return result
+        return state, result
     end
     replay_start >= 2 && times[replay_start - 1] == state.t_current ||
         throw(ArgumentError(
@@ -636,7 +691,7 @@ function _replay_monitor_from_anchor!(state::ForecastState, swd::SolarWindData,
         result = step_forecast!(state, times[j], Vj, Bzj, Byj, nj, Pj)
     end
     result === nothing && error("monitor failed to produce a forecast step")
-    return result
+    return state, result
 end
 
 """
@@ -712,7 +767,7 @@ end
 Print formatted monitoring status to terminal.
 
 The status banner is classified with the same rule the alarm path uses
-(`alarm_config.use_worst_case` selects the 5th percentile or the median, against
+(`alarm_config.use_worst_case` selects the lower band edge or the primary point, against
 `alarm_config.thresholds`), so the displayed severity cannot contradict the alarms
 actually raised for a custom-threshold configuration.
 """
@@ -726,14 +781,13 @@ function print_status(result::ForecastResult,
                       horizon_alarm::Union{Nothing,Alarm}=nothing,
                       anchor_age::Union{Nothing,Period}=nothing,
                       unanchored::Bool=false)
-    dst_class = alarm_config.use_worst_case ? result.dst_ci_05 : result.dst_predicted
+    dst_class = _alarm_value(alarm_config, result)
     severity = classify_severity(dst_class, alarm_config.thresholds)
     status_str = severity == QUIET         ? "QUIET" :
                  severity == MODERATE      ? "MODERATE STORM" :
                  severity == INTENSE       ? "INTENSE STORM" :
                                              "SUPER-INTENSE"
 
-    fc_end = isempty(forecast) ? result : forecast[end]
     fc_hours = length(forecast)
     time_str = Dates.format(result.t, "yyyy-mm-dd HH:MM")
 
@@ -787,7 +841,7 @@ function print_status(result::ForecastResult,
     println("├$(hline)┤")
     # Build each line as a char buffer of exactly BOX_W characters.
     # Column layout (0-indexed positions within the BOX_W content area):
-    #   Label:   pos 0-9    (10 chars: "  Dst*    " or "  90% CI  ")
+    #   Label:   pos 0-9    (10 chars: "  Dst*    " or "  90% band")
     #   Col 1:   pos 10-31  (22 chars for Current value)
     #   Col 2:   pos 32-57  (26 chars for Forecast value)
     function _row(label::String, core::String, operational::String)
@@ -795,11 +849,16 @@ function print_status(result::ForecastResult,
         return _boxline(rpad(buf, BOX_W))
     end
 
-    fc_label = "$(fc_hours)-hr Forecast"
-    println(_row("", "Current", fc_label))
-    println(_row("  Dst*", "$(_fmt(result.dst_predicted)) nT", "$(_fmt(fc_end.dst_predicted)) nT"))
-    println(_row("  90% CI", "[$(_fmt(result.dst_ci_05)),$(_fmt(result.dst_ci_95))]",
-                             "[$(_fmt(fc_end.dst_ci_05)),$(_fmt(fc_end.dst_ci_95))]"))
+    observed = _observed_level(result)
+    band(r) = "[$(_fmt(r.dst_ci_05)),$(_fmt(r.dst_ci_95))]"
+    point(r) = "$(_fmt(r.dst_predicted)) nT"
+    println(_row("", observed ? "Observed" : "Current",
+                 isempty(forecast) ? "" : "$(fc_hours)-hr Forecast"))
+    println(_row("  Dst*", point(result), isempty(forecast) ? "" : point(last(forecast))))
+    if !observed || !isempty(forecast)
+        println(_row("  90% band", observed ? "--" : band(result),
+                     isempty(forecast) ? "" : band(last(forecast))))
+    end
     println(_boxline(""))
     println(_boxline("  Status: $(rpad(status_str, 15)) Trend: $(rpad(bar_str, 8)) ($(fc_hours) hr)"))
     println("├$(hline)┤")
@@ -826,7 +885,7 @@ function print_status(result::ForecastResult,
               horizon_alarm.severity == INTENSE      ? "INTENSE" : "MODERATE"
         println(_boxline("  Fcst alarm: $(lab) by " *
                          "$(Dates.format(horizon_alarm.time, "yyyy-mm-dd HH:MM")) " *
-                         "($(round(horizon_alarm.dst_ci_05, digits=1)) nT)"))
+                         "($(round(_alarm_value(alarm_config, horizon_alarm), digits=1)) nT)"))
     end
     println("└$(hline)┘")
 end

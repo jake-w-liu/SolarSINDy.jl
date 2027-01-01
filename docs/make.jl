@@ -10,7 +10,7 @@ makedocs(
     checkdocs = :exports,
     doctest = true,
     warnonly = false,
-    format = Documenter.HTML(prettyurls=false),
+    format = Documenter.HTML(prettyurls=false, edit_link="main"),
     pages = [
         "Home" => "index.md",
         "Storm Forecaster" => "storm-forecaster.md",

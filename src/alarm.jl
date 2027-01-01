@@ -150,7 +150,7 @@ from being silently swallowed — the exact escalation the alert program exists 
 """
 function check_alarm(config::AlarmConfig, result::ForecastResult,
                      last::AlarmCooldownState)
-    dst_check = config.use_worst_case ? result.dst_ci_05 : result.dst_predicted
+    dst_check = _alarm_value(config, result)
     severity = classify_severity(dst_check, config.thresholds)
 
     severity == QUIET && return (nothing, last)
@@ -170,7 +170,7 @@ function check_alarm(config::AlarmConfig, result::ForecastResult,
         return (nothing, last)
     end
 
-    msg = _alarm_message(severity, result)
+    msg = _alarm_message(config, severity, result)
     alarm = Alarm(result.t, severity, result.dst_predicted, result.dst_ci_05, msg)
 
     config.callback(alarm)
@@ -200,12 +200,12 @@ entries (targets earlier than the current issue time) to bound memory.
 """
 function maybe_fire_horizon_alarm!(config::AlarmConfig, result::ForecastResult,
                                    seen::Dict{DateTime,StormSeverity})
-    dst_check = config.use_worst_case ? result.dst_ci_05 : result.dst_predicted
+    dst_check = _alarm_value(config, result)
     severity = classify_severity(dst_check, config.thresholds)
     severity == QUIET && return nothing
     # Already announced this target hour at an equal-or-greater severity → suppress.
     severity > get(seen, result.t, QUIET) || return nothing
-    msg = _alarm_message(severity, result)
+    msg = _alarm_message(config, severity, result)
     alarm = Alarm(result.t, severity, result.dst_predicted, result.dst_ci_05, msg)
     # Commit the dedup state only after delivery succeeds. If the callback throws
     # (network outage, full disk, etc.), the target remains retryable on the next
@@ -215,12 +215,26 @@ function maybe_fire_horizon_alarm!(config::AlarmConfig, result::ForecastResult,
     return alarm
 end
 
-function _alarm_message(severity::StormSeverity, result::ForecastResult)
+_alarm_value(config::AlarmConfig, row::Union{Alarm,ForecastResult}) =
+    config.use_worst_case ? row.dst_ci_05 : row.dst_predicted
+
+# A hindcast can carry a verifying observation alongside a different
+# prediction. Only label a measured value when it is also the displayed
+# point and the entire collapsed interval.
+_observed_level(r::ForecastResult) = isfinite(r.dst_observed) &&
+    r.dst_observed == r.dst_predicted == r.dst_median == r.dst_ci_05 == r.dst_ci_95
+
+function _alarm_message(config::AlarmConfig, severity::StormSeverity, result::ForecastResult)
     label = severity == SUPERINTENSE ? "SUPER-INTENSE" :
             severity == INTENSE      ? "INTENSE" : "MODERATE"
-    return "[$label STORM] Dst* predicted: $(round(result.dst_predicted, digits=1)) nT " *
-           "[CI: $(round(result.dst_ci_05, digits=1)) to $(round(result.dst_ci_95, digits=1)) nT] " *
-           "at $(Dates.format(result.t, "yyyy-mm-dd HH:MM")) UTC"
+    t = Dates.format(result.t, "yyyy-mm-dd HH:MM")
+    point = round(result.dst_predicted, digits=1)
+    if _observed_level(result)
+        return "[$label STORM] Observed Dst* $point nT at $t UTC"
+    end
+    low, high = round(result.dst_ci_05, digits=1), round(result.dst_ci_95, digits=1)
+    trigger = config.use_worst_case ? "lower edge $low nT, point $point nT" : "point $point nT"
+    return "[$label STORM] Dst* $trigger [90% band $low to $high nT] at $t UTC"
 end
 
 # --- Built-in callbacks ---

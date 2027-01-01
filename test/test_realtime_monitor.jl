@@ -924,6 +924,51 @@ using Sockets
         )
     end
 
+    @testset "status and alerts show the value that crossed the configured threshold" begin
+        t = DateTime(2017, 7, 4)
+        observed = ForecastResult(t, -162., -162., -162., -162., -162.)
+        ahead = ForecastResult(t+Hour(1), -110., -120., -260., -80., NaN)
+        verified = ForecastResult(t, -85., -88., -105., -66., -162.)
+        sent = SolarSINDy.Alarm[]
+        edge = default_alarm_config(callback=a -> push!(sent, a))
+        point = AlarmConfig(edge.thresholds, false, edge.callback, 6)
+        function panel(r, fc, c)
+            mktemp() do path, io
+                alert = SolarSINDy._strongest_crossing(c, fc)
+                redirect_stdout(io) do
+                    SolarSINDy.print_status(r, fc, nothing, 450., -5., 5.;
+                                            alarm_config=c, horizon_alarm=alert)
+                end
+                flush(io)
+                read(path, String)
+            end
+        end
+        display = panel(observed, [ahead], point)
+        nofc = panel(observed, ForecastResult[], edge)
+        @test occursin("Observed", display)
+        @test !occursin(r"\[\s*-162\.0,\s*-162\.0\]", display)
+        @test occursin("(-110.0 nT)", display)
+        @test !occursin("(-260.0 nT)", display)
+        @test occursin("(-260.0 nT)", panel(observed, [ahead], edge))
+        @test !occursin("0-hr Forecast", nofc) && !occursin("90% band", nofc)
+        @test !occursin("Observed", panel(verified, [ahead], edge))
+        @test isempty(sent)
+        SolarSINDy.check_alarm(edge, observed, DateTime(1970))
+        SolarSINDy.check_alarm(edge, verified, DateTime(1970))
+        @test occursin("Observed Dst* -162.0 nT", sent[1].message)
+        @test !occursin("band", sent[1].message)
+        @test occursin("lower edge -105.0 nT, point -85.0 nT", sent[2].message)
+        @test !occursin("Observed", sent[2].message)
+        for (cfg, severity, label) in ((edge, SUPERINTENSE, "lower edge -260.0 nT"),
+                                       (point, INTENSE, "point -110.0 nT"))
+            seen = Dict{DateTime,SolarSINDy.StormSeverity}()
+            SolarSINDy.maybe_fire_horizon_alarm!(cfg, ahead, seen)
+            @test last(sent).severity == severity
+            @test occursin(label, last(sent).message)
+            @test last(sent).message == SolarSINDy._strongest_crossing(cfg, [ahead]).message
+        end
+    end
+
     @testset "NEW-4: print_status flags a stale feed and not a fresh one" begin
         fr = ForecastResult(DateTime(2026, 1, 1, 0), -30.0, -30.0, -45.0, -15.0, NaN)
         forecast = ForecastResult[]
@@ -1469,6 +1514,144 @@ using Sockets
         @test last_alarm_time isa SolarSINDy.AlarmCooldownState
         @test state.t_current == times[nbin]           # advanced through every bin, never wedged
         @test !isempty(fired)                          # deep driving armed a real alarm
+    end
+
+    @testset "a ground observation can arrive after the wind hour" begin
+        lib = build_minimal_library()
+        ξ = [0., -0.1, 0.]
+        times = collect(DateTime(2015, 1, 1):Hour(1):DateTime(2015, 1, 1, 4))
+        init(t, d) = ForecastState(t, d, lib, ξ, repeat(ξ', 5), 1., ForecastResult[])
+        sample(x) = SolarWindData(collect(0.:4.), fill(400., 5), zeros(5), zeros(5),
+                                  fill(5., 5), fill(2., 5), fill(NaN, 5), x)
+        # The final row is outside this poll. Never read its observation.
+        wind = sample([NaN, NaN, -150., NaN, -500.])
+        state = init(times[4], -1.)
+        prior = ForecastResult(times[4], -1., -1., -1., -1., NaN)
+        push!(state.history, prior)
+        sent = SolarSINDy.Alarm[]
+        cfg = default_alarm_config(callback=a -> push!(sent, a))
+        seen = Dict{DateTime,SolarSINDy.StormSeverity}()
+        start = (; result=prior, forecast=[prior], last_alarm=nothing, last_alarm_time=DateTime(1970),
+                 last_horizon_alarm=nothing, last_obs_time=nothing, last_obs_value=nothing)
+        function poll(previous; speed=400.)
+            return SolarSINDy._monitor_cycle!(
+                state, wind, times, 4, speed, 0., 0., 5., 2.;
+                forecast_horizon_hr=2, alarm_config=cfg, history_cap=2,
+                last_result=previous.result, last_forecast=previous.forecast,
+                last_alarm=previous.last_alarm, last_alarm_time=previous.last_alarm_time,
+                last_horizon_alarm=previous.last_horizon_alarm,
+                last_obs_time=previous.last_obs_time, last_obs_value=previous.last_obs_value,
+                horizon_seen=seen)
+        end
+
+        # A middle gap can fail after a successful step. An invalid horizon
+        # can fail after all steps. Neither may alter the committed state.
+        wind.Dst_star[1] = -100.
+        wind.V[2] = NaN
+        @test_throws ArgumentError SolarSINDy._replay_monitor_from_anchor!(state, wind, times, 1, 4)
+        @test (state.t_current, state.dst_current, state.history) == (times[4], -1., [prior])
+        @test_throws ArgumentError poll(start; speed=NaN)
+        @test (state.t_current, state.dst_current, state.history) == (times[4], -1., [prior])
+        @test isempty(sent) && isempty(seen)
+        wind.Dst_star[3] = NaN
+        @test poll(start).forecast === start.forecast  # observation predates the gap
+        wind.V[2] = 400.
+        early = poll(start)
+        @test !early.new_bin && early.last_obs_time == times[1]
+        @test early.result.dst_predicted ≈ -100 * 0.9^3
+        @test [r.t for r in state.history] == times[3:4]
+        @test length(sent) == 3
+
+        wind.Dst_star[3] = -150.
+        late = poll(early)
+        @test !late.new_bin && late.last_obs_time == times[3] && late.last_obs_value == -150.
+        @test state.dst_current ≈ -135.
+        @test late.result.dst_predicted ≈ -135.
+        @test [r.dst_predicted for r in late.forecast] ≈ [-121.5, -109.35]
+        @test length(sent) == 6  # strictly higher tier at all three hours
+        @test poll(late).forecast === late.forecast
+        wind.Dst_star[3] = NaN
+        @test poll(late).forecast === late.forecast  # no retreat to times[1]
+        @test length(sent) == 6 && state.t_current == times[4]
+
+        wind.Dst_star[3] = -10.
+        corrected = poll(late)
+        @test corrected.last_obs_time == times[3] && corrected.last_obs_value == -10.
+        @test corrected.last_alarm === corrected.last_horizon_alarm === nothing
+        @test state.dst_current ≈ -9.
+        wind.Dst_star[4] = -300.
+        present = poll(corrected)
+        @test present.result.dst_observed == present.result.dst_predicted == -300.
+        @test present.last_alarm.severity == SUPERINTENSE
+        @test [r.t for r in state.history] == times[3:4]
+        @test poll(present).forecast === present.forecast
+        @test length(sent) == 9
+    end
+
+    @testset "warm-up, same-time revisions and first issuance logging" begin
+        lib = build_minimal_library()
+        ξ = [0., -0.1, 0.]
+        init(t, d) = ForecastState(t, d, lib, ξ, repeat(ξ', 5), 1., ForecastResult[])
+        times = collect(DateTime(2015, 1, 1):Hour(1):DateTime(2015, 1, 1, 3))
+        sample(x) = SolarWindData(collect(0.:3.), fill(400., 4), zeros(4), zeros(4),
+                                  fill(5., 4), fill(2., 4), fill(NaN, 4), [-10., NaN, NaN, x])
+        state, r, obs = SolarSINDy._warmup_and_init_monitor(init, sample(-155.), times; history_cap=3)
+        @test r.dst_predicted == r.dst_observed == state.dst_current == -155.
+        @test r.dst_ci_05 == r.dst_ci_95 == r.dst_median == -155.
+        @test r.t == obs == last(times)
+        @test last(state.history).dst_predicted ≈ -10 * 0.9^3
+        sent = SolarSINDy.Alarm[]
+        cfg = default_alarm_config(callback=a -> push!(sent, a))
+        levels = [0., -155., -155., -350., -350.]
+        n = Ref(0)
+        function fetch_wind(; kwargs...)
+            n[] += 1
+            return sample(levels[n[]]), times, times[end], times[end]
+        end
+        mktempdir() do tmp
+            path = joinpath(tmp, "monitor.log")
+            SolarSINDy._run_monitor(init; alarm_config=cfg, fetch_wind, clock=() -> times[end]+Hour(1),
+                                    fetch_dst=() -> (DateTime[], Float64[]), max_cycles=length(levels),
+                                    display=false, forecast_horizon_hr=0, pause=x -> nothing, log_file=path)
+            @test n[] == length(levels)
+            @test readlines(path) == ["2015-01-01 03:00,0.0,0.0,0.0"]
+            @test [a.dst_predicted for a in sent] == [-155., -350.]
+            @test all(a -> a.time == times[4], sent)
+        end
+    end
+
+    @testset "revised wind changes the horizon at fixed model time" begin
+        times = collect(DateTime(2015, 1, 1):Hour(1):DateTime(2015, 1, 1, 3))
+        lib = build_minimal_library()
+        ξ = [0., 0., -0.01]  # one-step change = -0.01 V Bs
+        init(t, d) = ForecastState(t, d, lib, ξ, repeat(ξ', 5), 1., ForecastResult[])
+        sent = SolarSINDy.Alarm[]
+        cfg = default_alarm_config(callback=a -> push!(sent, a))
+        base = times[end] + Minute(59)
+        # Bz, arrival coverage and raw L1 measurement relative to base.
+        # Ignore the earlier coverage. Permit a later arrival measured at
+        # L1 before the previous parcel. Equal times can also be revised.
+        cases = [(0., 0, -40), (-40., -10, -50), (-15., 0, -40), (-15., 0, -40),
+                 (-30., 1, -42), (-30., 1, -42), (0., 1, -42)]
+        n = Ref(0)
+        function feed(; kwargs...)
+            n[] += 1
+            bz, arrival, measured = cases[n[]]
+            wind = SolarWindData(collect(0.:3.), fill(400., 4), [0., 0., 0., bz], zeros(4),
+                                 fill(5., 4), fill(2., 4), zeros(4), zeros(4))
+            return wind, times, base + Minute(arrival), base + Minute(measured)
+        end
+        mktempdir() do tmp
+            path = joinpath(tmp, "monitor.log")
+            SolarSINDy._run_monitor(init; clock=() -> base + Minute(5), alarm_config=cfg,
+                                    fetch_wind=feed, fetch_dst=() -> (DateTime[], Float64[]),
+                                    max_cycles=length(cases), display=false, forecast_horizon_hr=1,
+                                    pause=x -> nothing, log_file=path)
+            @test n[] == length(cases)
+            @test readlines(path) == ["2015-01-01 03:00,0.0,0.0,0.0"]
+            @test [a.dst_predicted for a in sent] == [-60., -120.]
+            @test all(a -> a.time == times[end] + Hour(1), sent)
+        end
     end
 
     @testset "a warmed state is evaluated at once and a failed alarm stays due" begin
