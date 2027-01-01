@@ -19,7 +19,7 @@ R.warning_checks(io,d::FullExample,c,odds) = d.warnings[]
 module NonfiniteUpper
 using Printf
 using Statistics: mean
-import ..StormResearch: normal_z, PROBS, STREAMS
+import ..StormResearch: calibration_score, PROBS, STREAMS
 # A nonfinite bootstrap endpoint must fail a point comparison.
 quantile(sample,p) = NaN
 include(joinpath(@__DIR__,"..","..","native","full_hours.jl"))
@@ -50,6 +50,7 @@ end
     d.point[1,:] .= 10.
     @test check().c2>0
     d.point[1,:] = y
+    @test NonfiniteUpper.ZSCORE == R.ZSCORE
     @test NonfiniteUpper.point_checks(devnull,1,y,y,grid[:,:,1],["all"=>trues(n)],t)>0
     d.warnings[] = 1
     @test check().c3==1

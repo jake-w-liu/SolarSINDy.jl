@@ -51,10 +51,10 @@ function dst_columns(page::ReceiptPage)
     return data.hours,data.values
 end
 
-function continuing_cache(cache,origin,issue,names,pages)
+function continuing_cache(cache,origin,issue,names,pages; adaptive=false)
     isnothing(cache) && return nothing
     issue>=cache.issued || throw(ArgumentError("cannot replay backwards with a later cache"))
-    cache.wind.through>=origin || return nothing
+    (adaptive ? cache.issued : cache.wind.through)>=origin || return nothing
     # Old files can expire as the origin moves forward. New files can
     # arrive after the last issue. Compare all names in the overlap.
     same_day = cache.wind.origin==origin
@@ -70,11 +70,12 @@ function continuing_cache(cache,origin,issue,names,pages)
     end
     actual = count(p->p.received<=cache.issued,pages)
     if matched!=expected || matched!=actual
+        adaptive && throw(ArgumentError("previous receipt set changed, rebuild the range replay"))
         same_day && throw(ArgumentError("previous receipt set changed, replay from the beginning of the day"))
         return nothing
     end
     # An identical filename in another archive does not verify its bytes.
-    return same_source ? cache : nothing
+    return same_source && cache.wind.through>=origin ? cache : nothing
 end
 
 # Every eligible minute ends by receipt. No measurement still in the
@@ -272,9 +273,15 @@ file set for an issue. No file is written and no network request is made.
 """
 function forecast_receipts(config::SnapshotModel,dir,issued;
                            cache::Union{Nothing,ReceiptCache}=nothing, expected_sha256=nothing)
+    step = receipt_snapshot(config,dir,issued,cache,expected_sha256)
+    result = merge(forecast_snapshot(config,step.snapshot),(receipts=step.receipts,))
+    return (;result, cache=step.cache)
+end
+
+function receipt_snapshot(config,dir,issued,cache,expected_sha256; adaptive=false)
     previous_files = isnothing(cache) ? nothing : cache.files
     (;origin,issue,names,pages,receipts) = receipt_index(dir,issued,expected_sha256; previous=previous_files)
-    cache = continuing_cache(cache,origin,issue,names,pages)
+    cache = continuing_cache(cache,origin,issue,names,pages; adaptive)
     # The clock of each product stays separate. Dst uses a page-dependent
     # maturity check. The wind uses the lagged five-minute measurement gate.
     known = S.known_at(minutes(issue,origin))
@@ -311,7 +318,6 @@ function forecast_receipts(config::SnapshotModel,dir,issued;
     dst = advance_dst(cache,origin)
     append_quicklook!(dst,ground,origin,issue)
     snapshot = assemble_snapshot(config,(wind=recent,),origin,issue,dst,(),wind)
-    result = merge(forecast_snapshot(config,snapshot),(;receipts))
     files = Dict{String,ReceiptPage}(zip(names,pages))
-    return (;result,cache=ReceiptCache(issue,receipts.sha256,wind,dst,daily,files,pending))
+    return (;snapshot,receipts,cache=ReceiptCache(issue,receipts.sha256,wind,dst,daily,files,pending))
 end

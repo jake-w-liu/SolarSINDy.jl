@@ -143,11 +143,13 @@ automatic notifications. A withheld result has no predictions. Probabilities
 refer to Dst at or below each listed level. For the minimum, the reported
 chance lies between the largest hourly probability and the sum of all seven.
 """
-function forecast_snapshot(config::SnapshotModel, s::Snapshot)
+forecast_snapshot(config::SnapshotModel, s::Snapshot) = predict_snapshot(config,s,ones(S.TARGET_COUNT))
+
+function predict_snapshot(config::SnapshotModel, s::Snapshot, widths)
     config.parameters_sha256 == s.parameters_sha256 || throw(ArgumentError("station parameters changed"))
     model = config.model
     issued = s.history.origin + Minute(s.minute)
-    f = S.forecast_if_current(model,s.history,s.minute; known=s.known,
+    f = S.forecast_if_current(model,s.history,s.minute; known=s.known, widths,
                               estimated_dst=!isnothing(s.level_station))
     method = isempty(model.corrections) ? "equation" : "fitted"
     digests = Digests((config.model_sha256,config.parameters_sha256))

@@ -7,7 +7,7 @@ const USAGE = """
 Usage
   julia --project=. examples/storm_receipts.jl capture DIR mag|plasma|dst
   julia --project=. examples/storm_receipts.jl forecast DIR UTC [SHA256]
-  julia --project=. examples/storm_receipts.jl replay DIR < issues.txt
+  julia --project=. examples/storm_receipts.jl replay DIR [--adaptive] < issues.txt
 
 DIR must already exist. Capture makes one request and never issues a
 forecast. The offline forecast reads the available responses through UTC,
@@ -17,6 +17,11 @@ reads one UTC time with an optional hash per line in chronological order
 and writes one JSON object per issue. Only wind and hourly Dst are
 collected. Exit 2 means at least one issue was withheld. Exit 1 means
 an error and ends the stream before the failed issue.
+
+With --adaptive, update intervals from mature hourly Dst in the same
+receipt stream. A third field after UTC and receipt hash may pin the
+cumulative replay hash. To resume after a restart, replay the same
+issue list and hashes from its first line before appending new issues.
 """
 
 function execute(args; input=stdin, output=stdout, capture=capture_receipt)
@@ -37,15 +42,23 @@ function execute(args; input=stdin, output=stdout, capture=capture_receipt)
         println(output,JSON.json(merge(result,(receipts=req.receipts,))))
         return result.status=="issued" ? 0 : 2
     end
-    if length(args)==2 && args[1]=="replay"
+    adaptive = length(args)==3 && args[3]=="--adaptive"
+    if (length(args)==2 || adaptive) && args[1]=="replay"
         model = load_snapshot_model(;stations=nothing)
+        state = adaptive ? RangeReplay(model) : nothing
         cache = nothing
         code = 0
         for line in eachline(input)
             row = split(line)
-            length(row) in (1,2) || throw(ArgumentError("expected UTC and optional receipt hash"))
-            expected = length(row)==2 ? row[2] : nothing
-            step = forecast_receipts(model,args[2],row[1];cache,expected_sha256=expected)
+            1<=length(row)<=(adaptive ? 3 : 2) || throw(ArgumentError("expected UTC and optional hashes"))
+            expected = length(row)>=2 ? row[2] : nothing
+            if adaptive
+                chain = length(row)==3 ? row[3] : nothing
+                step = forecast_receipts(state,args[2],row[1];expected_sha256=expected,expected_replay_sha256=chain)
+                state = step.replay
+            else
+                step = forecast_receipts(model,args[2],row[1];cache,expected_sha256=expected)
+            end
             println(output,JSON.json(step.result))
             flush(output)
             cache = step.cache

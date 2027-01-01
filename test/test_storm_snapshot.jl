@@ -712,6 +712,7 @@ end
 
 include("storm_receipts.jl")
 include("receipt_replay.jl")
+include("range_replay.jl")
 include("receipt_transport.jl")
 include("ace_positions.jl")
 end

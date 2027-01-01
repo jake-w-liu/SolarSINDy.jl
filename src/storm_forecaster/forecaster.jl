@@ -223,7 +223,7 @@ end
 Size of the error to expect [nT]; the ranges are learned in units of it, so that they grow with storms beyond the learned ones. It
 contains the forecast hour, the standard deviations `spread` and `last_spread` of the runs with drawn winds for this target and for
 the seventh hour, the change from the present `level` to the mean `run`, and the depth of the run. Both are counted from the zero level.
-The factors come from the errors in the training years (`research/size_of_errors.py`). Without drawn winds the spreads are NaN and count as zero.
+The factors come from the errors in the training years (`research/storm_forecaster/diagnostics/size_of_errors.jl`). Without drawn winds the spreads are NaN and count as zero.
 """
 @inline function storm_size(target::Int, level::Float64, run::Float64, spread::Float64, last_spread::Float64)
     a = isfinite(spread) ? 1.3 * spread : 0.0; b = isfinite(last_spread) ? 0.45 * last_spread : 0.0
@@ -241,7 +241,7 @@ function unlearned_level_error(known::KnownUntil)
     return sqrt(max(sd^2 - LEVEL_ERROR_LEARNED_NT^2, 0.0))
 end
 
-# standard error that an old or missing start value adds to the equations alone (training years, research/fallback_errors.py)
+# standard error that an old or missing start value adds to the equations alone (training years, research/storm_forecaster/native/fallback.jl)
 const OLD_LEVEL_NT, OLD_LEVEL_HOURS, UNSEEN_WIND_NT, NO_LEVEL_NT = 4.2, 3.0, 1.6, 8.0
 "The same for a start value that is `hours` hours old, when the wind of `unseen` of these hours is not known either. Only the ranges without trees need it, the trained ones see the ages of the data."
 old_level_error(hours::Real, unseen::Real) = hypot(OLD_LEVEL_NT * sqrt(1 - exp(-hours / OLD_LEVEL_HOURS)), UNSEEN_WIND_NT * unseen)

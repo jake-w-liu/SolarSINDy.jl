@@ -10,7 +10,7 @@ import ..StormForecaster as S
 import ..DstNow as D
 
 export SnapshotModel, load_snapshot_model, prepare_wind_cache, prepare_snapshot, forecast_snapshot
-export capture_receipt, receipt_request, forecast_receipts
+export capture_receipt, receipt_request, forecast_receipts, RangeReplay
 
 const DEPLOY = normpath(joinpath(@__DIR__, "..", "..", "deploy"))
 const DEFAULT_STORM = joinpath(DEPLOY, "storm_forecaster")
@@ -81,6 +81,7 @@ include("ground.jl")
 include("forecast.jl")
 include("receipts.jl")
 include("receipt_replay.jl")
+include("range_replay.jl")
 
 # The command and embedding applications use the same JSON path. Keep
 # serialization here so the package can compile the success and withheld

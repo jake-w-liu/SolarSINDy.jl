@@ -22,12 +22,15 @@ The [storm forecaster guide](research/storm_forecaster/README.md) covers raw win
 training, packaging and historical evaluation. New runs fit and export the trees in Julia.
 The reference trainer is available with `STORM_TREE_ENGINE=lightgbm` for historical comparisons.
 Both use the same Julia forecast reader. No Python installation is required.
-To run one offline forecast, save the [example packet](docs/src/storm-forecaster.md#forecast-from-a-packet-of-observations)
+To run one offline forecast, save the [example packet](docs/src/storm-receipts.md#forecast-from-a-packet-of-observations)
 as `snapshot.json` and run `julia --project=. examples/storm_snapshot.jl snapshot.json`.
 Use `--stream -` to process one JSON packet per line from standard input.
 The reader checks observation and receipt times. It can use hourly ACE
 positions received by the start of each field hour. An exit code of 2
 means at least one forecast was withheld. Invalid input exits with code 1.
+
+The [replay guide](docs/src/storm-receipts.md) shows how to capture NOAA responses,
+reconstruct an issue offline and test range updates with delayed observations.
 
 The seven-hour model remains experimental. It still loses some outage comparisons.
 

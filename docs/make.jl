@@ -14,6 +14,7 @@ makedocs(
     pages = [
         "Home" => "index.md",
         "Storm Forecaster" => "storm-forecaster.md",
+        "Recorded Observations" => "storm-receipts.md",
         "Present Storm Level" => "present-storm-level.md",
         "Storm Odds of Coronal Mass Ejections" => "cme-storm-odds.md",
         "Rate of Change of the Ground Field" => "ground-rates.md",
