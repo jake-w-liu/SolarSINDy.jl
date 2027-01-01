@@ -157,3 +157,39 @@ using Statistics
         @test !ispath(joinpath(root, "$(prefix)_wilcoxon.csv"))
     end
 end
+
+@testset "Whole-storm effects before rounding" begin
+    table875(v)=[(;storm_id=i,rmse=x) for (i,x) in enumerate(v)]
+    stats875(x,y)=paired_storm_statistics(table875(x),table875(y);seed=875,draws=128)
+    A=Int64(1)<<60
+    a=stats875([A+1],[A])
+    @test a.mean_rmse_difference==1.
+    @test only(a.pair_records).model_rmse_nt==A+1
+    @test only(a.pair_records).reference_rmse_nt==A
+    @test only(a.pair_records).rmse_difference_nt==1.
+    @test a.mean_relative_difference==2.0^-60
+    @test a.wilcoxon.n==1
+    @test all(x->x.mean_rmse_difference_nt==1.,a.bootstrap_records)
+    b=stats875([A+1,1],[1,A+2])
+    @test b.mean_rmse_difference==-0.5
+    @test b.wilcoxon.w==1.0
+    # These thirds differ by the same amount with opposite signs.
+    # Converting the endpoints before subtraction can split the tie.
+    thirds=stats875([A+1,A+2].//3,[A,A+3].//3)
+    @test thirds.wilcoxon.w==1.5
+    @test thirds.mean_rmse_difference==0.
+    @test thirds.pair_records[1].rmse_difference_nt==1/3
+    @test thirds.pair_records[2].rmse_difference_nt==-1/3
+    @test count(x->x.mean_rmse_difference_nt==-.5,b.bootstrap_records)>0
+    x=[2.,1.,1.];y=[1.,prevfloat(1.),2.]
+    c=stats875(x,y)
+    @test c.mean_rmse_difference==eps(.5)/3
+    rng=MersenneTwister(875)
+    oracle=[Float64(sum(BigFloat(x[i])-BigFloat(y[i]) for i in (rand(rng,1:3) for _ in 1:3))/3) for _ in 1:128]
+    @test [r.mean_rmse_difference_nt for r in c.bootstrap_records]==oracle
+    @test_throws ArgumentError stats875([big"-1e-900"],[1])
+    @test_throws ArgumentError stats875([big"1e-900"],[1])
+    @test_throws ArgumentError holm_adjust([big"1e-900",big"0.2"])
+    h=holm_adjust([A//(2A),(A-1)//(2A)])
+    @test [r.holm_rank for r in h]==[2,1]
+end

@@ -4,7 +4,7 @@ _performance_rows(rows::AbstractDataFrame) = eachrow(rows)
 _performance_rows(rows) = rows
 
 function _rmse_by_storm(rows, storm_id, rmse_value, label; positive::Bool)
-    values = Dict{String,Float64}()
+    values = Dict{String,Real}()
     for row in _performance_rows(rows)
         raw_id = storm_id(row)
         (raw_id === missing || raw_id === nothing ||
@@ -18,7 +18,7 @@ function _rmse_by_storm(rows, storm_id, rmse_value, label; positive::Bool)
         raw_rmse isa Real && !(raw_rmse isa Bool) && isfinite(raw_rmse) ||
             throw(ArgumentError("$label RMSE for storm $id must be finite"))
         value = Float64(raw_rmse)
-        isfinite(value) || throw(ArgumentError(
+        isfinite(value) && !(iszero(value) && !iszero(raw_rmse)) || throw(ArgumentError(
             "$label RMSE for storm $id is outside the supported Float64 range"
         ))
         if positive
@@ -28,52 +28,67 @@ function _rmse_by_storm(rows, storm_id, rmse_value, label; positive::Bool)
         else
             value >= 0 || throw(ArgumentError("$label RMSE for storm $id must be nonnegative"))
         end
-        values[id] = value
+        values[id] = raw_rmse
     end
     isempty(values) && throw(ArgumentError("$label contains no storms"))
     return values
 end
 
-function _bootstrap_effects(rmse_differences, relative_differences, draws, seed)
-    rng = MersenneTwister(seed)
-    n = length(rmse_differences)
-    rmse_means = Vector{Float64}(undef, draws)
-    relative_means = similar(rmse_means)
-    rmse_scale = maximum(abs, rmse_differences)
-    relative_scale = maximum(abs, relative_differences)
-    # Preserve the former direct-sum path exactly whenever its worst-case sum is
-    # representable. Extreme-but-finite effects use scaled accumulation instead.
-    direct_rmse = rmse_scale == 0.0 || rmse_scale <= floatmax(Float64) / n
-    direct_relative = relative_scale == 0.0 || relative_scale <= floatmax(Float64) / n
-    for draw in 1:draws
-        rmse_sum = 0.0
-        relative_sum = 0.0
-        for _ in 1:n
-            index = rand(rng, 1:n)
-            rmse_sum += direct_rmse ? rmse_differences[index] :
-                        rmse_differences[index] / rmse_scale
-            relative_sum += direct_relative ? relative_differences[index] :
-                            relative_differences[index] / relative_scale
-        end
-        isfinite(rmse_sum) && isfinite(relative_sum) ||
-            throw(ArgumentError("bootstrap effect sum overflowed"))
-        rmse_means[draw] = direct_rmse ? rmse_sum / n :
-                           rmse_scale * clamp(rmse_sum / n, -1.0, 1.0)
-        relative_means[draw] = direct_relative ? relative_sum / n :
-                               relative_scale * clamp(relative_sum / n, -1.0, 1.0)
-        isfinite(rmse_means[draw]) && isfinite(relative_means[draw]) ||
-            throw(ArgumentError("bootstrap effect mean overflowed"))
-    end
-    return rmse_means, relative_means
+function _performance_float(value)
+    x = Float64(value)
+    isfinite(x) && !(iszero(x) && !iszero(value)) ||
+        throw(ArgumentError("nonzero performance value outside supported Float64 range"))
+    return x
 end
 
-function _performance_mean(values::Vector{Float64})
-    scale = maximum(abs, values)
-    if scale == 0.0 || scale <= floatmax(Float64) / length(values)
-        return mean(values)
+# The signed-rank test needs the actual differences, even when two of
+# their Float64 magnitudes coincide. Convert only after pairing by id.
+function _paired_effects(model, reference, ids)
+    baseline = [_metric_exact(reference[id]) for id in ids]
+    delta = [_metric_exact(model[id]) - baseline[i] for (i, id) in enumerate(ids)]
+    relative = delta ./ baseline
+    effect(q) = (;exact=q, value=_performance_float.(q))
+    return effect(delta), effect(relative)
+end
+
+function _performance_mean(effects, indices)
+    n = length(indices)
+    total = tail = magnitude = 0.0
+    for i in indices
+        x = effects.value[i]
+        updated = total + x
+        # Compensate small addends lost from a running storm mean.
+        tail += abs(total) >= abs(x) ? (total - updated) + x : (x - updated) + total
+        total = updated
+        magnitude = max(magnitude, abs(x))
     end
-    normalized = sum(value -> value / scale, values) / length(values)
-    return scale * clamp(normalized, -1.0, 1.0)
+    iszero(magnitude) && return 0.0
+    # A large ratio of input size to net effect means rounding the pairs
+    # could change the sign. Resolve such draws on the original sample,
+    # as well as sums outside Float64 and tiny means near underflow.
+    if !isfinite(total) || !isfinite(tail) ||
+            abs(total) <= sqrt(eps(Float64)) * magnitude * n ||
+            magnitude < n * floatmin(Float64)
+        return _performance_float(sum(effects.exact[i] for i in indices) / n)
+    end
+    q = total / n
+    return q + (fma(-q, Float64(n), total) + tail) / n
+end
+
+function _bootstrap_effects(absolute, relative, draws, seed)
+    rng = MersenneTwister(seed)
+    n = length(absolute.value)
+    sample = Vector{Int}(undef, n)
+    rmse_means = Vector{Float64}(undef, draws)
+    relative_means = similar(rmse_means)
+    for draw in 1:draws
+        for i in eachindex(sample)
+            sample[i] = rand(rng, 1:n)
+        end
+        rmse_means[draw] = _performance_mean(absolute, sample)
+        relative_means[draw] = _performance_mean(relative, sample)
+    end
+    return rmse_means, relative_means
 end
 
 """
@@ -85,6 +100,8 @@ Compute paired whole-storm model-versus-reference statistics. Rows are paired by
 unique storm identifier, never by row position. The signed absolute-scale effect
 is `model RMSE - reference RMSE`; the per-storm relative effect is that difference
 divided by reference RMSE. Negative effects therefore favor the model.
+The paired rows preserve the supplied RMSE values. Effects and adjusted
+scores are reported as Float64 after resolving differences and ranks.
 
 The returned estimates are unweighted storm means. Their intervals are percentile
 intervals from `draws` paired, whole-storm bootstrap samples of size `n` with
@@ -124,27 +141,24 @@ function paired_storm_statistics(model_rows, reference_rows;
     end
 
     ids = sort!(collect(model_ids))
-    rmse_differences = [model[id] - reference[id] for id in ids]
-    relative_differences = [rmse_differences[i] / reference[id] for (i, id) in enumerate(ids)]
-    all(isfinite, rmse_differences) && all(isfinite, relative_differences) ||
-        throw(ArgumentError("paired RMSE effects must be finite"))
-    rmse_estimate = _performance_mean(rmse_differences)
-    relative_estimate = _performance_mean(relative_differences)
+    absolute, relative = _paired_effects(model, reference, ids)
+    rmse_estimate = _performance_mean(absolute, eachindex(ids))
+    relative_estimate = _performance_mean(relative, eachindex(ids))
     isfinite(rmse_estimate) && isfinite(relative_estimate) ||
         throw(ArgumentError("mean paired RMSE effects must be finite"))
     rmse_bootstrap, relative_bootstrap =
-        _bootstrap_effects(rmse_differences, relative_differences, n_draws, rng_seed)
+        _bootstrap_effects(absolute, relative, n_draws, rng_seed)
     tail = (1 - interval_coverage) / 2
     rmse_interval = quantile(rmse_bootstrap, [tail, 1 - tail])
     relative_interval = quantile(relative_bootstrap, [tail, 1 - tail])
-    wilcoxon = wilcoxon_signed_rank_p(rmse_differences)
+    wilcoxon = wilcoxon_signed_rank_p(absolute.exact)
 
     pair_records = [(
         storm_id = id,
         model_rmse_nt = model[id],
         reference_rmse_nt = reference[id],
-        rmse_difference_nt = rmse_differences[i],
-        relative_difference_fraction = relative_differences[i],
+        rmse_difference_nt = absolute.value[i],
+        relative_difference_fraction = relative.value[i],
     ) for (i, id) in enumerate(ids)]
     bootstrap_records = [(
         draw = draw,
@@ -220,15 +234,16 @@ function holm_adjust(p_values::AbstractVector; labels=nothing)
     all(name -> !isempty(strip(name)), names) ||
         throw(ArgumentError("Holm labels must not be empty"))
 
-    raw = Float64.(p_values)
-    order = sortperm(eachindex(raw); by=index -> (raw[index], index))
+    raw = [_performance_float(x) for x in p_values]
+    exact = [_metric_exact(x) for x in p_values]
+    order = sortperm(exact)
     adjusted = similar(raw)
     ranks = Vector{Int}(undef, length(raw))
-    running = 0.0
+    running = zero(Rational{BigInt})
     family_size = length(raw)
     for (rank, index) in enumerate(order)
-        running = max(running, (family_size - rank + 1) * raw[index])
-        adjusted[index] = min(running, 1.0)
+        running = max(running, (family_size - rank + 1) * exact[index])
+        adjusted[index] = Float64(min(running, 1))
         ranks[index] = rank
     end
     return [(
