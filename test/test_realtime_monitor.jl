@@ -291,6 +291,31 @@ using Sockets
         bad[2] = merge(bad[2],(bz_gsm=5.,))
         @test nrow(readm(bad)) == 10
         @test_throws ArgumentError fetch_realtime_solar_wind(; hours=1,plasma,mag=readm(bad))
+
+        # The same physical zero can be encoded with either sign. One
+        # genuine disagreement must still remove the entire minute.
+        clocks = [t+Minute(i) for i in 0:9]
+        push!(clocks,t+Hour(1))
+        zero_mag = m.(clocks)
+        zero_plasma = [merge(p(u),(;proton_density=0.)) for u in clocks]
+        negative_mag = merge(first(zero_mag),(;bx_gsm=-0.))
+        negative_plasma = merge(first(zero_plasma),(;proton_density=-0.))
+        for order in (identity,reverse)
+            f = readm(order([zero_mag;negative_mag]))
+            w = readp(order([zero_plasma;negative_plasma]))
+            @test f.time_tag == w.time_tag == clocks
+            @test isequal(first(f.bx_gsm),0.) && isequal(first(w.density),0.)
+            data = first(fetch_realtime_solar_wind(; hours=1,plasma=w,mag=f))
+            @test only(data.Bz)== -5. && iszero(only(data.Pdyn))
+            changed = merge(negative_mag,(;by_gsm=1.01))
+            @test readm(order([zero_mag;negative_mag;changed])).time_tag == clocks[2:end]
+        end
+        same = readm(zero_mag)
+        item = same[[1],:]
+        item.bx_gsm[1] = -0.
+        wire = vcat(item,same)
+        @test isequal(SolarSINDy._ordered_measurements(wire),same)
+        @test signbit(first(wire.bx_gsm))
     end
 
     @testset "HTTP success with unusable measurements still retries" begin

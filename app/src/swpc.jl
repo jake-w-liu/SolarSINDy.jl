@@ -139,7 +139,8 @@ function _rtsw_field(obj, key::Symbol)
     obj === nothing && return nothing
     try
         haskey(obj, key) || return nothing
-        return jnum(_pf(obj[key]))
+        value = jnum(_pf(obj[key]))
+        return value !== nothing && iszero(value) ? 0.0 : value
     catch e
         e isa InterruptException && rethrow()
         return nothing
@@ -176,6 +177,15 @@ function _rtsw_field_usable(row)
     b = _bounded_reading(get(row,:bt,nothing), FIELD_MAGNITUDE_RANGE...)
     any(isnothing,(bx,by,bz,b)) && return false
     return field_vector_ok(bx,by,bz,b)
+end
+
+# Use the same spacecraft identity as the multi-sensor forecast. An
+# unnamed product can still carry a valid single-source measurement.
+function _rtsw_name(obj)
+    value = get(obj, :source, nothing)
+    isnothing(value) && return nothing
+    name = uppercase(strip(value))
+    return isempty(name) ? nothing : name
 end
 
 # Report the provider's flag only when it is explicit. An omitted
@@ -228,14 +238,17 @@ function _rtsw_latest(arr, reqkeys::Vector{Symbol};
         ok || continue
         source = get(obj, :source, nothing)
         (source === nothing || source isa AbstractString) || continue
-        key = (floor(t, Minute), isnothing(source) ? "" : String(source))
+        key = (floor(t, Minute), something(_rtsw_name(obj), ""))
         j, time = get!(seen, key, (i,t))
         (j == i || j == 0) && continue
         prior = arr[j]
         if _rtsw_active(prior) != _rtsw_active(obj) ||
            any(k -> _rtsw_field(prior, k) != _rtsw_field(obj, k), reqkeys)
             seen[key] = (0,time)
-        elseif t < time
+        elseif t < time || (t == time && isnothing(_primary_flag(prior)) &&
+                            !isnothing(_primary_flag(obj)))
+            # Prefer explicit status only when the clock and measurements
+            # agree. A later copy must never advance the measurement.
             seen[key] = (i,t)
         end
     end
@@ -268,7 +281,7 @@ function swpc_solar_wind(; fetch_product=_swpc_get, reference::Union{Nothing,Dat
         sw[:bz_gsm_nt]    = _rtsw_field(magrow, :bz_gsm)
         sw[:bt_nt]        = _rtsw_field(magrow, :bt)
         sw[:mag_time_utc] = jdt(_swpc_dt(magrow[:time_tag]))
-        sw[:mag_source]   = haskey(magrow, :source) && magrow[:source] !== nothing ? String(magrow[:source]) : nothing
+        sw[:mag_source]   = _rtsw_name(magrow)
         sw[:mag_active]   = _primary_flag(magrow)
         sw[:available]    = true
     end
@@ -282,7 +295,7 @@ function swpc_solar_wind(; fetch_product=_swpc_get, reference::Union{Nothing,Dat
         sw[:speed_kms]       = _rtsw_field(plsrow, :proton_speed)
         sw[:density_cm3]     = _rtsw_field(plsrow, :proton_density)
         sw[:plasma_time_utc] = jdt(_swpc_dt(plsrow[:time_tag]))
-        sw[:plasma_source]   = haskey(plsrow, :source) && plsrow[:source] !== nothing ? String(plsrow[:source]) : nothing
+        sw[:plasma_source]   = _rtsw_name(plsrow)
     end
     return sw
 end

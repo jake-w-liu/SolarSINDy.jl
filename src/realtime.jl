@@ -242,10 +242,27 @@ function _ordered_measurements(data::DataFrame; rtsw::Bool=false)
     keep = trues(length(times))
     columns = filter(!=(:time_tag), propertynames(rows))
     first = 1
+    copied = false
     for i in 2:length(times)
         if slot(times[i]) == slot(times[first])
             keep[i] = false
-            all(c -> isequal(rows[first,c],rows[i,c]), columns) || (keep[first] = false)
+            keep[first] || continue
+            for c in columns
+                x, y = rows[first,c], rows[i,c]
+                isequal(x,y) && continue
+                if x isa Real && y isa Real && iszero(x) && iszero(y)
+                    # A rounded zero can be signed on the wire. Resolve
+                    # it deterministically without changing caller data.
+                    if !copied
+                        rows = copy(rows)
+                        copied = true
+                    end
+                    rows[first,c] = zero(x)
+                else
+                    keep[first] = false
+                    break
+                end
+            end
         else
             first = i
         end

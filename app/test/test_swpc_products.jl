@@ -33,6 +33,58 @@
     @test pick([changed,row(t;source="B",primary=false)]) == changed
 end
 
+@testset "RTSW minute conflicts and repeated source flags" begin
+    t = DateTime(2015,4,2,3)
+    stamp = jdt(t)
+    field = (;time_tag=stamp, source="IMAP", bt=12., bz_gsm=-7.)
+    plasma = (;time_tag=stamp, source="ACE", proton_speed=485., proton_density=3.)
+    function summary(m, p)
+        download(path; kwargs...) = occursin("_mag_", path) ? m : p
+        swpc_solar_wind(; fetch_product=download, reference=t)
+    end
+    # The same spacecraft can appear in a new and a historical spelling.
+    bad_m = merge(field,(;source=" imap ",bz_gsm=2.))
+    bad_p = merge(plasma,(;source="ace",proton_speed=610.))
+    backup = merge(field,(;time_tag=jdt(t-Minute(1)),source="A",active=false))
+    for order in (identity,reverse)
+        m = order([field,bad_m])
+        p = order([plasma,bad_p])
+        @test !summary(m,p)[:available]
+        old = summary([m;backup],p)
+        @test old[:mag_source]=="A" && !haskey(old,:plasma_source)
+        @test summary([field],p)[:mag_source]=="IMAP"
+        @test summary(m,[plasma])[:plasma_source]=="ACE"
+    end
+
+    # If the same measurement has an explicit designation in one copy,
+    # prefer that flag at the same timestamp. Keep the earliest time.
+    for flag in (true,false)
+        m = merge(field,(;active=flag))
+        p = merge(plasma,(;active=flag))
+        a = merge(field,(;source="imap "))
+        b = merge(plasma,(;source="Ace"))
+        if !flag
+            a = merge(a,(;active=nothing))
+            b = merge(b,(;active="unknown"))
+        end
+        for order in (identity,reverse)
+            result = summary(order(Any[a,m]),order(Any[b,p]))
+            @test result[:mag_active]===flag && result[:plasma_active]===flag
+            @test result[:mag_source]=="IMAP" && result[:plasma_source]=="ACE"
+            prior = merge(a,(;time_tag=jdt(t-Second(1))))
+            # Earlier and later timestamps inside one minute.
+            later = merge(m,(;time_tag=jdt(t+Second(2))))
+            earlier = summary(order(Any[a,later]),Any[])
+            @test earlier[:mag_time_utc]==stamp && earlier[:mag_active]===nothing
+            @test summary(order(Any[prior,m]),Any[])[:mag_time_utc]==stamp
+        end
+    end
+    # A sign on zero cannot make the wire-format result order dependent.
+    a = merge(field,(;bz_gsm=0.))
+    b = merge(field,(;bz_gsm=-0.))
+    @test isequal(summary([a,b],Any[]),summary([b,a],Any[]))
+end
+
 @testset "One Kp per interval and valid geomagnetic scales" begin
     t = DateTime(2015,2,1,12)
     kp(rows) = _parse_swpc_kp(rows; reference=t)
