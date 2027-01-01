@@ -64,7 +64,7 @@ function add_station_error!(q,sd,tail)
     return q
 end
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false, wind_gap=nothing, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_model=nothing)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false, wind_gap=nothing, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_model=nothing, dst_offset::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
@@ -92,6 +92,10 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         error("plasma injection requires default or recovery")
     plasma_injection && firstyear<year(SF.PLASMA_INJECTION_AVAILABLE) &&
         error("plasma injection is unavailable before 2014 UTC")
+    dst_offset && !(mode in (:default,:recovery)) &&
+        error("Dst offset correction requires default or recovery")
+    dst_offset && firstyear<year(SF.DST_OFFSET_AVAILABLE) &&
+        error("Dst offset correction is unavailable before 2014 UTC")
     align = !isnothing(silence_model)
     align && !(mode in (:default,:recovery)) &&
         error("silence alignment requires default or recovery")
@@ -100,12 +104,13 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     has_gap = !isnothing(wind_gap)
     has_gap && !(mode in (:default,:recovery)) &&
         error("wind gap correction requires default or recovery")
-    (align || plasma_injection || delay_consensus || has_gap || quiet_bias || ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
+    (dst_offset || align || plasma_injection || delay_consensus || has_gap || quiet_bias || ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
     verify_replay_files(dir;ground,activity=plasma_partition)
     s = masks_for(dir)
+    dst_offset && held(s.spec) && error("Dst offset correction requires a chronological split")
     align && held(s.spec) && error("silence alignment requires a chronological split")
     index_trend && held(s.spec) && error("index trend requires a chronological split")
     delay_consensus && held(s.spec) && error("delay consensus requires a chronological split")
@@ -290,10 +295,16 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     gap_checksum = if has_gap
         replay_wind_gap!(point,initial,dir,wind_gap,s,names,x,r,issue,level,error_sd,ages)
     end
+    if dst_offset
+        for j in eachindex(r)
+            SF.dst_offset_point!(@view(point[:,j]),level[j],ages[j],error_sd[j],driver[j],
+                                 sensors[4][j],sensors[5][j])
+        end
+    end
     if align
         replay_silence!(point,equation,dir,silence_model,view,r,issue,ages,level,driver,input("travel");
                         plasma_recovery=mode==:recovery,station_model,station_response,ground_model,
-                        plasma_relaxation,plasma_partition,dst_lag)
+                        plasma_relaxation,plasma_partition,dst_lag,dst_offset)
     end
     # Preserve the original extrapolation of the lowest knot for every
     # adjusted column. Rebuilding the tail from the new 5% value changes odds.

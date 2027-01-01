@@ -945,6 +945,32 @@ end
     end
 end
 
+@testset "Delayed Dst point correction remains a development option" begin
+    for mode in setdiff(collect(R.MODES),[:default,:recovery])
+        @test_throws "default or recovery" R.replay("absent",2014,2019,0,mode;dst_offset=true)
+    end
+    @test_throws "before 2014" R.replay("absent",2013,2019,0,:default;dst_offset=true)
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed" R.replay("absent",2014,2019,1,:recovery;dst_offset=true)
+    end
+    bad = ["absent","2014","2019","0","default"]
+    flag = "--dst-offset"
+    @test_throws "duplicate --dst-offset" R.cli(["outages";bad;flag;flag])
+    @test_throws "forecast scores" R.cli(["watches";bad;flag])
+    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
+    for stage in ("outages","outages-all","outage-clocks","outage-clocks-all","full","assess")
+        opts = ["--dst-lag",flag,"--index-gap","--delay-consensus"]
+        selected,rest = R.score_flag(opts,stage,flag,"Dst offset correction")
+        @test selected && rest==["--dst-lag","--index-gap","--delay-consensus"]
+    end
+    @test R.StormTrial.ADAPTIVE_INPUTS[4]=="offset"
+    @test R.StormTrial.ADAPTIVE_INPUTS[5]=="mean_offset"
+    estimates = fill(-70.,8,2)
+    @test R.SF.dst_offset_point!(@view(estimates[:,1]),-70.,(5,5,5,180),0.,1.,6.,-2.)
+    @test estimates[:,1]==[fill(-72.,3);fill(-70.,4);-72.]
+    @test all(==(-70.),estimates[:,2])
+end
+
 @testset "Missing minute index and trend timing" begin
     S = R.SF
     flags = (;index_gap=true,index_trend=true)

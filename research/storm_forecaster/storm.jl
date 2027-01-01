@@ -124,12 +124,13 @@ function cli(args)
         wind_gap,options = wind_gap_option(args[n+1:end],stage)
         silence_model,options = score_path(options,stage,"--silence-alignment","silence alignment","a storm model directory")
         delay_consensus,options = score_flag(options,stage,"--delay-consensus","delay consensus")
+        dst_offset,options = score_flag(options,stage,"--dst-offset","Dst offset correction")
         index_trend,options = score_flag(options,stage,"--index-trend","index trend")
         plasma_injection,options = score_flag(options,stage,"--plasma-injection","plasma injection")
         quiet_bias,options = score_flag(options,stage,"--quiet-bias","quiet feedback")
         station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition = replay_options(options)
         d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
-                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,quiet_bias,wind_gap,delay_consensus,plasma_injection,index_trend,silence_model)
+                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,quiet_bias,wind_gap,delay_consensus,plasma_injection,index_trend,silence_model,dst_offset)
         isnothing(wind_gap) || println("Wind gap model ",d.gap_checksum)
         delay_consensus && println("Delayed wind consensus enabled")
         plasma_injection && println("Plasma injection enabled")
@@ -138,6 +139,7 @@ function cli(args)
         station_response && println("Station response enabled")
         index_gap && println("Sixth-hour minute-index correction enabled")
         isnothing(silence_model) || println("Silence alignment enabled")
+        dst_offset && println("Dst offset correction enabled")
         index_trend && println("Index trend enabled")
         dst_lag && println("Delayed Dst calibration enabled for ",length(d.lag_slopes)," issues")
         plasma_relaxation && println("Plasma relaxation enabled")
@@ -170,8 +172,8 @@ function cli(args)
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl onset-priority NAME FIRST_YEAR LAST_YEAR VIEW default|recovery BASELINE_ROOT [replay options]
             storm.jl outage-clocks|outage-clocks-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
-            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap [--index-trend]] [--plasma-partition] [--quiet-bias] [--wind-gap FILE] [--delay-consensus] [--plasma-injection] [--silence-alignment MODEL_DIR]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap [--index-trend]] [--plasma-partition] [--quiet-bias] [--wind-gap FILE] [--delay-consensus] [--plasma-injection] [--silence-alignment MODEL_DIR]
+            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap [--index-trend]] [--plasma-partition] [--quiet-bias] [--wind-gap FILE] [--delay-consensus] [--plasma-injection] [--silence-alignment MODEL_DIR] [--dst-offset]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap [--index-trend]] [--plasma-partition] [--quiet-bias] [--wind-gap FILE] [--delay-consensus] [--plasma-injection] [--silence-alignment MODEL_DIR] [--dst-offset]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT

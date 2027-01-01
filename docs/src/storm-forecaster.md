@@ -607,6 +607,30 @@ The central interval, median and the corresponding ranges for the lowest hour ca
 change. The option is off by default. A fitted model records `+dst-lag` in the
 forecast identity when the option is enabled.
 
+### Point estimates when the hourly report is late
+
+Use `dst_offset=true` with a fitted model from 2014 onward to adjust
+hours one through three during a storm. This option is independent of
+`dst_lag`. It changes the forecast identity by adding `+dst-offset`.
+
+For a complete hour, the offset is Dst minus the mean SYM-H over that
+hour. Applying the latest offset to newer SYM-H readings can carry a
+short-lived difference into every forecast. The option moves the first
+three point estimates a quarter of the way from the latest offset to
+the average of the usable offsets in the last six reported hours. The
+change is at most 5 nT. If driving exceeds 0.5 mV/m, it only permits
+a downward adjustment.
+
+The starting estimate must be at or below −50 nT. The latest Dst
+observation must be at least two hours old and less than seven hours
+old. The field, plasma and minute index must all be at most ten minutes
+old. Supply the actual index uncertainty. An estimated Dst value or
+nonzero level error rules out this correction.
+
+An adjustment that would cross a warning threshold is discarded for
+that hour. A new lower point can lower the reported minimum. The
+intervals, median and event probabilities stay fixed.
+
 ### Wind speed and pressure during a long plasma outage
 
 `forecast_outage_speed` gives seven hourly mean speeds at L1. It runs

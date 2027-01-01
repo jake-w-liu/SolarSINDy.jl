@@ -3523,6 +3523,7 @@ include("plasma_injection.jl")
 include("index_trend.jl")
 include("driver_forecast.jl")
 include("silence_alignment.jl")
+include("dst_offset.jl")
 include("test_stored_storm.jl")
 @testset "training versus Julia on a stored storm" begin
     check_storm_fixture(SF, joinpath(@__DIR__, "reference", "storm_forecaster"),

@@ -435,7 +435,7 @@ function index_gap_point!(point, equation, level, ages)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, plasma_injection=false, index_trend=false, silence_alignment=false, estimated_dst=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, plasma_injection=false, index_trend=false, silence_alignment=false, dst_offset=false, estimated_dst=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths[1:7]` stretch
 the hourly distributions around their medians. `widths[8]` adjusts the 90% range of their minimum around
@@ -527,6 +527,14 @@ the index-gap forecast. The lower point can reduce the minimum. Odds
 and intervals are unchanged. This development option requires an
 issue on or after 2014-01-01 UTC.
 
+With `dst_offset=true`, a fitted model updates the first three point
+forecasts during a two- to six-hour delay of hourly Dst. It uses
+a current minute index, current wind and the last available offsets
+between the two indices. The adjustment requires a storm start at or
+below −50 nT. Estimated indices and nonzero station errors are excluded.
+The development option preserves warning classes and leaves the ranges
+and odds unchanged. It is available from 2014-01-01 UTC.
+
 With `silence_alignment=true`, a fitted model compares two forecasts for
 the same future hours during a simultaneous interruption of all feeds.
 Use only when the field and plasma cutoffs in `known` still refer to the
@@ -547,10 +555,10 @@ or station errors outside (0, 18.541033] nT at training precision disable the re
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false,
+                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
                   estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
     return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,estimated_dst,quiet))
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,dst_offset,estimated_dst,quiet))
 end
 
 # Return the level used to build level_minus_dst, before the display
@@ -602,8 +610,10 @@ end
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false,
+                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
                            estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+    dst_offset && isempty(m.corrections) &&
+        throw(ArgumentError("Dst offset correction requires a fitted model"))
     silence_alignment && isempty(m.corrections) &&
         throw(ArgumentError("silence alignment requires a fitted model"))
     index_trend && (!index_gap || isempty(m.corrections)) &&
@@ -817,6 +827,15 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     if !isnothing(m.wind_gap) && isfinite(s.storm.level)
         wind_gap_point!(value,initial,m.wind_gap,s.known.level_error,ages,x,m.second,s.level-present)
     end
+    if dst_offset
+        instant >= DST_OFFSET_AVAILABLE ||
+            throw(ArgumentError("Dst offset correction is unavailable before 2014 UTC"))
+        identity *= "+dst-offset"
+        if !estimated_dst && isfinite(s.storm.level)
+            dst_offset_point!(value,s.level,ages,s.known.level_error,s.now.driver,
+                              s.storm.offset,s.storm.mean_offset)
+        end
+    end
     if silence_alignment
         instant >= SILENCE_ALIGNMENT_AVAILABLE ||
             throw(ArgumentError("silence alignment is unavailable before 2014 UTC"))
@@ -828,7 +847,7 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             # feedback from the later issue. Alignment is off by default.
             previous = forecast(m,h,s.issue-gap;known=s.limits,wind_run,
                                 plasma_recovery,station_model,station_response,ground_model,
-                                plasma_relaxation,plasma_partition,dst_lag,estimated_dst)
+                                plasma_relaxation,plasma_partition,dst_lag,estimated_dst,dst_offset)
             align_silence!(value,equation,previous,gap,s.level,s.now.driver)
         end
     end

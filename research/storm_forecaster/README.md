@@ -1418,6 +1418,32 @@ remained. To repeat the archive assessment use
 julia --project="$F/native" "$F/storm.jl" assess norm 2014 2019 0 recovery BASELINE_ROOT --station-response --dst-lag --plasma-relaxation
 ```
 
+### Check point estimates when Dst arrives late
+
+Use `forecast(...; dst_offset=true)` with a fitted model. The option
+adjusts the first three point estimates. The separate `--dst-lag`
+option below adjusts the distribution. Both are off by default.
+
+```sh
+julia --project="$F/native" "$F/test/check_dst_offset.jl" norm 0 "$MODEL_NORM"
+julia --project="$F/native" "$F/test/check_dst_offset.jl" norm 1 "$MODEL_NORM"
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 0 recovery --dst-offset
+```
+
+The first two commands compare paired forecasts in the chronological
+2014–2019 development period. The archive run also tests starts on the
+hour and half hour outside the original delayed-Dst schedule. At each
+candidate start it withholds two to six hourly reports and screens on
+the resulting ground estimate (at or below −40 nT). It computes every
+forecast before constructing the targets. It reports both affected
+and unchanged forecasts together, with a separate row for starts at
+or below −50 nT. Different issue times can share the same storm.
+
+Repeat the last command without `--dst-offset` to compare the strict
+outage results. A smaller average error does not imply that every lead
+and storm subgroup beats the best reference. The command exits with
+a failure when any required comparison fails.
+
 ### Range when hourly Dst is delayed
 
 Use `forecast(...; dst_lag=true)` in Julia. For a paired development comparison,
