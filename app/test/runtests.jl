@@ -1043,8 +1043,24 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         @test !_valid_live_cycle(spread)
     end
 
+    @eval @testset "One millisecond can move the final retry into a different cycle" begin
+        boundary = DateTime(2026, 7, 15, 13)
+        issue = boundary - Second(4) - Millisecond(1)
+        rows = live_cycle_fixture(issue; anchor_time=boundary - Hour(1))
+        for (delta, valid) in ((-1, true), (0, false), (1, false))
+            retry = copy(rows)
+            retry.issue_time_utc_dt[end] = boundary + Millisecond(delta)
+            retry.horizon_hours[end] =
+                (retry.target_time_utc_dt[end] - retry.issue_time_utc_dt[end]) /
+                Millisecond(3_600_000)
+            @test _valid_live_cycle(retry) == valid
+            @test nrow(latest_cycle(retry)) == (valid ? nrow(rows) : 1)
+        end
+    end
+
     @eval @testset "latest cycle requires the full horizon set and common metadata" begin
-        issue = now(UTC) - Minute(10)
+        # Leave room for the staggered issues below within one UTC hour.
+        issue = floor(now(UTC), Minute) - Minute(10)
         valid = live_cycle_fixture(issue)
         @test _valid_live_cycle(valid)
         @test build_status(valid).available
@@ -1058,6 +1074,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
                 Millisecond(3_600_000)
         end
         @test _valid_live_cycle(spread)
+        @test build_status(spread).available && build_forecast(spread).available
         @test build_status(spread).forecast_issue_utc == jdt(maximum(spread.issue_time_utc_dt))
         @test build_forecast(spread).issue_time_utc == jdt(maximum(spread.issue_time_utc_dt))
 
