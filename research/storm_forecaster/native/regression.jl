@@ -37,6 +37,14 @@ function held_scale(names,X,wind,scale)
     return values[wind ? 1 : 2,:]
 end
 
+# The parent mean fit and both continuations must select identical
+# training rows, including the inverse sampling weights for quiet hours.
+function mean_sample(s,level,base)
+    keep = [level[i] <= -25 || base[8,i] <= -30 || abs(base[8,i]-level[i]) >= 12 ||
+            level[i] >= 15 ? 1.0 : .35 for i in 1:s.n]
+    return s.train .& (uniforms(2,s.n) .< keep), 1 ./ keep
+end
+
 function regress(dir, stage)
     s = masks_for(dir)
     n = s.n
@@ -62,10 +70,7 @@ function regress(dir, stage)
         Y = truth(n)
         scale = Float64.(column(dir, "level.f32", Float32, n))
         valid = trues(n)
-        keep = [scale[i] <= -25 || base[8,i] <= -30 || abs(base[8,i]-scale[i]) >= 12 ||
-                scale[i] >= 15 ? 1.0 : .35 for i in 1:n]
-        use = s.train .& (uniforms(2,n) .< keep)
-        weights = 1 ./ keep
+        use, weights = mean_sample(s,scale,base)
         parms *= " learning_rate=0.07 num_leaves=48 lambda_l2=5"
     else
         error("unknown regression stage")

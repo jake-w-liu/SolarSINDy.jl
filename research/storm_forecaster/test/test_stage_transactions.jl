@@ -57,7 +57,10 @@ end
                                   ("wind_last_hour.txt","219143"),("targets_last_hour.txt","219143"))
                 write(joinpath(tab,name),content)
             end
-            withenv("STORM_HOME"=>root,"STORM_TABLE"=>tab,"STOP_AFTER"=>nothing) do
+            # The synthetic files above represent the unmarked virtual
+            # L1 archive, even when the caller uses a measured archive.
+            withenv("STORM_HOME"=>root,"STORM_TABLE"=>tab,"STOP_AFTER"=>nothing,
+                    "STORM_ARCHIVE_AXIS"=>"virtual_l1") do
                 f(d,joinpath(tab,"wind_inputs.f32"))
             end
         end

@@ -27,12 +27,13 @@ end
 "All ensembles of a tree file by name."
 read_tree_file(path::AbstractString) = open(io -> read_tree_file(io, path), path)
 
-function read_tree_file(io::IO, path::AbstractString)
+function read_tree_file(io::IO, path::AbstractString; limit=typemax(Int), trees_per_ensemble=nothing, max_leaves=128)
     found = Dict{String,TreeEnsemble}(); refuse(text) = throw(ArgumentError("$(basename(path)): $text"))
     String(read(io, ncodeunits(TREE_FILE_MARK))) == TREE_FILE_MARK || refuse("this is not a tree file")
     while !eof(io)
+        length(found)<limit || refuse("unexpected ensemble count")
         e = try
-            read_ensemble(io)
+            read_ensemble(io;trees_per_ensemble,max_leaves)
         catch err
             err isa EOFError || err isa ArgumentError || rethrow()
             refuse(err isa EOFError ? "the file ends too early" : err.msg)
@@ -53,14 +54,16 @@ function require_tree_bytes(io, count)
 end
 
 "Reads the ensemble at the present position of `io`."
-function read_ensemble(io::IO)
+function read_ensemble(io::IO; trees_per_ensemble=nothing, max_leaves=128)
     numbers(T, n) = ltoh.(read!(io, Vector{T}(undef, n)))
     letters = Int(read(io, UInt8)); name = String(read(io, letters)); trees = ltoh(read(io, Int32)); base = ltoh(read(io, Float64))
     ncodeunits(name) == letters && isvalid(name) && 0 < trees <= 10^6 || throw(ArgumentError("the beginning of an ensemble cannot be read"))
+    isnothing(trees_per_ensemble) || trees==trees_per_ensemble ||
+        throw(ArgumentError("unexpected tree count in $name"))
     require_tree_bytes(io, trees)
     leaves = numbers(UInt8, trees)
     # A leaf is named by a negative Int8. At most 128 leaves can be addressed.
-    all(c -> 1 <= c <= 128, leaves) || throw(ArgumentError("$name has an invalid leaf count"))
+    all(c -> 1 <= c <= min(max_leaves,128), leaves) || throw(ArgumentError("$name has an invalid leaf count"))
     m = sum(Int, leaves); n = m - trees
     require_tree_bytes(io, 9n + 4m)
     input = Int32.(numbers(Int16, n)); threshold = numbers(Float32, n); missing_rule = numbers(UInt8, n)

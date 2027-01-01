@@ -748,7 +748,21 @@ function check_data(d::Data)
     return nothing
 end
 
-function fit(d::Data, options::Options, rounds::Integer)
+# Continue at the exact state of the last sampling step. A new branch
+# starts with residuals from the shared fit, without a second intercept.
+function fit_rounds!(d,o,w,rng,rounds,offset)
+    trees = Tree[]
+    for j in 1:rounds
+        first = j==1 && !isnothing(offset)
+        sample!(d,o,w,rng)
+        tree = grow!(d,o,w,first ? offset : 0.)
+        update!(d,w,tree,first)
+        push!(trees,tree)
+    end
+    return Model(size(d.bins,2),trees)
+end
+
+function fit_start(d,options,rounds)
     o = validate(options)
     check_data(d)
     1 <= rounds <= 10^6 || throw(ArgumentError("invalid number of rounds"))
@@ -756,16 +770,56 @@ function fit(d::Data, options::Options, rounds::Integer)
     w = Work(d,o)
     offset = initial(d,o,w)
     fill!(w.point,offset)
-    trees = Tree[]
     # Include the intercept in the first tree to preserve the layout of
     # the held folds. Each fold always supplies exactly 'rounds' trees.
-    for j in 1:rounds
-        sample!(d,o,w,rng)
-        tree = grow!(d,o,w,j==1 ? offset : 0.)
-        update!(d,w,tree,j==1)
-        push!(trees,tree)
+    model = fit_rounds!(d,o,w,rng,rounds,offset)
+    return (;model,o,point=w.point,features=w.features,rng)
+end
+
+fit(d::Data, options::Options, rounds::Integer) = fit_start(d,options,rounds).model
+
+# Accumulate both strata directly. Subtracting a large outage total
+# from the full mass can erase a small but nonempty ordinary stratum.
+# Keep a fixed order and carry the rounding residue. A vector reduction
+# can change with bounds checking and switch a nearly tied tree split.
+function balanced_weights(weights::Vector{Float64},lost::AbstractVector{Bool})
+    axes(lost)==axes(weights) || throw(DimensionMismatch("one outage flag per row is required"))
+    clean = outage = clean_tail = outage_tail = 0.
+    for i in eachindex(weights)
+        w = weights[i]
+        valid_weight(w) || throw(ArgumentError("invalid training weight"))
+        if lost[i]
+            next = outage+w
+            outage_tail += residue(outage,w,next)
+            outage = next
+        else
+            next = clean+w
+            clean_tail += residue(clean,w,next)
+            clean = next
+        end
     end
-    return Model(size(d.bins,2),trees)
+    clean>0 && outage>0 || throw(ArgumentError("need both ordinary and interrupted rows"))
+    total = clean+outage
+    total += residue(clean,outage,total)+(clean_tail+outage_tail)
+    a = total/(2*(clean+clean_tail))
+    b = total/(2*(outage+outage_tail))
+    return weights .* ifelse.(lost,b,a)
+end
+
+function fit_branches(d::Data,options::Options,rounds::Integer,extra::Integer,lost::AbstractVector{Bool})
+    isnothing(options.quantile) || throw(ArgumentError("branches require a mean regression"))
+    1 <= extra <= 10^6 || throw(ArgumentError("invalid continuation length"))
+    weights = balanced_weights(d.w,lost)
+    balanced = Data(d.bins,d.cuts,d.y,weights,d.missing_bin)
+    check_data(balanced)
+    start = fit_start(d,options,rounds)
+    function extend(data)
+        w = Work(data,start.o)
+        copyto!(w.point,start.point)
+        copyto!(w.features,start.features)
+        fit_rounds!(data,start.o,w,copy(start.rng),extra,nothing)
+    end
+    return (;base=start.model,ordinary=extend(d),balanced=extend(balanced))
 end
 
 # A malformed tree can shift the portable node arrays into the next

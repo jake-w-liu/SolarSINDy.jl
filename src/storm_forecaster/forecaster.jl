@@ -29,7 +29,13 @@ struct StormModel
     widening::Vector{Float64}             # factor of the distance from the median, one for each probability
     tail::Float64
     hourly_curve::HourlyCurve
+    wind_gap::Union{Nothing,WindGapModel}
 end
+
+StormModel(identity,equation,wind,pressure,spread,corrections,second,quantiles,
+           probabilities,widening,tail,curve) =
+    StormModel(identity,equation,wind,pressure,spread,corrections,second,quantiles,
+               probabilities,widening,tail,curve,nothing)
 
 # Preserve the original positional constructor for manually assembled models.
 StormModel(identity,equation,wind,pressure,spread,corrections,second,quantiles,
@@ -54,7 +60,7 @@ function missing_model_fallback(folder, files)
 end
 
 """
-    load_storm_model(folder; on_missing=:error)
+    load_storm_model(folder; on_missing=:error, wind_gap=nothing)
 
 Reads a trained model. The folder holds `SHA256SUMS`, `model.txt` (identity, coefficients of the equation, weight of the second
 equation, names of the inputs, probabilities), `wind_spread.txt` and the tree files `wind.trees`, `pressure.trees`, `corrections.trees`, `range.trees`.
@@ -65,12 +71,21 @@ The default requires all seven files. With `on_missing=:equation`, an absent fil
 or folder triggers a warning and returns [`equation_only_model`](@ref). Its
 forecasts carry the identity `"storm-equation"`. A malformed manifest or checksum
 mismatch still raises an error. Reload after restoring the complete model.
+
+An optional `wind_gap` path loads a paired continuation of this Julia fit.
+It can adjust points for hours two to seven with a fresh station index but
+no field or recent plasma. The first hour, ranges and probabilities are
+unchanged. A mismatched parent, missing file or issue before the first
+eligible date is an error. Omit the path for the original forecast.
 """
-function load_storm_model(folder::AbstractString; on_missing::Symbol=:error)
+function load_storm_model(folder::AbstractString; on_missing::Symbol=:error, wind_gap=nothing)
     on_missing in (:error, :equation) || throw(ArgumentError("on_missing must be :error or :equation"))
     verified, absent = checked_model_files(folder, on_missing)
-    isempty(absent) || return missing_model_fallback(folder, absent)
-    return parse_storm_model!(verified)
+    if !isempty(absent)
+        isnothing(wind_gap) || throw(ArgumentError("a wind gap fit requires its original storm model"))
+        return missing_model_fallback(folder, absent)
+    end
+    return parse_storm_model!(verified;wind_gap)
 end
 
 function checked_model_files(folder, on_missing)
@@ -127,7 +142,7 @@ function model_curve(fields)
 end
 wind_key(curve::HourlyCurve) = curve==Midpoints ? "wind_inputs_v2" : "wind_inputs"
 
-function parse_storm_model!(verified)
+function parse_storm_model!(verified;wind_gap=nothing)
     # A path may now point at a different deployment. Only consume the
     # checked bytes, releasing each buffer once its parser has finished.
     source(name) = IOBuffer(pop!(verified, name))
@@ -147,14 +162,21 @@ function parse_storm_model!(verified)
         all(>(0), diff(probabilities)) && 0 < first(probabilities) && last(probabilities) < 1 &&
         all(>(0), widening) && 0 <= tail < 10 ||
         throw(ArgumentError("the ranges of the storm model are not described correctly"))
+    gap = if !isnothing(wind_gap)
+        hash_of(name) = bytes2hex(sha256(verified[name]))
+        parent = wind_gap_parent(hash_of,curve,exactly(11,"equation"),exactly(4,"second_opinion"))
+        read_wind_gap(wind_gap,parent,length(input_names))
+    end
     spread = read_wind_spread(read_fields(source("wind_spread.txt"), "wind_spread.txt"))
-    model = StormModel(fields["identity"], StormEquation(exactly(11, "equation")...; integration=:euler),
+    identity = fields["identity"]
+    isnothing(gap) || (identity *= "+wind-gap-" * gap.checksum[1:16])
+    model = StormModel(identity, StormEquation(exactly(11, "equation")...; integration=:euler),
                        trees("wind.trees", "wind", FORECAST_HOURS),
                        trees("pressure.trees", "pressure", FORECAST_HOURS), spread,
                        trees("corrections.trees", "correction", TARGET_COUNT),
                        SecondOpinion(exactly(4, "second_opinion")...),
                        trees("range.trees", "range", TARGET_COUNT, length(probabilities)),
-                       probabilities, widening, tail, curve)
+                       probabilities, widening, tail, curve, gap)
     maximum(input_count, model.wind) <= length(wind_names) && maximum(input_count, model.pressure) <= length(wind_names) && maximum(input_count, model.corrections) <= length(input_names) && maximum(input_count, model.quantiles) <= length(input_names) + 2 ||
         throw(ArgumentError("the trees of the storm model use unknown inputs"))
     return model
@@ -582,6 +604,12 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         distributions[end] = ErrorDistribution(raw.scores,mid .+ factor .* (raw.values .- mid),raw.tail)
     end
     identity = m.identity
+    instant = h.origin + Minute(s.issue)
+    if !isnothing(m.wind_gap)
+        instant >= m.wind_gap.available ||
+            throw(ArgumentError("wind gap fit is unavailable at this issue"))
+    end
+    initial = ntuple(k->value[k],FORECAST_HOURS)
     if plasma_recovery && !isempty(m.corrections)
         identity *= "+plasma-recovery"
         if isfinite(s.storm.level)
@@ -619,7 +647,6 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             end
         end
     end
-    instant = h.origin + Minute(s.issue)
     if !isnothing(station_model) && !isempty(m.corrections)
         station_point!(value,station_model,instant,s.level,ages,x; partial=response)
         identity *= "+station-" * station_model.checksum[1:16]
@@ -656,6 +683,9 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         quiet.shifts = quiet_shifts(quiet.history,instant,ages,something(quiet.cutoff,instant))
         quiet_point!(value,equation,ws.runs.spread,s.level,s.now.driver,ages,quiet.shifts)
         identity *= "+quiet-bias"
+    end
+    if !isnothing(m.wind_gap) && isfinite(s.storm.level)
+        wind_gap_point!(value,initial,m.wind_gap,s.known.level_error,ages,x,m.second,s.level-present)
     end
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions, factor, knots)
 end

@@ -13,6 +13,7 @@ include("native/ranges.jl")
 include("native/chain.jl")
 include("native/verification.jl")
 include("native/station.jl")
+include("native/wind_gap.jl")
 include("native/activity.jl")
 include("native/ground.jl")
 include("native/replay.jl")
@@ -59,6 +60,16 @@ function replay_options(args)
     return station_model, plasma_relaxation, dst_lag, station_response, ground_model, index_gap, plasma_partition
 end
 
+function wind_gap_option(options,stage)
+    i = findfirst(==("--wind-gap"),options)
+    isnothing(i) && return nothing,options
+    count(==("--wind-gap"),options)==1 || error("duplicate --wind-gap")
+    stage in ("onset-priority","watches") && error("use wind gap correction for forecast scores")
+    i<length(options) && !startswith(options[i+1],"--") && !isempty(strip(options[i+1])) ||
+        error("provide a wind gap file")
+    return abspath(options[i+1]),vcat(options[1:i-1],options[i+2:end])
+end
+
 function cli(args)
     if length(args)==4 && args[1]=="train"
         chain(args[2],(parse(Int,args[3]),parse(Int,args[4])))
@@ -72,6 +83,9 @@ function cli(args)
         model = fit_station(checked_run(args[2]);carry=length(args)==4)
         write_station(model,abspath(args[3]))
         println("Fitted ",model.rows," station rows. First eligible issue ",model.available," UTC")
+    elseif length(args)==3 && args[1]=="wind-gap"
+        gap = fit_wind_gap(checked_run(args[2]),abspath(args[3]))
+        println("Wind gap fit ",gap.checksum,". First eligible issue ",gap.available," UTC")
     elseif length(args)==4 && args[1]=="package"
         dir = checked_run(args[2])
         bounds = Tuple(specification(dir)["train"])
@@ -97,7 +111,7 @@ function cli(args)
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full, assess or onset-priority")
         stage=="onset-priority" && priority_period(parse(Int,args[3]),parse(Int,args[4]),Symbol(args[6]))
-        options = args[n+1:end]
+        wind_gap,options = wind_gap_option(args[n+1:end],stage)
         quiet_bias = "--quiet-bias" in options
         if quiet_bias
             count(==("--quiet-bias"),options)==1 || error("duplicate --quiet-bias")
@@ -106,7 +120,8 @@ function cli(args)
         end
         station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition = replay_options(options)
         d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
-                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,quiet_bias)
+                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,quiet_bias,wind_gap)
+        isnothing(wind_gap) || println("Wind gap model ",d.gap_checksum)
         quiet_bias && println("Quiet-period feedback enabled")
         isnothing(ground_model) || println("Ground model ",ground_model.checksum)
         station_response && println("Station response enabled")
@@ -136,13 +151,14 @@ function cli(args)
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
             storm.jl station NAME NEW_FILE [--carry]
+            storm.jl wind-gap NAME NEW_FILE
             storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl onset-priority NAME FIRST_YEAR LAST_YEAR VIEW default|recovery BASELINE_ROOT [replay options]
             storm.jl outage-clocks|outage-clocks-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
-            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition] [--quiet-bias]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition] [--quiet-bias]
+            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition] [--quiet-bias] [--wind-gap FILE]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition] [--quiet-bias] [--wind-gap FILE]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT

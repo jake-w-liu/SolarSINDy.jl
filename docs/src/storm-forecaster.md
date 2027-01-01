@@ -285,6 +285,41 @@ For the eight forecasts with an observed sixth-hour Dst at or below
 −100 nT, the revised error of 49.188 nT still exceeded the reference
 error of 46.664 nT. The two groups can overlap.
 
+### Hours two to seven without either wind feed
+
+You can fit two continuations of the Julia point model and supply them
+as one file. Use the original storm model directory and its matching
+continuations. A different parent fit, a damaged file or an issue before
+the fit became available raises an error. The forecast identity includes
+the first 16 hexadecimal digits of the continuation checksum.
+
+```julia
+model = S.load_storm_model(folder; wind_gap=path)
+f = S.forecast_if_current(model, history, issue; known=limits)
+```
+
+This option requires a missing magnetic field, plasma at least five days
+old or missing, a minute index at most ten minutes old and Dst less than
+125 minutes old. The starting station error must be positive and within
+the training support. The archive starts with zero station error stay
+unchanged. You can also pass `wind_gap=path` to `load_snapshot_model`.
+
+Each continuation adds 150 trees per fold. One uses the original weights.
+The other assigns half the total weight to interrupted feeds. If both
+predict a change in the same direction, the smaller change applies to
+the learned part of that hour. The first hour, any point already moved
+by an earlier adjustment, and the uncertainty distributions stay fixed.
+A change that crosses −30, −50, −100, −150, −200, −250 or −300 nT is
+discarded. A lower hourly value can lower the seven-hour minimum.
+
+In a 2014–2019 development replay with the measured wind fit, the six
+study leads from 2,461 received starts without wind had a combined root
+mean square error of 8.112 nT, down from 8.147 nT. The difference stayed
+negative after removing any one of 313 weeks. Of 14,766 paired errors,
+5,008 decreased in magnitude and 4,439 increased. Just five targets at
+hour six reached −100 nT. Removing the week of 17 March 2015 erased the
+gain on those severe cases. The option is off by default.
+
 ### Station forecasts during a wind outage
 
 The optional station model uses only ground measurements and time of day to predict

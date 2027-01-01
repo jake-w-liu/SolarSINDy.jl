@@ -5,6 +5,41 @@ include("check_outage_speed.jl")
 include("test_outage_wind_fit.jl")
 include("test_onset_priority.jl")
 
+@testset "Wind gap training and replay options" begin
+    mktempdir() do dir
+        path = joinpath(dir,"fit")
+        @test R.wind_gap_option(String[],"assess")== (nothing,String[])
+        @test R.wind_gap_option(["--station","a","--wind-gap",path,"--dst-lag"],"assess")==
+              (path,["--station","a","--dst-lag"])
+        for args in (["--wind-gap"],["--wind-gap",""],["--wind-gap","--dst-lag"],
+                     ["--wind-gap","a","--wind-gap","b"])
+            @test_throws ErrorException R.wind_gap_option(args,"assess")
+        end
+        for stage in ("onset-priority","watches")
+            @test_throws ErrorException R.wind_gap_option(["--wind-gap",path],stage)
+        end
+        for mode in setdiff(collect(R.MODES),[:default,:recovery])
+            @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;wind_gap=path)
+        end
+        withenv("STORM_ALLOW_POST2019"=>"1") do
+            @test_throws "sealed" R.fit_wind_gap("absent",path)
+            @test_throws "sealed" R.replay("absent",2014,2019,1,:default;wind_gap=path)
+        end
+        write(path,"existing")
+        @test_throws "new wind gap" R.fit_wind_gap("absent",path)
+        @test read(path,String)=="existing"
+        # A second writer wins between validation and publication.
+        mktemp(dir) do tmp,io
+            write(io,"second")
+            close(io)
+            @test_throws Base.IOError R.publish_wind_gap(tmp,path)
+            @test read(path,String)=="existing"
+            @test R.publish_wind_gap(tmp,path*".new")==path*".new"
+        end
+        @test read(path*".new",String)=="second"
+    end
+end
+
 @testset "Normal scores at the stored calibration knots" begin
     fitted = R.calibration_score.(R.PROBS)
     @test isequal(R.ZSCORE,fitted)
@@ -145,8 +180,14 @@ end
 
 include("test_stage_transactions.jl")
 
+# Synthetic archives have no measured arrival-time column. Keep
+# their convention local even when testing from a measured run.
+virtual_archive_fixture(f) = withenv("STORM_ARCHIVE_AXIS"=>"virtual_l1") do
+    mktempdir(f)
+end
+
 @testset "Offline assessment checks the training record" begin
-    mktempdir() do root
+    virtual_archive_fixture() do root
         dir = mkdir(joinpath(root,"relocated"))
         tab = mkdir(joinpath(root,"table"))
         withenv("STORM_TABLE"=>tab) do
@@ -169,6 +210,9 @@ include("test_stage_transactions.jl")
             save(file,seq) = write(file,R.JSON.json(Dict("inputs"=>Dict("files"=>inputs),"steps"=>seq)))
             @test_throws "training record" R.verify_replay_files(dir)
             save(record,steps)
+            withenv("STORM_ARCHIVE_AXIS"=>"measured") do
+                @test_throws "wrong archive axis" R.verify_replay_files(dir)
+            end
             @test isnothing(R.verify_replay_files(dir))
             pending = mkdir(joinpath(tab,R.InputStore.MARKER))
             @test_throws "busy or interrupted" R.verify_replay_files(dir)
@@ -375,7 +419,7 @@ end
 end
 
 @testset "Hourly control levels must match the training record" begin
-    mktempdir() do root
+    virtual_archive_fixture() do root
         store = mkdir(joinpath(root,"archive"))
         shown = mkdir(joinpath(root,"shown"))
         inputs = Dict{String,String}()
@@ -694,7 +738,7 @@ end
 end
 
 @testset "Archive columns with overlapping real-time file names" begin
-    mktempdir() do dir
+    virtual_archive_fixture() do dir
         inputs = Dict{String,String}()
         for name in ["history.bin"; ["$i.f64" for i in 1:10]]
             path = joinpath(dir,name)
