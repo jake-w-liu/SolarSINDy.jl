@@ -98,7 +98,8 @@ Distribution given by increasing `values` at the normal scores `scores`. Between
 linear function of the normal score. Beyond the outermost points the slope of the outermost interval is
 kept and grows by the factor `1 + tail * distance`, so that the tails are heavier than those of a normal
 distribution. An explicit `lower_slope` retains the original lower tail when
-calibrating the interior quantiles above the unchanged first knot.
+calibrating the interior quantiles above the unchanged first knot. The
+constructor copies both input vectors so the caller can reuse its buffers.
 """
 struct ErrorDistribution
     scores::Vector{Float64}
@@ -106,8 +107,8 @@ struct ErrorDistribution
     tail::Float64
     lower_slope::Float64
     function ErrorDistribution(scores, values, tail; lower_slope=nothing)
-        s = convert(Vector{Float64}, scores)
-        v = convert(Vector{Float64}, values)
+        s = Vector{Float64}(scores)
+        v = Vector{Float64}(values)
         t = Float64(tail)
         length(s) == length(v) >= 2 && isfinite(t) && t >= 0 ||
             throw(ArgumentError("a distribution needs paired quantiles and a finite nonnegative tail"))
@@ -131,7 +132,14 @@ function with_added_error(d::ErrorDistribution, sd::Real)
     iszero(sd) && return d
     own = (quantile_of(d, 0.95) - quantile_of(d, 0.05)) / (2 * normal_quantile(0.95)); middle = quantile_of(d, 0.5)
     0 < own < Inf || throw(ArgumentError("cannot stretch an unrepresentable uncertainty range"))
-    return ErrorDistribution(d.scores, middle .+ hypot(1., sd / own) .* (d.values .- middle), d.tail)
+    scale = hypot(1., sd / own)
+    revised = middle .+ scale .* (d.values .- middle)
+    # Keep the original rounding for a tail defined by the first two
+    # knots. A separately calibrated tail scales with the same factor
+    # as the rest of the curve, independent of those interior values.
+    first_slope = (d.values[2]-d.values[1]) / (d.scores[2]-d.scores[1])
+    lower_slope = d.lower_slope == first_slope ? nothing : scale * d.lower_slope
+    return ErrorDistribution(d.scores, revised, d.tail; lower_slope)
 end
 
 "Value that is not exceeded with probability `p`."

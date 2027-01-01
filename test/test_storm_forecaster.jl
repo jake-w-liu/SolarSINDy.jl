@@ -1842,6 +1842,44 @@ end
     end
 end
 
+@testset "uncertainty scaling preserves a separately calibrated lower tail" begin
+    scores = SF.normal_quantile.([.01, .05, .25, .50, .75, .95, .99])
+    levels = [-22., -18., -12., -10., -6., -3., 2.]
+    base = SF.ErrorDistribution(scores, levels, .2)
+    custom = SF.ErrorDistribution(scores, levels, .2; lower_slope=19.)
+    lagged = SF.dst_lag_distribution(base, 3, 1., 0.)
+    @test lagged !== base && lagged.lower_slope == base.lower_slope
+    for original in (custom, lagged), sd in (0.3, 7., 25.)
+        wide = SF.with_added_error(original, sd)
+        width = original.values[6] - original.values[2]
+        factor = hypot(1., 2 * sd * SF.normal_quantile(.95) / width)
+        pivot = original.values[4]
+        @test wide.lower_slope ≈ factor * original.lower_slope
+        for z in (-4., -3., -2.5, -1., 0., 1., 3.)
+            x = pivot + factor * (SF.quantile_at_score(original, z) - pivot)
+            @test SF.quantile_at_score(wide, z) ≈ x atol=1e-12 rtol=1e-13
+            @test SF.probability_below(wide, x) ≈ SF.normal_probability(z) atol=1e-14 rtol=1e-10
+        end
+        twice = SF.with_added_error(wide, 4.)
+        joint = SF.with_added_error(original, hypot(sd, 4.))
+        @test twice.values ≈ joint.values && twice.lower_slope ≈ joint.lower_slope
+    end
+    # With a default tail, preserve exact odds at existing alert thresholds.
+    width = levels[6] - levels[2]
+    factor = hypot(1., 14 * SF.normal_quantile(.95) / width)
+    expected = SF.ErrorDistribution(scores, -10 .+ factor .* (levels .+ 10.), .2)
+    scaled = SF.with_added_error(base, 7.)
+    @test scaled.lower_slope == expected.lower_slope
+    @test all(x -> SF.probability_below(scaled, x) == SF.probability_below(expected, x),
+              SF.STORM_LEVELS_NT)
+    # Reuse the input arrays after construction, including the lower pair.
+    old = SF.probability_below(custom, -50.)
+    levels[1], scores[1] = -35., -4.
+    @test SF.probability_below(custom, -50.) == old
+    @test SF.quantile_of(base, .01) == -22.
+    @test SF.quantile_of(lagged, .01) == -22.
+end
+
 @testset "distribution" begin
     @test isapprox(SF.normal_quantile(0.975), 1.959963984540054; rtol=2e-9) && SF.normal_quantile(0.5) == 0 && isapprox(SF.normal_quantile(0.001), -3.090232306167813; rtol=2e-9)
     @test isapprox(SF.normal_probability(1.0), 0.8413447460685429; rtol=1e-14) && isapprox(SF.normal_probability(-5.0), 2.866515718791939e-7; rtol=1e-12) && SF.normal_probability(0.0) == 0.5
