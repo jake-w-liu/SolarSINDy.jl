@@ -12,9 +12,23 @@ function outage_report(d)
     return result,String(take!(io))
 end
 
+# The first complete hour ends at minute 60. Keep the minute within
+# each hour fixed so that the four quarter-hour groups stay distinct.
+@testset "First complete outage issue" begin
+    for minute in (0,5,10,55,61)
+        io = IOBuffer()
+        @test_throws "aligned five-minute outage issues" R.outage_check(outage_case([minute],[3]);io)
+        @test position(io)==0
+    end
+    for minute in (60,65)
+        _,report = outage_report(outage_case([minute],[3]))
+        @test occursin("wind lost all 1h n=1 ",report)
+    end
+end
+
 @testset "Outage coverage before rounding" begin
     n = 231
-    d = outage_case(60 .* (0:n-1),fill(3,n))
+    d = outage_case(60 .* (1:n),fill(3,n))
     d.y[1,197:end] .= 3.
     d.y[2,171:200] .= 3.
     d.y[2,201:end] .= NaN
@@ -37,7 +51,7 @@ end
 @testset "Quarter coverage, strict improvement and paired rows" begin
     m = 2001
     n = 4m+1
-    issue = 60 .* (0:n-1) .+ [repeat([10,15,40,45];inner=m);10]
+    issue = 60 .* (1:n) .+ [repeat([10,15,40,45];inner=m);10]
     d = outage_case(issue,[zeros(Int,n-1);3])
     d.q[:,1:2,1701:m] .+= 3
     d.q[:,3,1901:m] .+= 3
@@ -85,7 +99,7 @@ end
 end
 
 @testset "Each lead retains all its own targets" begin
-    d = outage_case(60 .* (0:35) .+ 5,zeros(Int,36);view=0)
+    d = outage_case(60 .* (1:36) .+ 5,zeros(Int,36);view=0)
     d.y[7,1:6] .= NaN
     _,report = outage_report(d)
     @test occursin("1h n=36 ",report)
@@ -93,17 +107,18 @@ end
 end
 
 @testset "Reject nonfinite points and invalid quantiles before scoring" begin
-    d = outage_case(60 .* (0:29),fill(3,30))
+    d = outage_case(60 .* (1:30),fill(3,30))
     for (a,idx,value) in ((d.point,(1,2),NaN),(d.q,(2,1,1),Inf),(d.q,(6,7,2),1.))
         saved = a[idx...]
         a[idx...] = value
-        @test_throws ErrorException outage_report(d)
+        message = isfinite(value) ? "unordered outage quantiles" : "invalid outage predictions"
+        @test_throws message outage_report(d)
         a[idx...] = saved
     end
 end
 
 function outage_grid(extra)
-    issue = 60 .* (0:46+extra) .+ [repeat([5,15,30,45];inner=10);zeros(Int,7+extra)]
+    issue = 60 .* (1:47+extra) .+ [repeat([5,15,30,45];inner=10);zeros(Int,7+extra)]
     d = outage_case(issue,[zeros(Int,40);1:7;ones(Int,extra)])
     d.q[:,:,1:10:40] .+= 3.
     d.last_level[41:end] .= 0.
@@ -129,7 +144,7 @@ end
     end
     d.ages[41] = (5.,5.,5.,0.)
     @test check(d).passed
-    for (field,value) in ((z.kind,8),(z.issue,77),(z.arrived,60*47+1),
+    for (field,value) in ((z.kind,8),(z.issue,77),(z.arrived,z.issue[end]+1),
                           (z.level,Inf),(z.refs,NaN),(z.last_level,NaN))
         last = field[end]
         field[end] = value
