@@ -114,23 +114,18 @@ function check_controller(issued,width,learned,expired,pending,quiet)
     return nothing
 end
 
-function checkpoint_body(replay)
-    (;config,cache,log_width,learned,expired,pending,quiet) = replay
-    isnothing(cache) && throw(ArgumentError("checkpoint requires an issue"))
-    check_controller(cache.issued,log_width,learned,expired,pending,quiet)
-    seed = RangeReplay(config;quiet_bias=!isnothing(quiet)).sha256
+# Same canonical encoding for the in-memory check and the tail of
+# STORMCP1 checkpoints. The file format and public replay hashes stay fixed.
+function history_bytes(pending,quiet)
+    length(pending)<=PENDING_LIMIT || checkpoint_error()
+    if !isnothing(quiet)
+        length(quiet.days)==S.QUIET_DAYS || checkpoint_error()
+        size(quiet.hours)==size(quiet.totals)==(S.FORECAST_HOURS,S.QUIET_DAYS) || checkpoint_error()
+        for t in (quiet.through,quiet.latest_late)
+            t==typemin(DateTime) || t>=CHECKPOINT_EPOCH || checkpoint_error()
+        end
+    end
     io = IOBuffer()
-    write(io,CHECKPOINT_TAG,htol(checkpoint_time(cache.issued)))
-    for hash in (seed,cache.inventory,replay.previous_sha256,replay.sha256)
-        ncodeunits(hash)==64 || checkpoint_error()
-        write(io,hex2bytes(hash))
-    end
-    for value in log_width
-        write(io,htol(value))
-    end
-    for counts in (learned,expired), n in counts
-        write(io,htol(Int64(n)))
-    end
     write(io,htol(Int32(length(pending))))
     for row in pending
         write(io,htol(checkpoint_time(row.issue)),row.learned,row.expired,htol(row.lowest))
@@ -147,6 +142,28 @@ function checkpoint_body(replay)
             write(io,htol(x))
         end
     end
+    return take!(io)
+end
+
+function checkpoint_body(replay)
+    (;config,cache) = replay
+    (;log_width,learned,expired,pending,quiet) = verified_feedback(replay)
+    isnothing(cache) && throw(ArgumentError("checkpoint requires an issue"))
+    check_controller(cache.issued,log_width,learned,expired,pending,quiet)
+    seed = RangeReplay(config;quiet_bias=!isnothing(quiet)).sha256
+    io = IOBuffer()
+    write(io,CHECKPOINT_TAG,htol(checkpoint_time(cache.issued)))
+    for hash in (seed,cache.inventory,replay.previous_sha256,replay.sha256)
+        ncodeunits(hash)==64 || checkpoint_error()
+        write(io,hex2bytes(hash))
+    end
+    for value in log_width
+        write(io,htol(value))
+    end
+    for counts in (learned,expired), n in counts
+        write(io,htol(Int64(n)))
+    end
+    write(io,history_bytes(pending,quiet))
     data = take!(io)
     length(data)<=CHECKPOINT_LIMIT || checkpoint_error()
     return String(data)
@@ -180,7 +197,7 @@ function read_controller(io,seed)
     width,learned,expired = values(S.TARGET_COUNT),counts(),counts()
     n = ltoh(read(io,Int32))
     0<=n<=PENDING_LIMIT || checkpoint_error()
-    quiet = seed.quiet
+    quiet = isnothing(seed.quiet) ? nothing : S.QuietHistory()
     pending = PendingRange[]
     for _ in 1:n
         t = read_checkpoint_time(io)

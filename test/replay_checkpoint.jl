@@ -47,6 +47,44 @@
                     @test state.quiet.through==direct.replay.quiet.through
                     @test state.quiet.latest_late==direct.replay.quiet.latest_late
                 end
+                if offset==0
+                    # This alternative interval is valid by itself and leaves
+                    # the pending count unchanged. It turns a miss at -400
+                    # into a hit when the next page arrives.
+                    damaged = retry.replay
+                    @test damaged.pending !== state.pending
+                    original = only(damaged.pending)
+                    @test original.low[1] > -400
+                    low = Base.setindex(Base.setindex(original.low,-500.,1),-510.,8)
+                    changed = SS.PendingRange(original.issue,low,original.high,
+                                              0x00,0x00,Inf,original.raw)
+                    @test isnothing(SS.check_pending(changed,t,typemin(DateTime),quiet_bias))
+                    damaged.pending[1] = changed
+                    @test_throws "history changed" forecast_receipts(damaged,dir,t)
+                    @test_throws "history changed" forecast_receipts(damaged,dir,t+Minute(130))
+                    @test_throws "history changed" save_replay_checkpoint(damaged,folder)
+                    @test only(state.pending)==original
+                    @test checkpoint==save_replay_checkpoint(state,folder)
+                    healthy = forecast_receipts(state,dir,t+Minute(130)).replay
+                    @test healthy.learned[1]==1 && healthy.log_width[1]>0
+                    if quiet_bias
+                        @test damaged.quiet !== state.quiet
+                        raw = Base.setindex(original.raw,original.raw[1]+1,1)
+                        damaged.pending[1] = SS.PendingRange(original.issue,original.low,
+                                                             original.high,0x00,0x00,Inf,raw)
+                        @test_throws "history changed" forecast_receipts(damaged,dir,t+Minute(130))
+                        @test_throws "history changed" save_replay_checkpoint(damaged,folder)
+                    end
+                end
+                if offset==130 && quiet_bias
+                    changed = retry.replay
+                    j = mod1(Dates.value(Date(t)),S.QUIET_DAYS)
+                    changed.quiet.totals[1,j] /= 2
+                    @test changed.quiet.totals[1,j] != state.quiet.totals[1,j]
+                    @test_throws "history changed" forecast_receipts(changed,dir,t+Hour(3))
+                    @test_throws "history changed" save_replay_checkpoint(changed,folder)
+                    @test checkpoint==save_replay_checkpoint(state,folder)
+                end
                 if offset==130
                     @test state.learned==(1,0,0,0,0,0,0,0)
                     @test only(state.pending).lowest == -400

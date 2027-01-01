@@ -321,6 +321,13 @@ feedback mode or inconsistent archive stops recovery. To check receipts
 that predate the active history, run the original issue list from the
 beginning with both hashes on every line.
 
+Treat the returned replay as read-only. Changing a pending interval,
+a pending forecast or the accumulated quiet-period errors in memory
+can affect a later update even if the current forecast stays the same.
+The service checks those values before it retries, advances or saves
+the replay. If the check fails, restore the last verified checkpoint
+or rebuild the replay from the receipts.
+
 The first input after a restart may repeat the last issue. A repeat
 must match and adds no observations. Deduplicate downstream by
 `feedback.sha256` if delivery of the last result was uncertain. A new

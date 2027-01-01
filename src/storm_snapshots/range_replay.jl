@@ -39,6 +39,26 @@ struct RangeReplay
     quiet::Union{Nothing,S.QuietHistory}
     previous_sha256::String
     sha256::String
+    history_sha256::String
+
+    function RangeReplay(config,cache,log_width,learned,expired,pending,quiet,previous,digest)
+        # The public replay hash pins issues and output. Separately check
+        # the mutable fields that can change a later update without
+        # changing the current forecast.
+        history = bytes2hex(sha256(history_bytes(pending,quiet)))
+        new(config,cache,log_width,learned,expired,pending,quiet,previous,digest,history)
+    end
+end
+
+# Use the exact copies checked here. A retry must not share the queue or
+# quiet history with the earlier step.
+function verified_feedback(replay::RangeReplay)
+    length(replay.pending)<=PENDING_LIMIT || checkpoint_error()
+    pending = copy(replay.pending)
+    quiet = isnothing(replay.quiet) ? nothing : copy(replay.quiet)
+    bytes2hex(sha256(history_bytes(pending,quiet)))==replay.history_sha256 ||
+        throw(ArgumentError("storm replay history changed after issue"))
+    return (;replay.log_width,replay.learned,replay.expired,pending,quiet)
 end
 
 function RangeReplay(config::SnapshotModel; quiet_bias::Bool=false)
@@ -67,7 +87,7 @@ function learn_ranges(replay, history, issue)
     learned = collect(replay.learned)
     expired = collect(replay.expired)
     pending = PendingRange[]
-    quiet = isnothing(replay.quiet) ? nothing : copy(replay.quiet)
+    quiet = replay.quiet  # private copy from verified_feedback
     # Receipt snapshots contain only screened, mature Dst here. A first
     # publication cannot mature by waiting in memory. A later response
     # must supply that hour with enough age on its own page.
@@ -123,11 +143,13 @@ in the overlapping receipt history raises an error. To reproduce a run,
 use the same model, append-only archive and sequence of issues. The
 receipt hash pins one inventory. The replay hash also checks the
 sequence, model, output and accumulated updates. A failed call leaves `replay`
-usable for a retry. No files are written.
+usable for a retry. Altering a pending forecast or quiet history in memory
+invalidates that replay. No files are written.
 """
 function forecast_receipts(replay::RangeReplay,dir,issued;
                            expected_sha256=nothing,expected_replay_sha256=nothing)
     config = replay.config
+    feedback_state = verified_feedback(replay)
     step = receipt_snapshot(config,dir,issued,replay.cache,expected_sha256;adaptive=true)
     cache = step.cache
     issue = cache.issued
@@ -137,7 +159,7 @@ function forecast_receipts(replay::RangeReplay,dir,issued;
     s = step.snapshot
     isnothing(s.station) && isnothing(s.level_station) && isnothing(s.index_station) ||
         throw(ArgumentError("range updates require observed Dst"))
-    state = repeat_issue ? replay : learn_ranges(replay,s.history,issue)
+    state = repeat_issue ? feedback_state : learn_ranges(feedback_state,s.history,issue)
     widths = exp.(state.log_width)
     request = isnothing(state.quiet) ? nothing : S.QuietRequest(state.quiet)
     packet = predict_snapshot(config,s,collect(widths),request)
