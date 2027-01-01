@@ -818,7 +818,7 @@ julia --project="$F/native" "$F/test/check_index_gap.jl" ext200
 The Julia check compares hour six with and without the option, including
 all unchanged forecasts. It reports the best reference and resamples
 paired weeks 5,000 times. For forecasts starting at or below −50 nT in
-the received view, the chronological comparison improved from 22.420 to
+the received view of an earlier fit, the chronological comparison improved from 22.420 to
 22.204 nT over 51 forecasts. The separate storm exclusion test worsened
 from 50.811 to 50.825 nT over 22 forecasts. Both results come from
 development data. Keep the option off for a sealed evaluation.
@@ -829,6 +829,53 @@ and threshold checks, see `index_gap_point!` in `src/storm_forecaster/forecaster
 The full outage check still scores all scheduled forecasts, including
 those for which the live function `forecast_if_current` would return
 `nothing`.
+
+### Check hours five and six without the minute index
+
+For a chronological run, add `--index-trend` to `--index-gap` in
+`default` or `recovery` mode. Start in 2014 or later and leave the
+assessment sealed. Set `MODEL_NORM` to the matching packaged fit.
+
+```sh
+julia --project="$F/native" "$F/test/check_index_trend.jl" norm 1 "$MODEL_NORM"
+julia --project="$F/native" "$F/test/check_index_trend.jl" norm 0 "$MODEL_NORM"
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 1 recovery --index-gap --index-trend
+```
+
+The paired comparison uses the same sixth-hour smoothing on both
+sides. Supplying the model folder also checks unused five-minute
+issues. For that schedule both views use the latest hour whose end
+precedes issue by at least 65 minutes. The received comparison skips
+windows in which the displayed Dst version changes. Each score keeps
+the corresponding observations together in 27-day blocks.
+
+For each lead h, form the difference between the point prediction and
+the storm equation. Interpolate these differences between hours four
+and seven and between hours three and seven. The longer line receives
+weight 1/(h − 2), and the shorter line receives the rest. Both give
+the original value for a linear sequence. Take half the distance to
+the interpolation. Add one quarter of the confirmed trend, limited
+to one hour of passive recovery before it decays on a 7.7-hour time
+scale. Halve the total adjustment at hour six, which was already
+smoothed. The weights and decay time are development choices.
+
+On the measured-wind Julia fit, the 2014–2019 comparison included
+49 received storm starts with the minute index missing. Error at
+hour five fell from 20.356 to 19.966 nT against 20.082 nT for the
+best reference. At hour six it fell from 22.808 to 22.612 nT against
+22.775 nT. On the eight targets at or below −100 nT at hour six,
+49.111 nT still exceeded the reference error of 46.904 nT. In the
+archive, the correction changed 65 of 128 storm starts.
+
+At the additional start times, root mean square error across hours
+five and six fell from 15.369 to 15.346 nT in the archive (11,505
+starts) and from 16.739 to 16.694 nT in the received view (9,034
+starts). Leaving out any one week preserved both improvements. The
+95% intervals for the changes from 4,000 draws of 27-day blocks
+were −0.080 to +0.042 and −0.102 to +0.028 nT. Both include zero.
+For starts at or below −100 nT, the sixth-hour mean absolute error
+rose by 0.037 and 0.017 nT, respectively. Keep this option off by
+default. These checks reuse development years.
 
 ### Check the first forecast after loading
 

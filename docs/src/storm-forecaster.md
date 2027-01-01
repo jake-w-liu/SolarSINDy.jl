@@ -278,12 +278,40 @@ sudden change in the wind. If the result would cross a storm threshold,
 the original point stays in place. The seven-hour minimum can fall.
 The other hourly points, ranges and warning probabilities stay fixed.
 
-This is a development option. For 51 storm starts with the minute index
+This is a development option. On an earlier fit, for 51 storm starts with the minute index
 removed from the 2014–2019 received data, the sixth-hour root mean square
 error fell from 22.420 to 22.204 nT. The best reference scored 22.345 nT.
 For the eight forecasts with an observed sixth-hour Dst at or below
 −100 nT, the revised error of 49.188 nT still exceeded the reference
 error of 46.664 nT. The two groups can overlap.
+
+### Hours five and six with a missing minute index
+
+For a fitted model, add `index_trend=true` to the index-gap option.
+Use this only in development, starting on 1 January 2014 UTC.
+
+```julia
+limits = S.known_at(issue; index_delay=14405, dst_delay_hours=1)
+p = S.forecast_if_current(model, history, issue;
+                          known=limits, index_gap=true, index_trend=true)
+```
+
+The same age and storm limits apply. The adjustment smooths the
+corrections at hours five and six using hours three, four and seven.
+The storm equation still supplies the physical response at each hour.
+
+The model compares the observed change over the last available hour
+with the change predicted by the equation. If the error has the same
+sign as the three-hour trend, part of that trend carries forward.
+The three-hour change ends at the estimated current level. The longer
+the delay and the forecast lead, the smaller the contribution.
+
+Compared with `index_gap=true` alone, the option preserves the hourly
+and minimum classifications at −30, −50, −100, −150, −200, −250 and
+−300 nT. The minimum can decrease within its class. Prediction intervals
+and probabilities stay fixed. The identity adds `+index-trend`. This
+is off by default. The [training guide](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/storm_forecaster/README.md#check-hours-five-and-six-without-the-minute-index)
+gives the paired results and the remaining errors.
 
 ### Hours two to seven without either wind feed
 

@@ -64,11 +64,14 @@ function add_station_error!(q,sd,tail)
     return q
 end
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false, wind_gap=nothing, delay_consensus::Bool=false, plasma_injection::Bool=false)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false, wind_gap=nothing, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
         error("use station response only with default or recovery")
+    index_trend && !index_gap && error("index trend requires the minute-index correction")
+    index_trend && firstyear<year(SF.INDEX_TREND_AVAILABLE) &&
+        error("index trend is unavailable before 2014 UTC")
     index_gap && !(mode in (:default,:recovery)) &&
         error("use the minute-index correction only with default or recovery")
     plasma_partition && firstyear<year(SF.PLASMA_PARTITION_AVAILABLE) && error("fixed plasma partition shares use training data through 2013")
@@ -98,6 +101,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     require_assessment(last)
     verify_replay_files(dir;ground,activity=plasma_partition)
     s = masks_for(dir)
+    index_trend && held(s.spec) && error("index trend requires a chronological split")
     delay_consensus && held(s.spec) && error("delay consensus requires a chronological split")
     plasma_injection && held(s.spec) && error("plasma injection requires a chronological split")
     has_gap && held(s.spec) && error("wind gap replay requires a chronological split")
@@ -237,6 +241,13 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     if index_gap
         for j in eachindex(r)
             SF.index_gap_point!(@view(point[:,j]),@view(equation[:,j]),level[j],ages[j])
+        end
+    end
+    if index_trend
+        err,change = SF.index_trend_columns(names)
+        for (j,i) in pairs(r)
+            SF.index_trend_point!(@view(point[:,j]),@view(equation[:,j]),
+                                  level[j],ages[j],x[err,i],x[change,i])
         end
     end
     if quiet_bias

@@ -365,10 +365,14 @@ end
 # A missing minute index leaves the last completed Dst measurement as
 # the start. The received hourly series becomes final 125 minutes after
 # the start of an hour, or 65 minutes after its end.
-function index_gap_point!(point, equation, level, ages)
+@inline function index_gap_start(level,ages)
     field, plasma, index, dst = ages
-    index >= STEP_MINUTES * AGE_LIMIT_BINS && 65 <= dst < 125 &&
-        max(field,plasma) < dst && Float32(level) <= -50f0 || return false
+    return index >= STEP_MINUTES * AGE_LIMIT_BINS && 65 <= dst < 125 &&
+        max(field,plasma) < dst && Float32(level) <= -50f0
+end
+
+function index_gap_point!(point, equation, level, ages)
+    index_gap_start(level,ages) || return false
     # Smooth the correction only. Keep the sixth hour's physical response
     # even when it bends sharply between the two neighbouring forecasts.
     residual(h) = point[h] - equation[h]
@@ -382,7 +386,7 @@ function index_gap_point!(point, equation, level, ages)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, plasma_injection=false, estimated_dst=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, plasma_injection=false, index_trend=false, estimated_dst=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths[1:7]` stretch
 the hourly distributions around their medians. `widths[8]` adjusts the 90% range of their minimum around
@@ -466,6 +470,14 @@ between points and the storm equation at hours five to seven. It never
 crosses a storm threshold. The expected minimum may fall. Intervals and
 probabilities stay fixed. This is an experimental development option.
 
+With `index_trend=true` and `index_gap=true`, a fitted model also
+smooths residuals at hours five and six. A bounded three-hour trend
+contributes only if it agrees with the error over the latest observed
+hour. The change preserves hourly and minimum warning classes from
+the index-gap forecast. The lower point can reduce the minimum. Odds
+and intervals are unchanged. This development option requires an
+issue on or after 2014-01-01 UTC.
+
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. The optional `--carry` fit also updates
 the second hour for starts at or below −50 nT if its storm classification stays the same.
@@ -476,10 +488,10 @@ or station errors outside (0, 18.541033] nT at training precision disable the re
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false,
+                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false,
                   estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
     return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,estimated_dst,quiet))
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,estimated_dst,quiet))
 end
 
 # Return the level used to build level_minus_dst, before the display
@@ -531,8 +543,10 @@ end
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false,
+                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false,
                            estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+    index_trend && (!index_gap || isempty(m.corrections)) &&
+        throw(ArgumentError("index trend requires index_gap=true and a fitted model"))
     plasma_injection && isempty(m.corrections) &&
         throw(ArgumentError("plasma injection requires a fitted model"))
     delay_consensus && isempty(m.corrections) &&
@@ -685,6 +699,15 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     if index_gap && !isempty(m.corrections)
         index_gap_point!(value,equation,s.level,ages)
         identity *= "+index-gap"
+        if index_trend
+            instant >= INDEX_TREND_AVAILABLE ||
+                throw(ArgumentError("index trend is unavailable before 2014 UTC"))
+            identity *= "+index-trend"
+            if index_gap_start(s.level,ages)
+                err,change = INDEX_TREND_COLUMNS()
+                index_trend_point!(value,equation,s.level,ages,x[err],x[change])
+            end
+        end
     end
     if plasma_partition && !isempty(m.quantiles) && !isempty(m.corrections)
         instant >= PLASMA_PARTITION_AVAILABLE ||
