@@ -643,6 +643,30 @@ time increased in all 20 comparisons across the two views and thresholds.
 The false-alarm count also increased in 14. The matched benchmark alone
 cannot establish performance at fixed cutoffs.
 
+### Test quiet-period feedback
+
+Use a chronological development split in `default` or `recovery` mode.
+Run each comparison with and without `--quiet-bias`, keeping all other
+arguments fixed. For example, the received view uses the following pair.
+
+```sh
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 1 recovery
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 1 recovery --quiet-bias
+```
+
+Only ordinary full-hour forecasts supply feedback. Wait nine hours
+before reading each group of seven outcomes. In the received view,
+exclude a target from feedback if the monthly Dst reference would
+change before that hour settled. Keep it in the forecast score. An
+older simulated page also limits which complete days can contribute,
+even when a station estimate supplies the current level.
+
+The [receipt replay](../../docs/src/storm-receipts.md) describes the
+window, shrinkage and alert thresholds. The live analogue learns from
+the first mature observation in each replay. The historical comparison
+uses simulated publication times. A storm exclusion split has no
+continuous record of past errors, so this option rejects it.
+
 ### Test a gap in the minute index
 
 Add `--index-gap` to a development replay in `default` or `recovery` mode.

@@ -145,16 +145,16 @@ chance lies between the largest hourly probability and the sum of all seven.
 """
 forecast_snapshot(config::SnapshotModel, s::Snapshot) = predict_snapshot(config,s,ones(S.TARGET_COUNT))
 
-function predict_snapshot(config::SnapshotModel, s::Snapshot, widths)
+function predict_snapshot(config::SnapshotModel, s::Snapshot, widths, quiet=nothing)
     config.parameters_sha256 == s.parameters_sha256 || throw(ArgumentError("station parameters changed"))
     model = config.model
     issued = s.history.origin + Minute(s.minute)
-    f = S.forecast_if_current(model,s.history,s.minute; known=s.known, widths,
+    f = S.forecast_if_current(model,s.history,s.minute; known=s.known, widths, quiet,
                               estimated_dst=!isnothing(s.level_station))
     method = isempty(model.corrections) ? "equation" : "fitted"
     digests = Digests((config.model_sha256,config.parameters_sha256))
     header = merge((schema="SolarSINDy.forecast.v1", issued=stamp(issued), development=true,
-                    method=method, identity=model.identity), digests, (input=provenance(s),))
+                    method=method, identity=isnothing(quiet) ? model.identity : model.identity*"+quiet-bias"), digests, (input=provenance(s),))
     if isnothing(f)
         return merge(header,(status="withheld",reason="no current field or ground level",forecast=nothing))
     end

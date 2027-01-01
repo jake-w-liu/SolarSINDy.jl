@@ -178,7 +178,7 @@ spacecraft Wind had in common, that of DSCOVR 0.24 mV/m, and the mean of ACE and
 See [forecasts from recorded observations](storm-receipts.md) for the
 JSON packet, sensor checks and commands to capture and replay NOAA
 responses. The guide also shows how to update forecast ranges from
-delayed hourly Dst.
+delayed hourly Dst and how to test a correction for persistent errors in quiet periods.
 
 ## Use from Julia
 
@@ -481,32 +481,8 @@ validated as a replacement input to the storm equations.
 
 ### API reference
 
-```@docs
-SolarSINDy.StormForecaster
-SolarSINDy.StormForecaster.StormHistory
-SolarSINDy.StormForecaster.KnownUntil
-SolarSINDy.StormForecaster.known_at
-SolarSINDy.StormForecaster.StormEquation
-SolarSINDy.StormForecaster.StormModel
-SolarSINDy.StormForecaster.load_storm_model
-SolarSINDy.StormForecaster.StationModel
-SolarSINDy.StormForecaster.load_station_model
-SolarSINDy.StormForecaster.GroundModel
-SolarSINDy.StormForecaster.load_ground_model
-SolarSINDy.StormForecaster.equation_only_model
-SolarSINDy.StormForecaster.forecast
-SolarSINDy.StormForecaster.forecast_if_current
-SolarSINDy.StormForecaster.forecast_with_onset_priority
-SolarSINDy.StormForecaster.forecast_outage_speed
-SolarSINDy.StormForecaster.OutageWindModel
-SolarSINDy.StormForecaster.load_outage_wind_model
-SolarSINDy.StormForecaster.StormForecast
-SolarSINDy.StormForecaster.STORM_LEVELS_NT
-SolarSINDy.StormForecaster.chance_of_lowest
-SolarSINDy.StormForecaster.RangeControl
-SolarSINDy.StormForecaster.range_widths
-SolarSINDy.StormForecaster.learn!
-```
+The [storm forecast API](storm-forecast-api.md) lists the forecast types,
+models, options, range controller and probability queries.
 
 ## Development results
 

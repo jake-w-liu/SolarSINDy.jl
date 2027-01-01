@@ -434,9 +434,9 @@ Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer;
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                   ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false,
-                  estimated_dst::Bool=false)
+                  estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
     return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,estimated_dst))
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,estimated_dst,quiet))
 end
 
 # Return the level used to build level_minus_dst, before the display
@@ -489,7 +489,10 @@ end
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                            ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false,
-                           estimated_dst::Bool=false)
+                           estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+    if !isnothing(quiet) && (isempty(m.quantiles) || isempty(m.corrections))
+        throw(ArgumentError("quiet feedback requires a fitted model"))
+    end
     plasma_partition && !plasma_relaxation &&
         throw(ArgumentError("plasma partition requires plasma relaxation"))
     Base.require_one_based_indexing(widths)
@@ -519,6 +522,11 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         for k in 1:FORECAST_HOURS
             other = Float64(Float32(ws.second[k]))
             fitted[k] += opinion_weight(m.second, k, depth) * (other - fitted[k])
+        end
+        # Use the same Float32 values as final.f32, before clipping,
+        # optional corrections or any feedback from earlier issues.
+        if !isnothing(quiet)
+            quiet.raw = ntuple(k->Float64(fitted[k]),FORECAST_HOURS)
         end
         clamp!(fitted, LOWEST_DST_NT, HIGHEST_DST_NT)
         fitted[end] = minimum(fitted)
@@ -643,6 +651,11 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             reference = run_second!(similar(ws.second),ws.window,s.now,s.level;driving,curve=m.hourly_curve)
             partition_point!(value,h,s.known.field,s.known.index,s.level,lower,reference[7],ages[3])
         end
+    end
+    if !isnothing(quiet)
+        quiet.shifts = quiet_shifts(quiet.history,instant,ages,something(quiet.cutoff,instant))
+        quiet_point!(value,equation,ws.runs.spread,s.level,s.now.driver,ages,quiet.shifts)
+        identity *= "+quiet-bias"
     end
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions, factor, knots)
 end

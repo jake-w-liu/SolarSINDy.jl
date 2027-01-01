@@ -97,9 +97,17 @@ function cli(args)
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full, assess or onset-priority")
         stage=="onset-priority" && priority_period(parse(Int,args[3]),parse(Int,args[4]),Symbol(args[6]))
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition = replay_options(args[n+1:end])
+        options = args[n+1:end]
+        quiet_bias = "--quiet-bias" in options
+        if quiet_bias
+            count(==("--quiet-bias"),options)==1 || error("duplicate --quiet-bias")
+            stage in ("onset-priority","watches") && error("use quiet feedback for forecast scores")
+            options = filter(!=("--quiet-bias"),options)
+        end
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition = replay_options(options)
         d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
-                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition)
+                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,quiet_bias)
+        quiet_bias && println("Quiet-period feedback enabled")
         isnothing(ground_model) || println("Ground model ",ground_model.checksum)
         station_response && println("Station response enabled")
         index_gap && println("Sixth-hour minute-index correction enabled")
@@ -133,8 +141,8 @@ function cli(args)
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl onset-priority NAME FIRST_YEAR LAST_YEAR VIEW default|recovery BASELINE_ROOT [replay options]
             storm.jl outage-clocks|outage-clocks-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
-            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition]
+            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition] [--quiet-bias]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition] [--quiet-bias]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT

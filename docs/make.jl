@@ -20,6 +20,7 @@ makedocs(
         "Rate of Change of the Ground Field" => "ground-rates.md",
         "API Reference" => [
             "Core API" => "api.md",
+            "Storm Forecast API" => "storm-forecast-api.md",
             "Published Lund Dst Reference" => "lund-dst-reference.md",
             "Forecasting And Alarms" => "forecast-api.md",
             "Operational API" => "operational-api.md",

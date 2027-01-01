@@ -8,7 +8,32 @@ const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","h
 # hours. It cannot supply an uninterrupted history of forecast residuals.
 clock_history(spec, enabled) = enabled && !held(spec)
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false)
+# This is a forward replay of a chronological development split. Each
+# target is first read after the seven hours and both publication lags
+# have elapsed. A version change invalidates a received target for
+# feedback, even though it remains available for the score.
+function replay_quiet!(point,raw,equation,spread,level,driver,ages,issue,arrived,full,y,v)
+    q = SF.QuietHistory()
+    next = 1
+    for i in eachindex(issue)
+        t = issue[i]
+        while next<=length(full) && issue[full[next]]+540<=t
+            j = full[next]
+            origin = EPOCH+Minute(issue[j])
+            for k in 1:7
+                feedback_available(issue[j],k,v) && isfinite(y[k,j]) || continue
+                SF.record_quiet!(q,origin,k,raw[k,j],y[k,j],origin+Hour(9))
+            end
+            next += 1
+        end
+        shifts = SF.quiet_shifts(q,EPOCH+Minute(t),ages[i],EPOCH+Minute(arrived[i]))
+        SF.quiet_point!(@view(point[:,i]),@view(equation[:,i]),@view(spread[:,i]),
+                        level[i],driver[i],ages[i],shifts)
+    end
+    return nothing
+end
+
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
@@ -23,7 +48,9 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         error("use the ground fit only with archive default or recovery")
     ground && !isnothing(ground_model.activity) && !plasma_relaxation &&
         error("second-hour ground model requires plasma relaxation")
-    (ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
+    quiet_bias && !(mode in (:default,:recovery)) &&
+        error("quiet feedback requires default or recovery")
+    (quiet_bias || ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
@@ -32,6 +59,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     ground && held(s.spec) && error("ground replay requires a chronological split")
     plasma_partition && held(s.spec) && error("plasma partition requires a chronological split")
     history = clock_history(s.spec, use_clock)
+    quiet_bias && !history && error("quiet feedback requires a chronological split and clock")
     z = read_ranges(dir,s)
     pos = findall(j -> begin
         i = z["rows"][j]+1
@@ -156,6 +184,11 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         for j in eachindex(r)
             SF.index_gap_point!(@view(point[:,j]),@view(equation[:,j]),level[j],ages[j])
         end
+    end
+    if quiet_bias
+        raw = matrix(dir,"final",8,s.n)[1:7,r]
+        spread = x[[feature(names,"spread_$k") for k in 1:7],r]
+        replay_quiet!(point,raw,equation,spread,level,driver,ages,issue,arrived,full,y,view)
     end
     # Preserve the original extrapolation of the lowest knot for every
     # adjusted column. Rebuilding the tail from the new 5% value changes odds.

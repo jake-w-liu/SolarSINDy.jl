@@ -290,6 +290,47 @@ the sequence of forecasts and updates. A difference in the reported
 numbers, including a change in floating-point arithmetic, can change the
 hash. The command stops before writing a mismatched result.
 
+## Correct persistent errors in quiet periods
+
+A forecast can stay a few nT too high or too low over several weeks.
+The optional quiet correction estimates this offset separately for each
+lead. It requires a fitted model. To test it, replay the same issues twice,
+first with `--adaptive` alone and then with the extra flag.
+
+```sh
+julia --project=. examples/storm_receipts.jl replay receipts --adaptive --quiet-bias < issues.txt
+```
+
+From Julia, start with `RangeReplay(model; quiet_bias=true)`. Keep the
+same options when restarting from the issue list. The two runs have
+different replay hashes. Use the receipt hashes to check that both runs
+saw the same pages.
+
+Only issued forecasts on the UTC hour contribute errors. For each target,
+subtract the original fitted mean from the first mature observed Dst.
+Using the original fit avoids feeding the correction back into itself.
+Each error has a limit of 18 nT times the square root of the lead in hours.
+The controller uses up to 60 complete issue days within the current UTC
+year. It leaves at least five days plus nine hours between these days and
+the new forecast. When a ground data age reaches the five-day reporting
+limit it leaves eleven days plus nine hours. For wind it leaves 26 days
+plus nine hours. The longer separation takes precedence.
+
+The controller divides each sum by the number of errors plus 504.
+This gives zero bias the weight of three weeks of hourly forecasts.
+The seven values in `feedback.quiet_shifts_nt` are the proposed shifts,
+each limited to 2.5 nT times the square root of the lead in hours.
+A withheld issue has no shifts. Stale inputs, disagreement with the
+equation and a wide spread among wind histories reduce the adjustment.
+
+The adjustment vanishes if the starting level or any hourly mean is
+at or below −50 nT, or the current driver reaches 2 mV/m. A corrected
+mean cannot cross −50, −100, −150, −200 or −300 nT. Other cutoffs, such
+as −30 nT, can change. The forecast minimum falls if needed to stay at or
+below all seven means. The correction leaves the adaptive intervals and
+probabilities unchanged. Check the results on your own observation
+sequence before using this experimental option.
+
 ## Snapshot API
 
 ```@docs
