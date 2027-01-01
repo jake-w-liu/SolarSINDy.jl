@@ -1961,9 +1961,9 @@ clock, pressure and plasma recovery adjustments and the probability of crossing.
 
 The original Python research scripts and their tests remain available to reproduce earlier experiments
 and to check Julia results independently. They have their own dependency file. They are outside the
-Julia path for data preparation, fitting, verification, scoring and serving. The historical copies of
-the sensitivity and plotting scripts still use their original environments. A run made with the old launcher has a
-different checkpoint format. Start a fresh directory for the Julia trainer.
+Julia path for data preparation, fitting, verification, scoring and serving. For a sensitivity check in Julia,
+use the `storm.jl sensitivity` command above. A run made with the old launcher has a different
+checkpoint format. Start a fresh directory for the Julia trainer.
 
 The range trees receive the same single-precision inputs used during fitting. The service
 rounds the equation and corrected values at the table boundaries before computing the two

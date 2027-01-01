@@ -32,6 +32,7 @@ include("archive_dst_timing.jl")
 include("data_cleaning.jl")
 include("metrics.jl")
 include("performance_statistics.jl")
+include("dst_verification.jl")
 include("forecast.jl")
 include("operational_artifacts.jl")
 include("static_stack.jl")
@@ -89,7 +90,7 @@ export # Tables
        save_storm_catalog, load_storm_catalog,
        # Metrics
        rmse, mae, correlation, skill_score, prediction_efficiency,
-       metrics_summary, wilcoxon_signed_rank_p,
+       metrics_summary, dst_verification, wilcoxon_signed_rank_p,
        paired_storm_statistics, holm_adjust,
        write_paired_storm_statistics, write_holm_adjustment,
        # Forecast

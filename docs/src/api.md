@@ -93,6 +93,6 @@ Private = false
 
 ```@autodocs
 Modules = [SolarSINDy]
-Pages = ["metrics.jl", "performance_statistics.jl"]
+Pages = ["metrics.jl", "dst_verification.jl", "performance_statistics.jl"]
 Private = false
 ```

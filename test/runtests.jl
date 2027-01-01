@@ -51,6 +51,7 @@ const FILES = [
     "test_data_pipeline_cleaning.jl",
     "test_discovery_provenance.jl",
     "test_dst_now.jl",
+    "test_dst_verification.jl",
     "test_external_dst_receipt_timing.jl",
     "test_external_dst_snapshot_collector.jl",
     "test_finite_interpolation.jl",
