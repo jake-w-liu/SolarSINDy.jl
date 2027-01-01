@@ -878,6 +878,46 @@ end
     end
 end
 
+@testset "Delayed wind chronology and reference trajectories" begin
+    S = R.SF
+    for mode in setdiff(collect(R.MODES),[:default,:recovery])
+        @test_throws "default or recovery" R.replay("absent",2014,2019,0,mode;delay_consensus=true)
+    end
+    @test_throws "before 2014" R.replay("absent",2013,2019,0,:default;delay_consensus=true)
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed" R.replay("absent",2014,2019,1,:recovery;delay_consensus=true)
+    end
+    bad = ["absent","2014","2019","0","default"]
+    flag = "--delay-consensus"
+    @test_throws "duplicate --delay-consensus" R.cli(["outages";bad;flag;flag])
+    @test_throws "forecast scores" R.cli(["watches";bad;flag])
+    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
+
+    n = 40*288
+    t = 39*1440+15
+    h = S.StormHistory(DateTime(2015), fill(1.,n),fill(-2.,n),
+        [8sin(i/10) for i in 1:n],fill(10.,n),fill(400.,n),fill(5.,n),fill(1e5,n),
+        [2+sin(i/8) for i in 1:n],[sin(i/10)-78 for i in 1:n],0,fill(-75.,n÷12))
+    ws = S.Workspace()
+    ref = S.WindRun(S.DEFAULT_EQUATION,h)
+    out,last = zeros(Float32,7,4,1),zeros(Float32,1)
+    drivers = Float32[3,1,0,4,5,1,0]
+    _,names = S.input_name_lists()
+    columns = map(k->only(findall(==(k),names)),S.DELAY_CHANGES)
+    for age in (15,65,120,125,300,900,1200,2880)
+        limits = S.known_at(t;wind_delay=age)
+        s = S.prepare!(ws,h,S.DEFAULT_EQUATION,ref,t,limits)
+        R.reference_row!(out,last,1,S.Workspace(),h,S.DEFAULT_EQUATION,ref,t,limits,
+                         reshape(drivers,:,1))
+        @test S.delayed_wind(t,limits,S.elapsed_minutes(t,s.known),s.level,s.known.level_error)
+        @test last[1]==Float32(s.level)
+        @test S.delay_trajectories(ws.window,s.now,s.level,drivers)==out[1:3,:,1]
+        o = S.naming_writer()
+        S.index_inputs!(o,h,s.storm,s.level,S.zero_at(s.zero,s.issue),s.issue,s.known)
+        @test S.delay_changes(h,s)==map(j->o.values[j],columns)
+    end
+end
+
 @testset "Wind-independent station fit and artifact" begin
     # Two equal weeks, with constant 3 nT change and an intercept only.
     x = zeros(30,15)

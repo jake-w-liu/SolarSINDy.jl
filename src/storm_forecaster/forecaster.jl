@@ -382,7 +382,7 @@ function index_gap_point!(point, equation, level, ages)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, estimated_dst=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, estimated_dst=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths[1:7]` stretch
 the hourly distributions around their medians. `widths[8]` adjusts the 90% range of their minimum around
@@ -436,6 +436,18 @@ fifth percentile controls the adjustment, independent of `widths`. A change
 of storm class cancels the adjustment. The minimum can fall. Intervals and
 odds are unchanged. This option is experimental.
 
+With `delay_consensus=true`, a fitted model can adjust hours two and
+three during an explicitly delayed wind feed. The two wind cutoffs must
+coincide, both measurements must be more than ten minutes old, and the
+index must be fresh with zero reported error. Use only for starts in
+(−150, −50] nT. A move toward persistence and four physical estimates
+requires all five to be on the same side of the point and support from
+the ground trend. The newest wind must be at most two hours old, or the
+delivery cutoff at least twelve hours behind its estimated arrival at Earth.
+Intermediate delays leave the points unchanged. Only the minimum
+may change with the hourly points. Probabilities and intervals stay
+fixed. This is a development option for issues from 2014-01-01 UTC.
+
 With `index_gap=true`, a fitted model can smooth its sixth-hour point
 correction during a minute-index outage. This requires a starting level at
 or below −50 nT, no minute index in five days, an hourly Dst age of at
@@ -455,10 +467,10 @@ or station errors outside (0, 18.541033] nT at training precision disable the re
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false,
+                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false,
                   estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
     return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,estimated_dst,quiet))
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,estimated_dst,quiet))
 end
 
 # Return the level used to build level_minus_dst, before the display
@@ -510,8 +522,10 @@ end
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false,
+                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false,
                            estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+    delay_consensus && isempty(m.corrections) &&
+        throw(ArgumentError("delay consensus requires a fitted model"))
     if !isnothing(quiet) && (isempty(m.quantiles) || isempty(m.corrections))
         throw(ArgumentError("quiet feedback requires a fitted model"))
     end
@@ -683,6 +697,17 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         quiet.shifts = quiet_shifts(quiet.history,instant,ages,something(quiet.cutoff,instant))
         quiet_point!(value,equation,ws.runs.spread,s.level,s.now.driver,ages,quiet.shifts)
         identity *= "+quiet-bias"
+    end
+    if delay_consensus
+        instant >= DELAY_CONSENSUS_AVAILABLE ||
+            throw(ArgumentError("delay consensus is unavailable before 2014 UTC"))
+        identity *= "+delay-consensus"
+        if isfinite(s.storm.level) && delayed_wind(s.issue,s.limits,ages,s.level,s.known.level_error)
+            traces = delay_trajectories(ws.window,s.now,s.level,ws.hours)
+            lag = s.issue - STEP_MINUTES*s.limits.field
+            delay_consensus!(value,traces,s.level,ages[1],s.now.driver,s.now.travel_minutes,
+                             lag,delay_changes(h,s))
+        end
     end
     if !isnothing(m.wind_gap) && isfinite(s.storm.level)
         wind_gap_point!(value,initial,m.wind_gap,s.known.level_error,ages,x,m.second,s.level-present)

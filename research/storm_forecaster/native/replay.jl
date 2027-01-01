@@ -64,7 +64,7 @@ function add_station_error!(q,sd,tail)
     return q
 end
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false, wind_gap=nothing)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, quiet_bias::Bool=false, wind_gap=nothing, delay_consensus::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
@@ -81,15 +81,20 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         error("second-hour ground model requires plasma relaxation")
     quiet_bias && !(mode in (:default,:recovery)) &&
         error("quiet feedback requires default or recovery")
+    delay_consensus && !(mode in (:default,:recovery)) &&
+        error("delay consensus requires default or recovery")
+    delay_consensus && firstyear<year(SF.DELAY_CONSENSUS_AVAILABLE) &&
+        error("delay consensus is unavailable before 2014 UTC")
     has_gap = !isnothing(wind_gap)
     has_gap && !(mode in (:default,:recovery)) &&
         error("wind gap correction requires default or recovery")
-    (has_gap || quiet_bias || ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
+    (delay_consensus || has_gap || quiet_bias || ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response || index_gap) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
     verify_replay_files(dir;ground,activity=plasma_partition)
     s = masks_for(dir)
+    delay_consensus && held(s.spec) && error("delay consensus requires a chronological split")
     has_gap && held(s.spec) && error("wind gap replay requires a chronological split")
     ground && held(s.spec) && error("ground replay requires a chronological split")
     plasma_partition && held(s.spec) && error("plasma partition requires a chronological split")
@@ -233,6 +238,22 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         raw = matrix(dir,"final",8,s.n)[1:7,r]
         spread = x[[feature(names,"spread_$k") for k in 1:7],r]
         replay_quiet!(point,raw,equation,spread,level,driver,ages,issue,arrived,full,y,view)
+    end
+    if delay_consensus
+        # Wind cutoffs are in the original issue schedule. Ages alone
+        # cannot distinguish a late feed from a naturally missing sample.
+        rows = table_rows()
+        verify_issue_rows(rows)
+        travel = input("travel")
+        cols = map(k->feature(names,k),SF.DELAY_CHANGES)
+        for (j,i) in pairs(r)
+            SF.delayed_wind(issue[j],rows[i].known,ages[j],level[j],error_sd[j]) || continue
+            last_level[j]==level[j] || error("delayed wind needs the latest ground level")
+            lag = issue[j]-SF.STEP_MINUTES*rows[i].known.field
+            changes = map(k->x[k,i],cols)
+            SF.delay_consensus!(@view(point[:,j]),@view(refs[:,:,j]),level[j],
+                                 ages[j][1],driver[j],travel[j],lag,changes)
+        end
     end
     gap_checksum = if has_gap
         replay_wind_gap!(point,initial,dir,wind_gap,s,names,x,r,issue,level,error_sd,ages)

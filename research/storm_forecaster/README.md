@@ -710,6 +710,45 @@ a file from a different parent. To use the continuation in the forecast
 API, pass its path as `wind_gap` when loading the same packaged fit.
 See the [forecast guide](../../docs/src/storm-forecaster.md).
 
+### Test delayed wind against persistence and two equations
+
+Use a chronological run, the station fit from `--carry` and the ground
+fit for the same archive. Keep assessment after 2019 sealed. Set
+`MODEL_NORM` to the directory of the matching packaged storm fit.
+
+```sh
+julia --project="$F/native" "$F/test/check_delay_consensus.jl" norm "$STORM_HOME/station-carry.txt" "$STORM_HOME/ground.txt" "$MODEL_NORM"
+julia --project="$F/native" "$F/storm.jl" outages norm 2014 2019 0 recovery --station "$STORM_HOME/station-carry.txt" --station-response --ground "$STORM_HOME/ground.txt" --dst-lag --index-gap --plasma-relaxation --plasma-partition --delay-consensus
+```
+
+The first command pairs the original archive forecasts with and without
+the change. Supplying the final directory also runs the public forecast
+twice at every unused five-minute archive issue starting at or below
+−50 nT. The check assigns one wind delay per issue with a separate
+random stream using the training distribution. The two forecasts share
+the same available observations. This second schedule revisits the same
+storms. It measures sensitivity to the timing of interruptions.
+
+With the measured wind fit, the original schedule had 94 such delayed
+starts. Root mean square error fell from 13.329 to 13.047 nT at hour
+two and from 17.523 to 17.106 nT at hour three. The latter difference
+from the best reference was under 0.002 nT. All five changed predictions
+improved, but the 95% block interval for the combined change reached
+zero. The strict outage test still fails in other groups.
+
+Across 13,139 rescheduled issues, 225 hourly errors decreased in magnitude
+and 199 increased. The combined root mean square error fell from 12.6176
+to 12.6127 nT. The 95% interval for the change from 4,000 draws of
+27-day blocks was −0.00952 to −0.00108 nT. The separate interval for
+hour two included zero. The mean absolute error fell by 0.00253 nT.
+These development results include repeated observations of storms used
+to select the rule. They do not measure performance on new storms.
+
+Use `--delay-consensus` only for chronological `default` and `recovery`
+replays from 2014 onwards. Repeat with `outages-all` to include hour five.
+The [forecast guide](../../docs/src/storm-forecaster.md) describes how
+to specify a cutoff at forecast time.
+
 ### Test a gap in the minute index
 
 Add `--index-gap` to a development replay in `default` or `recovery` mode.

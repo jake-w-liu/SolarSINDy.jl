@@ -81,6 +81,11 @@ function wind_gap_start(sd,ages)
            supported_station_error(Float32(sd))
 end
 
+# Keep both the operational storm levels and the intermediate warning
+# boundaries unchanged for optional wind corrections.
+changes_warning_class(a,b) = changes_storm_class(a,b) ||
+    any(t->(a<=t)!=(b<=t),(-30.,-150.,-250.))
+
 # A regression with the original sampling weights and one with equal
 # total weights on good and disrupted feeds must agree on the direction.
 # Take only the smaller change and preserve the second equation's share.
@@ -101,8 +106,7 @@ function wind_gap_point!(point,initial,gap,sd,ages,x,second,depth)
         isfinite(v) || throw(ArgumentError("nonfinite wind gap prediction"))
         next = clamp(v,LOWEST_DST_NT,HIGHEST_DST_NT)
         next==old && continue
-        changes_storm_class(old,next) && continue
-        any(t->(old<=t)!=(next<=t),(-30.,-150.,-250.)) && continue
+        changes_warning_class(old,next) && continue
         point[h] = next
         point[end] = min(point[end],next)
         changed = true

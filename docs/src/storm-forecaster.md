@@ -320,6 +320,40 @@ negative after removing any one of 313 weeks. Of 14,766 paired errors,
 hour six reached −100 nT. Removing the week of 17 March 2015 erased the
 gain on those severe cases. The option is off by default.
 
+### Hours two and three with delayed wind
+
+If both wind feeds arrive late, pass their actual cutoff to the forecast.
+For example, this call simulates a 90-minute interruption. The option uses
+a fitted model and requires an issue on or after 1 January 2014 UTC.
+
+```julia
+limits = S.known_at(issue; wind_delay=90)
+f = S.forecast_if_current(model, history, issue; known=limits, delay_consensus=true)
+```
+
+Both cutoffs must match and be more than ten minutes behind the issue.
+The last field and plasma samples must have the same age. The minute
+index must be at most ten minutes old, with zero station error, and
+hourly Dst less than an hour old. The starting level has to be above
+−150 nT and at or below −50 nT.
+
+The method compares each forecast with persistence and four trajectories.
+Two equations each run with a relaxing driver and with the predicted
+driver. A change requires all five estimates to lie on the same side of
+the forecast. The nearest estimate limits the change. With wind up to
+two hours old, the ground index must also have moved sharply in that
+direction. With a cutoff at least twelve hours beyond the wind travel
+time, at least two of three recent ground trends must support it.
+The method skips intermediate delays.
+
+The option adds `+delay-consensus` to the forecast identity. It can
+change hours two and three and lower the minimum. It preserves the
+seven thresholds listed above, odds and forecast intervals. It is off
+by default. In 2014–2019 only three of 94 scheduled archive storm
+starts with delayed wind changed. A single storm on 22 June 2015
+accounted for most of the gain. See the development comparison in the
+[training guide](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/storm_forecaster/README.md#test-delayed-wind-against-persistence-and-two-equations).
+
 ### Station forecasts during a wind outage
 
 The optional station model uses only ground measurements and time of day to predict
