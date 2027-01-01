@@ -30,6 +30,25 @@ isdefined(@__MODULE__,:StormResearch) || include(joinpath(@__DIR__,"..","storm.j
         annual("A","2014-01-01T00:00:00.0")
         @test R.older_forecasts(root,2014:2014,[t])[1,:,1,1]==[-12.,-12.]
 
+        # Different spellings of the same header must not let column
+        # order select a different score, even with a valid file hash.
+        path0 = joinpath(root,"A","operational","superlearner_rolling",name)
+        original = read(path0)
+        for key in (:issue_time_utc,:model_step_hours,R.OLD_COLUMNS...)
+            columns = [:issue_time_utc,:model_step_hours,R.OLD_COLUMNS...]
+            open(path0,"w") do io
+                println(io,join(columns,','),",\"",key,"\"")
+                for h in R.LEADS
+                    extra = key===:issue_time_utc ? "2014-01-01T01:00:00Z" : key===:model_step_hours ? 1 : -198
+                    println(io,join(("2014-01-01T00:00:00Z",h,fill(-12,10)...,extra),','))
+                end
+            end
+            @test_throws "duplicate annual column" R.older_forecasts(root,2014:2014,[t])
+            sha = Dict("superlearner_rolling/"*name=>R.digest(path0))
+            @test_throws "duplicate annual column" R.annual_source(path0,sha)
+        end
+        write(path0,original)
+
         # A failed read must release the checksum file for immediate repair.
         dir = joinpath(root,"A")
         path = joinpath(dir,"SHA256SUMS")

@@ -387,7 +387,7 @@ function _fetch_dst(; max_retries::Int=3, retry_delay_sec::Real=1.0,
                     throw(ArgumentError("Kyoto Dst response retained with ineligible actual clocks"))
             end
             resp.status == 200 || error("Kyoto Dst HTTP status $(resp.status)")
-            rows = JSON.parse(String(resp.body))
+            rows = JSON.parse(String(resp.body); duplicate_keys=:error)
             rows isa AbstractVector || error("Kyoto Dst response is not an array")
             times = DateTime[]; dst = Float64[]
             observations = Dict{DateTime,Float64}()
@@ -4232,6 +4232,28 @@ function _validate_feed_timestamps(issue_time::DateTime,
     return nothing
 end
 
+# Only the forecast anchor and its history use forecast support. Preserve
+# the original observations for verification, clock checks and replay.
+function _issuance_dst(times, values)
+    length(times) == length(values) ||
+        throw(DimensionMismatch("Dst times and values must have equal length"))
+    stamps = DateTime[]
+    levels = Float64[]
+    seen = Dict{DateTime,Float64}()
+    for (t,v) in zip(times, values)
+        SolarSINDy._usable_dst_anchor(v) || continue
+        if haskey(seen, t)
+            seen[t] == v || throw(ArgumentError("conflicting Kyoto Dst values at $t"))
+            continue
+        end
+        seen[t] = v
+        push!(stamps, t)
+        push!(levels, v)
+    end
+    isempty(levels) && error("Kyoto Dst feed has no observation in the supported forecast range")
+    return stamps, levels
+end
+
 function _latest_causal_index(times::AbstractVector{<:DateTime},
                               issue_time::DateTime,
                               source::AbstractString)
@@ -4399,6 +4421,7 @@ function issue_forecast(cfg::LiveVerifyConfig;
     # The tolerance above diagnoses small source-clock skew; it does not make post-issue
     # samples causal. Select the newest sample at or before the recorded issue time for
     # every source. All downstream solar-wind windows are capped at latest_common_sw.
+    dst_times, dst_vals = _issuance_dst(dst_times, dst_vals)
     latest_plasma_idx = _latest_causal_index(plasma.time_tag, issue_time, "Plasma")
     latest_mag_idx = _latest_causal_index(mag.time_tag, issue_time, "Magnetic-field")
     dst_anchor_idx = _latest_causal_index(dst_times, issue_time, "Kyoto Dst")

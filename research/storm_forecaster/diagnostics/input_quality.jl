@@ -74,17 +74,10 @@ function shown(kyoto,folder;stop=END)
     offset = I.hourly_levels(joinpath(folder,"ql_offset.csv"))
     jumps = I.hourly_levels(joinpath(folder,"ql_jump.csv"))
     difference = fill(NaN,n)
-    for line in eachline(kyoto)
-        startswith(line,"20") || continue
-        stamp,value = split(line,',')
-        date = Date(stamp[1:10])
-        date<stop || continue
-        target = parse(Float64,value)
-        abs(target)<2000 || continue
+    I.kyoto_hours(kyoto;stop) do date,h,target
         m = firstdayofmonth(date)
-        haskey(offset,m) || continue
-        k = parse(Int,stamp[12:13])+1
-        1<=k<=24 || error("invalid UTC hour")
+        haskey(offset,m) || return
+        k = h+1
         prev = m-Month(1)
         late = offset[m][k]
         early = haskey(offset,prev) && haskey(jumps,m) ? offset[prev][k]+jumps[m][k] : late

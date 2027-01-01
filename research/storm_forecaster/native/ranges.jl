@@ -13,6 +13,17 @@ function point_array(dir,n)
     return point
 end
 
+# A package compares 4,000 rows to the serving code. A missing point
+# on any other held row is still invalid. Unused rows may carry NaNs.
+function held_points(dir,n,rows)
+    values = point_array(dir,n)
+    for row in rows
+        row isa Integer && 0<=row<n || error("invalid held point index")
+        all(isfinite,@view values[:,row+1]) || error("invalid held point at row $row")
+    end
+    return values
+end
+
 function range_data(dir)
     s = masks_for(dir)
     names, x = features(dir,"",s.n)
@@ -38,29 +49,78 @@ function range_data(dir)
     return (; s,x,zero,level,error_sd,value,scale,selected,own,test,z,wt,fold)
 end
 
+# Every lead shares the large matrix of measurements at issue. Only
+# the two point-forecast differences depend on the lead. Keep their
+# original Float64 subtraction followed by one conversion to Float32.
+struct IntervalFeatures <: AbstractMatrix{Float32}
+    common::Matrix{Float32}
+    offsets::Matrix{Float32}
+    function IntervalFeatures(x::Matrix{Float32},point,baseline,level)
+        Base.require_one_based_indexing(point,baseline,level)
+        n = size(x,2)
+        n==length(point)==length(baseline)==length(level) ||
+            throw(DimensionMismatch("inconsistent interval feature columns"))
+        extra = Matrix{Float32}(undef,2,n)
+        for i in 1:n
+            extra[1,i] = point[i]-baseline[i]
+            extra[2,i] = point[i]-level[i]
+        end
+        return new(x,extra)
+    end
+end
+Base.size(x::IntervalFeatures) = (size(x.common,1)+2,size(x.common,2))
+Base.IndexStyle(::Type{IntervalFeatures}) = IndexCartesian()
+
+@inline function Base.getindex(x::IntervalFeatures,j::Int,i::Int)
+    @boundscheck checkbounds(x,j,i)
+    n = size(x.common,1)
+    return @inbounds j<=n ? x.common[j,i] : x.offsets[j-n,i]
+end
+
+# Fit and reference prediction need contiguous copies of selected
+# columns. They may contain repeats or arrive in a different order.
+function Base.getindex(x::IntervalFeatures,::Colon,indices::Vector{Int})
+    checkbounds(x,:,indices)
+    m,n = size(x)
+    subset = Matrix{Float32}(undef,m,length(indices))
+    for (j,i) in enumerate(indices)
+        copyto!(subset,1+(j-1)*m,x.common,1+(i-1)*(m-2),m-2)
+        subset[m-1,j] = x.offsets[1,i]
+        subset[m,j] = x.offsets[2,i]
+    end
+    return subset
+end
+
 function fit_quantiles(dir, d, rounds=150)
     use, own, test = d.selected, d.own, d.test
     qo = fill(NaN,7,8,length(own))
     qu = fill(NaN,7,8,length(use))
     qt = zeros(7,8,length(test))
-    trees = Array{String}(undef,RFOLDS,7,8)
+    engine = tree_engine()
+    trees = Array{model_type(engine)}(undef,RFOLDS,7,8)
     Threads.@threads for h in 1:8
-        X = vcat(d.x, reshape(Float32.(d.value[h,:] .- d.zero),1,:),
-                      reshape(Float32.(d.value[h,:] .- d.level),1,:))
+        X = IntervalFeatures(d.x,view(d.value,h,:),d.zero,d.level)
         for f in 0:RFOLDS-1
             train = [j for j in eachindex(use) if d.fold[use[j]] != f && isfinite(d.z[h,j])]
             r = findall(==(f),d.fold[use])
             o = findall(==(f),d.fold[own])
-            idx = vcat(own[o], use[r], test)
-            with_data(X[:,use[train]], d.z[h,train], d.wt[train], TREE_DATA) do data
+            idx = engine === :julia ? vcat(own[o], use[r]) : vcat(own[o], use[r], test)
+            fitting_data(engine,X[:,use[train]], d.z[h,train], d.wt[train], TREE_DATA) do data
                 for (k,p) in pairs(PROBS)
                     t, v = boost(data, "$QUANTILE_SETTINGS alpha=$p", rounds, X, idx)
                     trees[f+1,k,h] = t
                     a, b = length(o), length(o)+length(r)
                     qo[k,h,o] = v[1:a]
                     qu[k,h,r] = v[a+1:b]
-                    qt[k,h,:] .+= v[b+1:end] ./ RFOLDS
+                    if engine !== :julia
+                        qt[k,h,:] .+= v[b+1:end] ./ RFOLDS
+                    end
                 end
+            end
+        end
+        if engine === :julia
+            for k in 1:7
+                qt[k,h,:] = held_prediction(trees[:,k,h], X, test)
             end
         end
     end
@@ -116,8 +176,8 @@ function calibration(d,q;io=nothing)
     end
     all(x -> isfinite(x) && x>0,wide) || error("invalid learned width")
     wq = widened(q,wide)
-    margin = normal_z(.999)-normal_z(.99)
-    step = normal_z(.99)-normal_z(.95)
+    margin = calibration_score(.999)-calibration_score(.99)
+    step = calibration_score(.99)-calibration_score(.95)
     grid = collect(0:30) .* .1
     rates = map(grid) do tail
         scale = margin*(1+tail*margin)
@@ -147,7 +207,7 @@ function in_nt(d, rows, q, wide)
         curve .= d.value[h,i] .+ d.scale[h,i] .* curve
         s = d.error_sd[i]
         extra = isnan(s) ? 0. : max(s^2 - SF.LEVEL_ERROR_LEARNED_NT^2, 0.)
-        sd = (curve[6]-curve[2])/(2normal_z(.95))
+        sd = (curve[6]-curve[2])/(2calibration_score(.95))
         factor = sqrt(1+extra/sd^2)
         mid = curve[4]
         out[:,h,j] .= mid .+ factor .* (curve .- mid)
@@ -225,7 +285,7 @@ end
 
 const MODEL_FILES = ("model.txt","wind_spread.txt","wind.trees","pressure.trees","corrections.trees","range.trees")
 digest(path) = open(io -> bytes2hex(sha256(io)), path, "r")
-function package_model(dir, out, identity)
+function package_model(dir, out, identity; curve=training_curve(first(training_record(dir))["inputs"]))
     !isempty(strip(identity)) && !occursin(r"[\n\r=]",identity) || error("invalid model name")
     for name in ("check_rows.i64","check_values.f32")
         islink(joinpath(dir,name)) && error("linked package verification output")
@@ -236,7 +296,7 @@ function package_model(dir, out, identity)
     rows = z["rows"]
     length(rows) >= 4000 || error("need 4000 distinct test issues")
     chosen = sort!(randperm(Xoshiro(4),length(rows))[1:4000])
-    values = point_array(dir,s.n)[:,rows[chosen].+1]
+    values = held_points(dir,s.n,rows)[:,rows[chosen].+1]
     all(isfinite,values) || error("invalid check forecasts")
     check = Array{Float32}(undef,8,8,4000)
     check[1,:,:] = values
@@ -255,7 +315,8 @@ function package_model(dir, out, identity)
                 println(io,name,"=",join(z[name],','))
             end
             println(io,"tail=",z["tail"])
-            println(io,"wind_inputs=",join(readlines(joinpath(table(),"wind_names.txt")),','))
+            curve==SF.Midpoints && println(io,"hourly_curve=midpoints")
+            println(io,SF.wind_key(curve),"=",join(readlines(joinpath(table(),"wind_names.txt")),','))
             println(io,"inputs=",join(readlines(joinpath(dir,"names.txt")),','))
         end
         open(joinpath(tmp,"SHA256SUMS"),"w") do io
@@ -264,8 +325,9 @@ function package_model(dir, out, identity)
             end
         end
         SF.load_storm_model(tmp)
-        write(joinpath(dir,"check_rows.i64"),Int64.(rows[chosen]))
-        write(joinpath(dir,"check_values.f32"),check)
+        # Install both columns together. Repeating a package export may
+        # reuse an identical pair, but must never truncate a linked output.
+        InputStore.publish(dir,"check_rows.i64"=>Int64.(rows[chosen]),"check_values.f32"=>check)
         mv(tmp,out)
     finally
         isdir(tmp) && rm(tmp; recursive=true)

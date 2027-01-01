@@ -402,13 +402,74 @@ end
 
 function hourly_levels(path)
     out = Dict{Date,Vector{Float64}}()
-    for line in Iterators.drop(readlines(path),1)
-        s = split(line,',')
-        length(s)>=25 || continue
-        y = [isempty(k) ? NaN : parse(Float64,k) for k in s[2:25]]
-        all(isfinite,y) && (out[Date(s[1]*"-01")]=y)
+    open(path) do io
+        header = split(strip(chopprefix(readline(io),"\ufeff")),',')
+        # A single heading leaves the UTC order implicit. A numbered
+        # header specifies the hour of every column.
+        width = length(header)==1 ? 25 : length(header)
+        all(isletter,first(header)) && !isempty(first(header)) &&
+            (length(header)==1 || (width>=25 && strip.(header[2:25])==string.(0:23))) ||
+            error("invalid monthly UTC header in $path")
+        for line in eachline(io)
+            isempty(strip(line)) && continue
+            s = split(line,',')
+            length(s)==width || error("wrong monthly record length in $path")
+            occursin(r"^[0-9]{4}-[0-9]{2}\z",s[1]) || error("invalid month in $path")
+            month = Date(s[1]*"-01")
+            y = [isempty(k) ? NaN : parse(Float64,k) for k in s[2:25]]
+            any(isinf,y) && error("infinite monthly level in $path")
+            haskey(out,month) && !isequal(out[month],y) &&
+                error("conflicting monthly levels for $month in $path")
+            out[month] = y
+        end
     end
+    isempty(out) && error("no monthly records in $path")
+    # Without a complete version the historical fallback is the archive.
+    filter!(p->all(isfinite,last(p)),out)
     return out
+end
+
+# The Kyoto series labels an hour at :29:30Z. The historical converter
+# also accepts whole-hour UTC labels. Always deduplicate by UTC hour,
+# before applying or rounding any monthly correction.
+function kyoto_hours(f,path;stop=nothing)
+    epoch = Date(1995)
+    seen = fill(NaN,24Dates.value(Date(2027)-epoch))
+    open(path) do io
+        first_record = true
+        for line in eachline(io)
+            line = strip(chopprefix(line,"\ufeff"))
+            (isempty(line) || startswith(line,"#")) && continue
+            fields = split(line,',')
+            length(fields)>=2 || error("incomplete Kyoto record")
+            stamp,value = strip(fields[1]),strip(fields[2])
+            if first_record && lowercase(stamp) in ("time","timestamp","datetime","time_utc") &&
+                    lowercase(value) in ("dst","dst_nt")
+                first_record = false
+                continue
+            end
+            first_record = false
+            # A different minute can denote another sampling interval.
+            # Do not turn it into an apparently ordinary hourly label.
+            occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3])(?::00|:(?:00:00|29:30)(?:\.0+)?)?Z?\z",stamp) ||
+                error("invalid Kyoto UTC hour")
+            date,h = Date(stamp[1:10]),parse(Int,stamp[12:13])
+            year(date)>=2000 || continue
+            isnothing(stop) || date<stop || continue
+            date<Date(2027) || error("invalid Kyoto UTC hour")
+            target = parse(Float64,value)
+            isinf(target) && error("infinite Kyoto value")
+            abs(target)<2000 || continue
+            j = 24Dates.value(date-epoch)+h+1
+            if isfinite(seen[j])
+                seen[j]==target || error("conflicting Kyoto values for $date at hour $h")
+                continue
+            end
+            seen[j] = target
+            f(date,h,target)
+        end
+    end
+    return nothing
 end
 
 function shown(kyoto,folder,out)
@@ -417,23 +478,15 @@ function shown(kyoto,folder,out)
     epoch = Date(1995)
     late = fill(NaN,24Dates.value(Date(2027)-epoch))
     early = copy(late)
-    open(kyoto) do io
-        for line in eachline(io)
-            startswith(line,"20") || continue
-            stamp,value = split(line,',')
-            target = parse(Float64,value)
-            abs(target)<2000 || continue
-            date,h = Date(stamp[1:10]),parse(Int,stamp[12:13])
-            0<=h<=23 && date<Date(2027) || error("invalid UTC hour")
-            m = firstdayofmonth(date)
-            haskey(offset,m) || continue
-            before = m-Month(1)
-            new = offset[m][h+1]
-            previous = haskey(offset,before) && haskey(jumps,m) ? offset[before][h+1]+jumps[m][h+1] : new
-            j = 24Dates.value(date-epoch)+h+1
-            early[j] = round(target+(day(date)<=8 ? previous : new))
-            late[j] = day(date)==1 ? early[j] : round(target+new)
-        end
+    kyoto_hours(kyoto) do date,h,target
+        m = firstdayofmonth(date)
+        haskey(offset,m) || return
+        before = m-Month(1)
+        new = offset[m][h+1]
+        previous = haskey(offset,before) && haskey(jumps,m) ? offset[before][h+1]+jumps[m][h+1] : new
+        j = 24Dates.value(date-epoch)+h+1
+        early[j] = round(target+(day(date)<=8 ? previous : new))
+        late[j] = day(date)==1 ? early[j] : round(target+new)
     end
     any(isfinite,late) || error("no aligned Dst data")
     InputStore.publish(out,"shown_late.f64"=>late,"shown_early.f64"=>early)

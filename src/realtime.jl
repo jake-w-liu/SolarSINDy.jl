@@ -14,10 +14,17 @@ const KYOTO_DST_JSON_URL = "https://services.swpc.noaa.gov/products/kyoto-dst.js
 const DEFAULT_SWPC_MAX_RETRIES = 3
 const DEFAULT_SWPC_RETRY_DELAY_SEC = 1.0
 
-# Dst fill-sentinel magnitude. Real Dst |x| ≪ 9000 nT (even great storms are a
-# few hundred nT), so any |value| beyond this is a feed fill/sentinel (e.g. 9999)
-# and must not anchor the forecaster. Matches the hardened live Kyoto parser.
+# Keep the verification filter independent of forecast support.
 const DST_SENTINEL_ABS = 9000.0
+
+# WDC Kyoto reserves 9999 for a missing hourly index
+# (https://wdc.kugi.kyoto-u.ac.jp/dstae/format/dstformat.html).
+# A provider can reserve other codes. Here -999 is inside the forecast
+# history's supported range. DstNow has a separate input contract.
+function _usable_dst_anchor(v)
+    lo, hi = StormForecaster.VALID_RANGE[end]
+    return v isa Real && !(v isa Bool) && isfinite(v) && v != 9999 && lo <= v <= hi
+end
 
 # Minimum finite 1-min samples for an hour bin to count as a measured hourly
 # average. The RTSW feed is 1-min cadence (≈60 samples/hour), so 10 is ≈17%
@@ -77,6 +84,34 @@ function _l1_earth_arrival_times(plasma::DataFrame, mag::DataFrame)
     return p_earth, m_earth
 end
 
+const SWPC_RESPONSE_LIMIT = 16 * 1024 * 1024
+
+# A retry counts one request. A redirect would silently spend another
+# request and could bypass the selected primary or fallback feed. Bound
+# the transfer time, plain response and decompressed response separately.
+function _get_swpc(http_get,url,buffer::Vector{UInt8})
+    resize!(buffer,SWPC_RESPONSE_LIMIT)
+    return http_get(url;connect_timeout=15,read_idle_timeout=30,request_timeout=60,
+                    retries=0,redirect=false,cookies=false,response_stream=buffer,
+                    max_decompressed_size=SWPC_RESPONSE_LIMIT)
+end
+
+function _swpc_json_body(data)
+    n = if data isa AbstractString
+        ncodeunits(data)
+    elseif data isa AbstractVector{UInt8}
+        length(data)
+    else
+        throw(ArgumentError("expected a text or byte response from SWPC"))
+    end
+    n<=SWPC_RESPONSE_LIMIT || throw(ArgumentError("oversize SWPC response"))
+    # Injected transports can return storage they intend to reuse.
+    # Never take ownership of that storage through String(::Vector).
+    raw = data isa AbstractString ? data : String(copy(data))
+    isvalid(raw) || throw(ArgumentError("SWPC response is not valid UTF-8"))
+    return raw
+end
+
 function _fetch_swpc_json(url::String;
                           max_retries::Int=DEFAULT_SWPC_MAX_RETRIES,
                           retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
@@ -91,16 +126,18 @@ function _fetch_swpc_json(url::String;
     # source after the primary exhausts its retries. Default nothing => unchanged behavior.
     urls = fallback_url === nothing ? (url,) : (url, fallback_url)
     last_error = nothing
+    buffer = UInt8[]
     for (ui, u) in enumerate(urls)
         for attempt in 1:max_retries
             try
-                resp = http_get(u; connect_timeout=15, read_idle_timeout=30, retries=0)
+                resp = _get_swpc(http_get,u,buffer)
                 status = getproperty(resp, :status)
                 status == 200 || error("HTTP status $status")
                 # NOAA RTSW occasionally emits bare NaN tokens for missing measurements.
                 # `allownan` reads this non-standard form, and the physical bounds of the fields
                 # below still reject every non-finite driver before it reaches a model.
-                raw = JSON.parse(String(getproperty(resp, :body)); allownan=true)
+                body = _swpc_json_body(getproperty(resp, :body))
+                raw = JSON.parse(body; allownan=true, duplicate_keys=:error)
                 raw isa AbstractVector && length(raw) >= 2 || error("response has no data rows")
                 # An HTTP 200 can be an outage, e.g. every row is a fill
                 # value. Validate before consuming the retry/fallback budget.
@@ -166,18 +203,22 @@ _rtsw_time(obj) =
 _rtsw_usable(obj) = _rtsw_active(obj) &&
     (!haskey(obj, :overall_quality) || _rtsw_num(obj, :overall_quality) == 0)
 
-# Coverage counts distinct measurements before propagation. Identical
-# retransmissions count once. Omit a conflicting timestamp altogether.
-function _ordered_measurements(data::DataFrame)
+# RTSW publishes one record per UTC minute. Equal retransmissions
+# keep their earliest original tag, even if the clock jittered.
+# A disagreement within a minute removes the entire slot. Supplied
+# tables can have other cadences and retain exact timestamp handling.
+function _ordered_measurements(data::DataFrame; rtsw::Bool=false)
     rows = issorted(data.time_tag) ? data : sort(data, :time_tag)
     times = rows.time_tag
-    all(i -> times[i] != times[i-1], 2:length(times)) && return rows
+    slot(t) = rtsw ? floor(t,Minute) : t
+    all(i -> slot(times[i]) != slot(times[i-1]), 2:length(times)) && return rows
     keep = trues(length(times))
+    columns = filter(!=(:time_tag), propertynames(rows))
     first = 1
     for i in 2:length(times)
-        if times[i] == times[first]
+        if slot(times[i]) == slot(times[first])
             keep[i] = false
-            isequal(rows[first, :], rows[i, :]) || (keep[first] = false)
+            all(c -> isequal(rows[first,c],rows[i,c]), columns) || (keep[first] = false)
         else
             first = i
         end
@@ -218,7 +259,7 @@ function _swpc_plasma_rows(raw)
         push!(time_tag, t); push!(speed, V); push!(density, n)
         push!(temperature, _rtsw_num(obj, :proton_temperature; lo=0.0, hi=1.0e9))
     end
-    df = _ordered_measurements(DataFrame(; time_tag, density, speed, temperature))
+    df = _ordered_measurements(DataFrame(; time_tag, density, speed, temperature); rtsw=true)
     isempty(df) && error("RTSW wind feed returned no active physically-valid rows")
     return df
 end
@@ -228,7 +269,9 @@ end
 
 Fetch real-time IMF (Bx, By, Bz, Bt) from the NOAA SWPC RTSW magnetometer product
 (`rtsw_mag_1m.json`, an array of named-key objects). Keeps only the currently-active L1
-source and rows whose GSM Bz is physically valid; a null/out-of-range component is stored as
+source and rows whose known GSM components fit within the 500 nT field limit and, when
+present, the reported Bt with a 5% plus 1 nT allowance. Invalid magnitudes and malformed
+components exclude a reading. A missing optional component is stored as
 NaN (downstream driver averaging tolerates it). Returns a chronologically sorted DataFrame with
 columns: time_tag, bx_gsm, by_gsm, bz_gsm, bt.
 """
@@ -246,19 +289,37 @@ function fetch_swpc_mag(; url::String=SWPC_MAG_URL,
     )
 end
 
+# Missing components carry no constraint. An out-of-range component
+# is evidence that the vector is invalid, even when Bz alone looks
+# plausible. Distinguish these cases before applying the norm bound.
+function _rtsw_field(obj,key,bounds)
+    x = get(obj,key,nothing)
+    (x === nothing || (x isa AbstractFloat && isnan(x))) && return NaN
+    x isa AbstractString && lowercase(strip(x)) in ("","nan","null") && return NaN
+    v = _parse_swpc_float(x)
+    return first(bounds) <= v <= last(bounds) ? v : nothing
+end
+
 function _swpc_mag_rows(raw)
     time_tag = DateTime[]; bx_gsm = Float64[]; by_gsm = Float64[]; bz_gsm = Float64[]; bt = Float64[]
     for obj in raw
         _rtsw_usable(obj) || continue
         t = _rtsw_time(obj); t === nothing && continue
-        bz = _rtsw_num(obj, :bz_gsm; lo=-1.0e3, hi=1.0e3)
-        isfinite(bz) || continue                          # Bz is the primary southward driver
+        bounds = StormForecaster.VALID_RANGE
+        bz = _rtsw_num(obj, :bz_gsm; lo=first(bounds[3]), hi=last(bounds[3]))
+        isfinite(bz) || continue
+        bx = _rtsw_field(obj,:bx_gsm,bounds[1])
+        by = _rtsw_field(obj,:by_gsm,bounds[2])
+        b = _rtsw_field(obj,:bt,bounds[4])
+        (isnothing(bx) || isnothing(by) || isnothing(b)) && continue
+        # The known components alone give a lower bound on the vector
+        # length. If Bt is missing, only the instrument range applies.
+        StormForecaster.field_vector_ok(isfinite(bx) ? bx : 0., isfinite(by) ? by : 0.,
+                                        bz, isfinite(b) ? b : Inf) || continue
         push!(time_tag, t); push!(bz_gsm, bz)
-        push!(bx_gsm, _rtsw_num(obj, :bx_gsm; lo=-1.0e3, hi=1.0e3))
-        push!(by_gsm, _rtsw_num(obj, :by_gsm; lo=-1.0e3, hi=1.0e3))
-        push!(bt, _rtsw_num(obj, :bt; lo=0.0, hi=1.0e3))
+        push!(bx_gsm, bx); push!(by_gsm, by); push!(bt, b)
     end
-    df = _ordered_measurements(DataFrame(; time_tag, bx_gsm, by_gsm, bz_gsm, bt))
+    df = _ordered_measurements(DataFrame(; time_tag, bx_gsm, by_gsm, bz_gsm, bt); rtsw=true)
     isempty(df) && error("RTSW mag feed returned no active physically-valid rows")
     return df
 end
@@ -291,7 +352,9 @@ function fetch_swpc_dst(; url::String=KYOTO_DST_JSON_URL,
     )
 end
 
-function _swpc_dst_rows(raw)
+_dst_value(r,key,name) = get(r,key,get(r,name,nothing))
+_dst_value(r::AbstractDict{String},key,name) = get(r,name,nothing)
+function _swpc_dst_rows(raw; require_hour_starts::Bool=false)
     # The Kyoto Dst product is served as an array of OBJECTS with ISO-8601 timestamps,
     #   [{"time_tag":"2026-06-14T05:00:00","dst":-15}, ...],
     # NOT the header + array-of-arrays format the plasma/mag feeds use. Parse the object
@@ -299,23 +362,52 @@ function _swpc_dst_rows(raw)
     # and both the ISO `T` and space timestamp separators.
     times = DateTime[]
     dst = Float64[]
-    for r in raw
+    observed = Dict{DateTime,Float64}()
+    time_column, dst_column, width = 1, 2, 2
+    for (i,r) in enumerate(raw)
         tt = nothing; dv = nothing
         if r isa AbstractVector
-            length(r) < 2 && continue
-            String(string(r[1])) == "time_tag" && continue   # skip a header row if present
-            tt = r[1]; dv = r[2]
+            # A legacy table without a header has exactly two columns.
+            # A declared header can place Dst elsewhere, for example
+            # after a quality code that is itself a plausible Dst value.
+            if i==1 && !isempty(r) && all(x->x isa AbstractString,r) &&
+               isnothing(_parse_swpc_time(first(r))) &&
+               (length(r)<2 || !isfinite(_parse_swpc_float(r[2])))
+                labels = lowercase.(strip.(r))
+                time_column = findfirst(==("time_tag"),labels)
+                dst_column = findfirst(==("dst"),labels)
+                !isnothing(time_column) && !isnothing(dst_column) && allunique(labels) ||
+                    throw(ArgumentError("expected unique time_tag and dst columns"))
+                width = length(labels)
+                continue
+            end
+            any(x->x isa AbstractString && lowercase(strip(x))=="time_tag",r) &&
+                throw(ArgumentError("unexpected Dst header"))
+            length(r)<2 && continue
+            length(r)==width || throw(ArgumentError("unexpected Dst row width"))
+            tt = r[time_column]; dv = r[dst_column]
         elseif r isa AbstractDict
-            tt = get(r, :time_tag, get(r, "time_tag", nothing))
-            dv = get(r, :dst, get(r, "dst", nothing))
+            tt = _dst_value(r,:time_tag,"time_tag")
+            dv = _dst_value(r,:dst,"dst")
         end
         tt === nothing && continue
         t = _parse_swpc_time(String(string(tt)))
         t === nothing && continue
         v = _parse_swpc_float(dv)
-        # Reject null / numeric fill sentinels (e.g. 9999) so a feed outage cannot
-        # anchor the monitor at a nonphysical Dst; real Dst |x| ≪ DST_SENTINEL_ABS.
-        (isfinite(v) && abs(v) <= DST_SENTINEL_ABS) || continue
+        _usable_dst_anchor(v) || continue
+        # A single response does not provide a revision order. A
+        # conflict cannot be resolved by the order of the rows.
+        h = floor(t,Hour)
+        # Check each usable tag before collapsing equal copies. A nonzero
+        # fraction smaller than one millisecond is lost in DateTime.
+        if require_hour_starts && (t != h || occursin(r"\.0*[1-9]",string(tt)))
+            throw(ArgumentError("expected Dst hour starts"))
+        end
+        if haskey(observed,h)
+            observed[h] == v || throw(ArgumentError("conflicting Kyoto Dst values for $h"))
+            continue
+        end
+        observed[h] = v
         push!(times, t)
         push!(dst, v)
     end
@@ -334,28 +426,36 @@ Explicit UTC offsets are rejected rather than silently relabelled as UTC.
 """
 function _parse_swpc_time(s::AbstractString)
     str = strip(String(s))
-    m = match(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z?$", str)
+    isascii(str) || return nothing
+    m = match(r"\A(\d{4}-\d\d-\d\d[T ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d+))?Z?\z", str)
     m === nothing && return nothing
     base = m.captures[1]
-    parsed = nothing
-    for fmt in (dateformat"yyyy-mm-ddTHH:MM:SS", dateformat"yyyy-mm-dd HH:MM:SS")
-        parsed = tryparse(DateTime, base, fmt)
-        parsed !== nothing && break
+    parsed = if codeunit(base,11) == UInt8('T')
+        tryparse(DateTime, base, dateformat"yyyy-mm-ddTHH:MM:SS")
+    else
+        tryparse(DateTime, base, dateformat"yyyy-mm-dd HH:MM:SS")
     end
-    parsed === nothing && return nothing
+    (parsed === nothing || year(parsed)==0) && return nothing
     fraction = m.captures[2]
     fraction === nothing && return parsed
     digits = first(fraction, min(length(fraction), 3))
     return parsed + Millisecond(parse(Int, rpad(digits, 3, '0')))
 end
 
+if Base.generating_output()
+    precompile(_parse_swpc_time, (String,))
+    for T in (Int,Float64,String)
+        precompile(_parse_swpc_float, (T,))
+    end
+end
+
 """
     _hourly_dst_lookup(dst_times, dst_vals)
 
 Build a Dict mapping each observed Dst timestamp (floored to the hour) to its
-value. Non-finite entries are dropped, and out-of-range fill sentinels
-(`|Dst| > DST_SENTINEL_ABS`, e.g. 9999) are rejected with a warning so a
-data-quality event cannot inject a nonphysical anchor into the forecast bins.
+value. Conflicting copies of one hour exclude that hour.
+Non-finite entries are dropped. Values outside forecast support are
+rejected with a warning.
 """
 function _hourly_dst_lookup(dst_times, dst_vals)
     length(dst_times) == length(dst_vals) || throw(DimensionMismatch(
@@ -363,19 +463,28 @@ function _hourly_dst_lookup(dst_times, dst_vals)
     ))
     lookup = Dict{DateTime,Float64}()
     n_rejected = 0
+    ambiguous = Set{DateTime}()
     for (t, v) in zip(dst_times, dst_vals)
         dt = t isa DateTime ? t : DateTime(String(t))
+        v isa Real && !(v isa Bool) && isfinite(v) || continue
         val = Float64(v)
-        if !isfinite(val)
-            continue                       # legitimately missing hour
-        elseif abs(val) > DST_SENTINEL_ABS
-            n_rejected += 1                # numeric fill sentinel (e.g. 9999)
+        if !_usable_dst_anchor(val)
+            n_rejected += 1
             continue
         end
-        lookup[DateTime(year(dt), month(dt), day(dt), hour(dt))] = val
+        h = floor(dt,Hour)
+        h in ambiguous && continue
+        if haskey(lookup,h) && lookup[h] != val
+            delete!(lookup,h)
+            push!(ambiguous,h)
+        else
+            lookup[h] = val
+        end
     end
+    isempty(ambiguous) ||
+        @warn "dropped $(length(ambiguous)) ambiguous Dst hour(s)" maxlog=1
     n_rejected > 0 &&
-        @warn "dropped $n_rejected out-of-range Dst sentinel value(s) (|Dst| > $DST_SENTINEL_ABS)" maxlog=1
+        @warn "dropped $n_rejected Dst value(s) outside forecast support" maxlog=1
     return lookup
 end
 
@@ -472,10 +581,10 @@ function _latest_covered_common_time(plasma_times::AbstractVector{<:DateTime},
     return newest::DateTime
 end
 
-# Raw L1 measurement time of the sample(s) whose propagated arrival time equals
-# `t_arrival`. `_latest_covered_common_time` returns the minimum of a plasma and a
-# magnetic-field arrival time of finite samples, so at least one sample matches
-# exactly; arrival and raw vectors share row order (`_l1_earth_arrival_times`).
+# Follow each product's latest eligible arrival in the covered hour
+# back to L1. A faster parcel can arrive with an older measurement
+# from the other stream. Only the older of the two raw timestamps
+# certifies common freshness. Never re-gate coverage on raw hours.
 function _measured_time_of_arrival(t_arrival::DateTime,
                                    plasma_arrival::AbstractVector{<:DateTime},
                                    plasma_speed::AbstractVector{<:Real},
@@ -483,22 +592,26 @@ function _measured_time_of_arrival(t_arrival::DateTime,
                                    mag_arrival::AbstractVector{<:DateTime},
                                    mag_bz::AbstractVector{<:Real},
                                    mag_raw::AbstractVector{<:DateTime})
-    measured = nothing
-    for (arrival, value, raw) in ((plasma_arrival, plasma_speed, plasma_raw),
-                                  (mag_arrival, mag_bz, mag_raw))
-        for i in eachindex(arrival, value, raw)
-            arrival[i] == t_arrival && isfinite(value[i]) || continue
-            measured = measured === nothing ? raw[i] : max(measured, raw[i])
+    stop = floor(t_arrival,Hour) + Hour(1)
+    t_end = min(maximum(plasma_arrival), maximum(mag_arrival))
+    function latest(arrival,value,raw)
+        best = nothing
+        for i in eachindex(arrival,value,raw)
+            t_arrival <= arrival[i] < stop && arrival[i] <= t_end && isfinite(value[i]) || continue
+            candidate = (arrival[i],raw[i])
+            (best === nothing || candidate > best) && (best = candidate)
         end
+        best === nothing && throw(ArgumentError("missing product in the covered arrival hour"))
+        return best
     end
-    measured === nothing && throw(ArgumentError(
-        "freshness stamp does not correspond to any finite propagated sample",
-    ))
-    return measured::DateTime
+    p, tp = latest(plasma_arrival,plasma_speed,plasma_raw)
+    m, tm = latest(mag_arrival,mag_bz,mag_raw)
+    min(p,m) == t_arrival || throw(ArgumentError("inconsistent common arrival time"))
+    return min(tp,tm)
 end
 
 """
-    fetch_realtime_solar_wind(; hours=168, min_hourly_samples=MIN_HOURLY_DRIVER_SAMPLES)
+    fetch_realtime_solar_wind(; hours=168, min_hourly_samples=MIN_HOURLY_DRIVER_SAMPLES, utc_clock=nothing)
 
 Fetch and merge real-time solar wind data from SWPC, averaged to hourly cadence.
 Returns SolarWindData struct ready for forecasting.
@@ -520,8 +633,11 @@ L1-time binning.
 
 Returns `(swd, t_hr, t_fresh, t_measured)`: `t_fresh` is the newest covered common
 sample time on the binning time base (Earth-arrival when propagated), and
-`t_measured` is the same stamp on the raw L1 measurement time base, which is what
-data-age/staleness must be measured from.
+`t_measured` is the earlier raw L1 timestamp of the two products' latest eligible
+arrivals in that hour. Use it to check the age of the common measurements.
+Supply a UTC callback `utc_clock` to reject raw wind or Dst times after
+receipt. The live monitor supplies its clock. Replay may provide an
+explicit historical clock, or omit the check for pre-censored inputs.
 """
 function fetch_realtime_solar_wind(; hours::Int=168,
                                     plasma::Union{Nothing,DataFrame}=nothing,
@@ -531,7 +647,8 @@ function fetch_realtime_solar_wind(; hours::Int=168,
                                     propagate_l1_to_earth::Bool=false,
                                     max_retries::Int=DEFAULT_SWPC_MAX_RETRIES,
                                     retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
-                                    http_get::Function=HTTP.get)
+                                    http_get::Function=HTTP.get,
+                                    utc_clock::Union{Nothing,Function}=nothing)
     hours >= 1 || throw(ArgumentError("hours must be at least 1"))
     min_hourly_samples >= 1 ||
         throw(ArgumentError("min_hourly_samples must be at least 1"))
@@ -560,6 +677,17 @@ function fetch_realtime_solar_wind(; hours::Int=168,
     mag === nothing || (mag_data = _ordered_measurements(mag_data))
     nrow(plasma_data) >= 1 || throw(ArgumentError("plasma data is empty"))
     nrow(mag_data) >= 1 || throw(ArgumentError("magnetic-field data is empty"))
+    if utc_clock !== nothing
+        received = utc_clock()::DateTime
+        last(plasma_data.time_tag) <= received || throw(ArgumentError("plasma timestamp follows receipt"))
+        last(mag_data.time_tag) <= received || throw(ArgumentError("field timestamp follows receipt"))
+        if dst !== nothing
+            for time in dst[1]
+                t = time isa DateTime ? time : DateTime(String(time))
+                t <= received || throw(ArgumentError("Dst timestamp follows receipt"))
+            end
+        end
+    end
     # Observed Dst lookup for anchoring (hour-keyed). When absent, the
     # forecaster runs unanchored (Dst* stays NaN) — but the monitor supplies it.
     dst_lookup = dst === nothing ? Dict{DateTime,Float64}() :
@@ -611,13 +739,7 @@ function fetch_realtime_solar_wind(; hours::Int=168,
         plasma_times, plasma_data.speed, mag_times, mag_data.bz_gsm,
         t_start, t_end, min_hourly_samples,
     )
-    # Data-age/staleness must be measured in MEASUREMENT time. With propagation,
-    # t_fresh is an Earth-arrival time (measurement + L1 transit, ~1 h), i.e. in
-    # the future relative to the newest sample. Report the raw L1 measurement time
-    # of the very sample that defines t_fresh. Mapping the already coverage-gated
-    # stamp back (instead of re-gating on raw L1 hours) cannot fail when the
-    # Earth-binned coverage passed: propagation can merge two sparse raw hours into
-    # one covered arrival hour.
+    # The later raw measurement cannot make the other product fresh.
     t_measured = propagate_l1_to_earth ?
         _measured_time_of_arrival(t_fresh,
                                   plasma_times, plasma_data.speed, plasma_data.time_tag,
@@ -666,8 +788,7 @@ function fetch_realtime_solar_wind(; hours::Int=168,
     # Third return is the newest actual common sample time in an hour meeting the
     # configured coverage floor. A lone recent brownout sample cannot make an old
     # usable driver bin look fresh. The floored t_hr remains the Dst-anchor key.
-    # Fourth return is the same freshness stamp in raw measurement time (equal to
-    # t_fresh unless propagate_l1_to_earth=true); use it for data-age/staleness.
+    # The fourth return bounds freshness on both raw measurement clocks.
     return SolarWindData(t_hours, V_hr, Bz_hr, By_hr, n_hr, Pdyn_hr,
                          Dst_hr, Dst_star_hr), t_hr, t_fresh, t_measured
 end

@@ -71,6 +71,19 @@ function watch_leads(hours,on,starts)
     return leads
 end
 
+# A projected crossing can be smaller than every raw minimum-based
+# watch at a threshold. Compare the corrected probability. At an
+# unchanged quantile, use its stored nT location to distinguish equality
+# from an adjacent value despite rounding of the forward normal CDF.
+function watch_at(dist, chance, level, p)
+    if abs(chance-p) <= 8eps() &&
+       chance == maximum(q->SF.probability_below(q,level),dist)
+        z = calibration_score(p)
+        return any(q->SF.quantile_at_score(q,z)<=level,dist)
+    end
+    return chance >= p
+end
+
 function watch_rates(d; io=stdout)
     d.mode in (:default,:recovery) || error("watches require default or recovery mode")
     idx = d.full
@@ -80,26 +93,27 @@ function watch_rates(d; io=stdout)
     y = d.y[:,idx]
     point = min.(d.level[idx],vec(minimum(d.point[:,idx];dims=1)))
     all(isfinite,point) || error("invalid point alert")
-    # The replay knots use normal_z. Mixing this with the service's
-    # approximate inverse can change a watch exactly on a stored quantile.
-    scores = normal_z.(WATCH_PROBS)
-    lows = fill(Inf,length(scores),length(idx))
-    for (j,i) in pairs(idx), h in 1:8
-        dist = replay_distribution(d,h,i)
-        for (k,z) in pairs(scores)
-            lows[k,j] = min(lows[k,j],SF.quantile_at_score(dist,z))
+    watch = falses(length(idx),length(WATCH_PROBS),length(WATCH_LIMITS))
+    for (j,i) in pairs(idx)
+        dist = [replay_distribution(d,h,i) for h in 1:8]
+        grid = SF.crossing_grid(dist)
+        for (l,x) in pairs(WATCH_LIMITS)
+            chance = SF.crossing_probability(dist,grid,x)
+            0 <= chance <= 1 || error("invalid watch probability")
+            for (k,p) in pairs(WATCH_PROBS)
+                watch[j,k,l] = watch_at(dist,chance,x,p)
+            end
         end
     end
-    all(isfinite,lows) || error("nonfinite watch quantile")
     println(io,(;view=d.view,mode=d.mode,forecasts=length(idx),years=length(idx)/8766))
-    for limit in WATCH_LIMITS
+    for (l,limit) in pairs(WATCH_LIMITS)
         events = watch_outcomes(hours,y,limit)
         level = point .<= limit
         println(io,(;limit,crossings=count(events.crossed),known=count(events.known),unknown=count(.!events.known)))
         for k in 0:length(WATCH_PROBS)
             # Only the additional watch hours count toward its rate. A
             # point warning also counts toward the combined advance time.
-            extra = iszero(k) ? level : (.!level .& (lows[k,:] .<= limit))
+            extra = iszero(k) ? level : (.!level .& view(watch,:,k,l))
             rates = watch_episodes(hours,extra,events)
             leads = watch_leads(hours,level .| extra,events.starts)
             threshold = iszero(k) ? :point : WATCH_PROBS[k]

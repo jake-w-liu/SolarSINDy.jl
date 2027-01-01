@@ -90,11 +90,25 @@ end
 "Largest input number used by the ensemble."
 input_count(m::TreeEnsemble) = isempty(m.input) ? 0 : Int(maximum(m.input))
 
-function (m::TreeEnsemble)(x::AbstractVector{Float32})
-    length(x) >= input_count(m) || throw(DimensionMismatch("the ensemble $(m.name) needs $(input_count(m)) inputs"))
-    return evaluate(m, x)
+# Check a shared predictor row once for each set of ensembles. NaN
+# selects the recorded missing branch. Infinity is never a measurement.
+function checked_tree_inputs(x::AbstractVector{Float32})
+    Base.require_one_based_indexing(x)
+    any(isinf,x) && throw(ArgumentError("infinite tree predictor"))
+    return x
 end
-function evaluate(m::TreeEnsemble, x::AbstractVector{Float32})
+
+(m::TreeEnsemble)(x::AbstractVector{Float32}) = evaluate(m,x)
+evaluate(m::TreeEnsemble,x::AbstractVector{Float32}) = evaluate_on_checked_row(m,checked_tree_inputs(x))
+
+function evaluate_on_checked_row(m::TreeEnsemble,x::AbstractVector{Float32})
+    needed = input_count(m)
+    length(x) >= needed || throw(DimensionMismatch("the ensemble $(m.name) needs $needed inputs"))
+    return unchecked_tree_sum(m,x)
+end
+
+# The held replay checks the ensemble width once for the whole matrix.
+function unchecked_tree_sum(m::TreeEnsemble, x::AbstractVector{Float32})
     total = 0.0
     @inbounds for r in m.root
         k = r

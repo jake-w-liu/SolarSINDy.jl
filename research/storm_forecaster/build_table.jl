@@ -19,12 +19,16 @@ include(joinpath(@__DIR__, "table_rows.jl")); include(joinpath(@__DIR__, "receiv
 function naming_workspace(); ws = SF.Workspace(SF.naming_writer(), SF.naming_writer()); fill!(ws.hours, 1.0); return ws; end
 
 # One row each. Every variable of a row lives in these functions, so that the threads share nothing but the arrays they write.
-function wind_row!(X, size, W, P, i, ws, h, q, wind_run, issue, known, driver, root_pressure)
+function wind_row!(X, size, W, P, i, ws, h, q, wind_run, issue, known, driver, root_pressure, scales=nothing)
     state = SF.prepare!(ws, h, q, wind_run, issue, known)
     @views X[:, i] .= ws.wind_inputs.values[1:Base.size(X, 1)]
     # The service starts the continuation at the newest *available* field bin, which
     # can precede the allowed cutoff by hours. With no such bin there is no label.
     size[i] = state.size; j = state.known.field
+    if !isnothing(scales)
+        scales[1,i] = state.size
+        scales[2,i] = SF.measured_pressure(ws.window)
+    end
     hour(x, k) = 0 < j && j + 12k <= length(x) ? SF.trailing_mean(x, 12, 0, 0.5, j + 12k) : NaN
     for k in 1:7; W[k, i] = hour(driver, k); P[k, i] = hour(root_pressure, k); end
     return j
@@ -61,6 +65,7 @@ later_root_pressure(h, received) = sqrt.(hold_two_hours!(pick(h.p, received.p)))
 function main(stage, out)
     stage in ("wind", "targets", "main") || error("expected wind, targets or main")
     InputStore.ready(out)
+    stage == "targets" && verify_target_destination(out)
     boundary = string(allow_post2019() ? typemax(Int) : FIRST_TEST_HOUR - 1)
     archive = stage == "wind" ? wind_archive_id() : nothing
     # Only the preliminary, station-independent tables may omit the estimates.
@@ -76,20 +81,22 @@ function main(stage, out)
     if stage == "wind"
         q = SF.DEFAULT_EQUATION; runs = map(x -> SF.WindRun(q, x), H); SF.prepare!(naming, h, q, runs[1], rows[1].issue, rows[1].known); names = naming.wind_inputs.names
         X = fill(NaN32, length(names), n); wind_bin = zeros(Int64, n); vb = fill(NaN32, n); W = fill(NaN32, 7, n); P = fill(NaN32, 7, n)
+        scales = fill(NaN,2,n)
         driver = later_driver(h, received.late); root_pressure = later_root_pressure(h, received.late)
-        each_row((ws, _, a) -> (i = active[a]; r = rows[i]; c = r.view + 1; wind_bin[i] = wind_row!(X, vb, W, P, i, ws, H[c], q, runs[c], r.issue, r.known, driver, root_pressure)), length(active))
+        each_row((ws, _, a) -> (i = active[a]; r = rows[i]; c = r.view + 1; wind_bin[i] = wind_row!(X, vb, W, P, i, ws, H[c], q, runs[c], r.issue, r.known, driver, root_pressure, scales)), length(active))
         publish_wind_table(out, archive, "wind_bin.i64"=>wind_bin, "wind_inputs.f32"=>X,
             "wind_names.txt"=>join(names,'\n'), "wind_size.f32"=>vb,
-            "wind_targets.f32"=>W, "pressure_targets.f32"=>P, "wind_last_hour.txt"=>boundary)
+            "wind_targets.f32"=>W, "pressure_targets.f32"=>P, "wind_last_hour.txt"=>boundary;scales)
     elseif stage == "targets"
         # the received view is judged on the values that users saw, in the version of the time of issue
         shown = shown_dst(h); early, late = StormHistory(h, shown.early), StormHistory(h, shown.late); Y = fill(NaN32, 7, n)
         each_row((_, _, a) -> (i = active[a]; r = rows[i]; target_row!(Y, i, r.view == 0 ? h : is_early(h, r.issue) ? early : late, r.issue)), length(active))
         # In the received view this is when the last quick-look value became available.
         arrived = [r.kind == TableRows.dst_late ? r.moment - 60r.late : r.moment for r in rows]
+        marker = StationReceipt.target_marker(REALTIME_STORE,SHOWN_STORE,out,Y,STORE)
         InputStore.publish(out, "targets.f32"=>Y, "issues.i64"=>[r.issue for r in rows],
             "known_hours.i64"=>[r.known.hour for r in rows], "kinds.i8"=>[Int8(Int(r.kind)) for r in rows],
-            "views.i8"=>[r.view for r in rows], "arrived.i64"=>arrived, "targets_last_hour.txt"=>boundary)
+            "views.i8"=>[r.view for r in rows], "arrived.i64"=>arrived, "targets_last_hour.txt"=>boundary, marker...)
     else
         q = SF.StormEquation(parse.(Float64, split(read(joinpath(out, "equation"), String), ','))...); runs = map(x -> SF.WindRun(q, x), H); W = reshape(collect(reinterpret(Float32, read(joinpath(out, "driver.f32")))), 7, n); spread = SF.read_wind_spread(joinpath(out, "wind_spread.txt"))
         P = reshape(collect(reinterpret(Float32, read(joinpath(out, "pressure.f32")))), 7, n); served = read(joinpath(out, "served.u8")); length(served) == n || error("served.u8 does not belong to these rows")

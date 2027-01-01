@@ -3,6 +3,22 @@ using Dates
 using Sockets
 
 @testset "Realtime And Monitor" begin
+    @testset "SWPC decoding preserves transport-owned bytes" begin
+        body = """[{"time_tag":"2017-01-02T20:00:00","dst":-40},
+                   {"time_tag":"2017-01-02T21:00:00","dst":-55}]"""
+        bytes = collect(codeunits(body))
+        getpage(url;kwargs...) = (;status=200,body=bytes)
+        readpage() = SolarSINDy.fetch_swpc_dst(;http_get=getpage,max_retries=1)
+        expected = ([DateTime(2017,1,2,20),DateTime(2017,1,2,21)],[-40.,-55.])
+        @test readpage()==expected
+        @test bytes==codeunits(body)
+        @test readpage()==expected
+        @test bytes==codeunits(body)
+        duplicate = replace(body,"\"dst\":-40"=>"\"dst\":0,\"dst\":-40")
+        bytes = collect(codeunits(duplicate))
+        @test_throws ErrorException readpage()
+        @test bytes==codeunits(duplicate)
+    end
 
     @testset "Stale feeds cannot seed state, send alarms or write predictions" begin
         mktempdir() do tmp
@@ -73,6 +89,84 @@ using Sockets
         end
     end
 
+    @testset "Direct SWPC queries respect transfer and attempt limits" begin
+        payload = """[{"time_tag":"2017-01-02T20:00:00","dst":-40},
+                      {"time_tag":"2017-01-02T21:00:00","dst":-55}]"""
+        signature = ([DateTime(2017,1,2,20),DateTime(2017,1,2,21)],[-40.,-55.])
+        cap = 16*1024*1024
+        padded(n) = payload * repeat(" ",n-ncodeunits(payload))
+        opts = Ref{Any}(nothing)
+        function getbytes(url;kw...)
+            opts[] = keys(kw)
+            if haskey(kw,:request_timeout)
+                @test kw[:request_timeout]==60
+                @test !kw[:cookies] && !kw[:redirect] && iszero(kw[:retries])
+                @test length(kw[:response_stream])==kw[:max_decompressed_size]==cap
+            end
+            (;status=200,body=codeunits(payload))
+        end
+        @test fetch_swpc_dst(;http_get=getbytes,max_retries=1)==signature
+        @test all(in(opts[]),(:request_timeout,:response_stream,:redirect,:cookies,:max_decompressed_size))
+        bytes = padded(cap)
+        @test ncodeunits(bytes)==cap
+        exact(url;kw...) = (;status=200,body=bytes)
+        @test fetch_swpc_dst(;http_get=exact,max_retries=1)==signature
+        bad = collect(codeunits(payload))
+        insert!(bad,4,0xff)
+        invalid(url;kw...) = (;status=200,body=bad)
+        @test_throws ErrorException fetch_swpc_dst(;http_get=invalid,max_retries=1)
+        @test bad[4]==0xff
+        bytes = padded(cap+1)
+        @test ncodeunits(bytes)==cap+1
+        for transport in (bytes,collect(codeunits(bytes)))
+            answer(url;kw...) = (;status=200,body=transport)
+            @test_throws ErrorException fetch_swpc_dst(;http_get=answer,max_retries=1)
+        end
+        # A followed redirect is a second HTTP request even if there is
+        # only one attempt. This local server must never see that request.
+        seen = Threads.Atomic{Int}(0)
+        function handle(request)
+            n=Threads.atomic_add!(seen,1)+1
+            if n==1
+                return HTTP.Response(302,["Location"=>"/alternate"],"moved")
+            end
+            HTTP.Response(200,n==3 ? bytes : payload)
+        end
+        svc=HTTP.serve!(handle,"127.0.0.1",0;verbose=false)
+        try
+            url="http://127.0.0.1:$(HTTP.port(svc))/data"
+            @test_throws ErrorException fetch_swpc_dst(;url,max_retries=1)
+            @test seen[]==1
+            @test fetch_swpc_dst(;url,max_retries=1)==signature
+            @test_throws ErrorException fetch_swpc_dst(;url,max_retries=1)
+            @test seen[]==3
+        finally
+            close(svc)
+        end
+    end
+
+    @testset "Invalid magnitudes and UTC clocks cannot seed an observed field" begin
+        base=(active=true,overall_quality=0,bx_gsm=2.,by_gsm=-3.,bz_gsm=-6.,bt=8.)
+        function decode(rows)
+            body=SolarSINDy.JSON.json([merge(r,(time_tag=string(DateTime(2016,3,1)+Minute(i)),))
+                            for (i,r) in pairs(rows)])
+            getrows(url;kw...)=(;status=200,body)
+            fetch_swpc_mag(;http_get=getrows,max_retries=1)
+        end
+        broken = Any[merge(base,z) for z in ((bt=-8.,),(bt=501.,),(bt=9999.,),
+                (bt=0.,bz_gsm=-.1,bx_gsm=0.,by_gsm=0.),(bx_gsm=-9999.,),
+                (by_gsm=1001.,),(bt="unreadable",),(bx_gsm=true,))]
+        result=decode([base;broken;merge(base,(bt=nothing,bx_gsm=nothing))])
+        @test result.time_tag==[DateTime(2016,3,1,0,1),DateTime(2016,3,1,0,length(broken)+2)]
+        @test result.bz_gsm==[-6.,-6.]
+        @test_throws ErrorException decode(broken)
+        for s in ("0000-01-01T00:00:00","2016-02-29T24:00:00.001Z","2016-02-29T24:00:00",
+                  "9999-12-31T24:00:00","2016-02-29T00:60:00","2016-02-29T23:59:60")
+            @test isnothing(SolarSINDy._parse_swpc_time(s))
+        end
+        @test SolarSINDy._parse_swpc_time("2016-02-29T23:59:59.999Z")==DateTime(2016,2,29,23,59,59,999)
+    end
+
     @testset "Outer retry limits bound actual HTTP requests" begin
         requests = Threads.Atomic{Int}(0)
         success_at = Ref(typemax(Int))
@@ -111,6 +205,92 @@ using Sockets
         @test_throws InterruptException SolarSINDy._refresh_dst_feed(
             current, () -> throw(InterruptException()),
         )
+    end
+
+    @testset "Raw field components must fit the reported magnitude" begin
+        t = DateTime(2016, 3, 1)
+        base = (active=true, overall_quality=0, bx_gsm=0., by_gsm=1., bz_gsm=-6., bt=6.1)
+        function observed(rows)
+            body = SolarSINDy.JSON.json([merge(r,(time_tag=string(t+Minute(i-1)),)) for (i,r) in pairs(rows)])
+            fetch_swpc_mag(; http_get=(url; kw...) -> (; status=200, body), max_retries=1)
+        end
+        damaged = [merge(base, x) for x in ((bz_gsm=-85.,), (bz_gsm=-999.,), (bt=0.,),
+                     (bx_gsm=5.5,by_gsm=5.5), (bx_gsm=nothing,bz_gsm=-9.),
+                     (bt=nothing,bz_gsm=-999.))]
+        @test_throws ErrorException observed(damaged)
+        rows = Any[base for _ in 1:61]
+        rows[20] = damaged[2]
+        mag = observed(rows)
+        @test nrow(mag)==60 && all(==(-6.),mag.bz_gsm)
+        @test t+Minute(19) ∉ mag.time_tag
+        # A large coherent field, a short vector mean and history with
+        # no total field or transverse components must remain usable.
+        accepted = [merge(base,x) for x in ((by_gsm=50.,bz_gsm=-120.,bt=130.),
+                    (by_gsm=0.,bz_gsm=-500.,bt=500.), (bt=55.,),
+                    (bt=nothing,), (bx_gsm=nothing,by_gsm=nothing,bt=nothing))]
+        data = observed(accepted)
+        @test data.bz_gsm==[-120.,-500.,-6.,-6.,-6.]
+        @test isnan(data.bt[end]) && isnan(data.bx_gsm[end]) && isnan(data.by_gsm[end])
+    end
+
+    @testset "Ambiguous observations cannot be resolved by page order" begin
+        t = DateTime(2016, 3, 1)
+        answer(body) = (url; kwargs...) -> (; status=200, body)
+        for fetch in (fetch_swpc_mag, fetch_swpc_plasma, fetch_swpc_dst)
+            text = """[{"time_tag":"2016-03-01T00:00:00","active":false,"active":true,
+                       "proton_speed":410,"proton_density":4,"bz_gsm":-10,"dst":-31},null]"""
+            @test_throws ErrorException fetch(; http_get=answer(text), max_retries=1)
+        end
+        row(x) = (time_tag=string(t),dst=x)
+        for values in ([-10.,-188.,-10.],[-188.,-10.,-188.])
+            getter = answer(SolarSINDy.JSON.json(row.(values)))
+            @test_throws ErrorException fetch_swpc_dst(; http_get=getter, max_retries=1)
+            lookup = SolarSINDy._hourly_dst_lookup([t,t,t,t+Hour(1)],[values; -15.])
+            @test lookup==Dict(t+Hour(1)=>-15.)
+        end
+        repeated = answer(SolarSINDy.JSON.json([row(-6),row(-6)]))
+        @test fetch_swpc_dst(; http_get=repeated, max_retries=1)==([t],[-6.])
+    end
+
+    @testset "Hourly Dst support at the forecast boundary" begin
+        t = DateTime(2016, 1, 1)
+        good = [-3000.,nextfloat(-3000.),-1000.,-999.,-998.,-4.,-4.,prevfloat(500.),500.]
+        bad = [prevfloat(-3000.),nextfloat(500.),-8999.,8999.,9999.]
+        vals = [good; bad]
+        ts = [t + Hour(i-1) for i in eachindex(vals)]
+        body = SolarSINDy.JSON.json([(time_tag=string(ti),dst=v) for (ti,v) in zip(ts,vals)])
+        fetch = (url; kwargs...) -> (; status=200, body)
+        @test fetch_swpc_dst(; http_get=fetch, max_retries=1)==(ts[eachindex(good)],good)
+        @test SolarSINDy._hourly_dst_lookup(ts,vals)==Dict(zip(ts,good))
+        @test isempty(SolarSINDy._hourly_dst_lookup(ts[1:5],Any[missing,false,NaN,Inf,nothing]))
+    end
+
+    @testset "Repeated RTSW minutes cannot satisfy coverage" begin
+        t = DateTime(2017,3,17,23)
+        p(t) = (time_tag=string(t),source="ACE",active=true,overall_quality=0,
+                proton_speed=410.,proton_density=8.)
+        m(t) = (time_tag=string(t),source="ACE",active=true,overall_quality=0,
+                bx_gsm=0.,by_gsm=1.,bz_gsm=-5.,bt=5.1)
+        getter(v) = (url; kwargs...) -> (; status=200,body=SolarSINDy.JSON.json(v))
+        readp(raw) = fetch_swpc_plasma(; http_get=getter(raw),max_retries=1)
+        readm(raw) = fetch_swpc_mag(; http_get=getter(raw),max_retries=1)
+        repeated = [t+Millisecond(59_999); [t+Millisecond(i) for i in 20:-1:1]]
+        times = [repeated; t+Hour(1); t+Hour(1)+Minute(1)]
+        plasma = readp(p.(times))
+        mag = readm(m.(times))
+        @test plasma.time_tag == mag.time_tag == times[end-2:end]
+        @test_throws ArgumentError fetch_realtime_solar_wind(; hours=1,plasma,mag)
+        # Nine more genuine UTC minutes complete ten, including a
+        # subsecond reading next to the next minute's boundary.
+        ts = [repeated; [t+Minute(i) for i in 1:9]; t+Hour(1)]
+        plasma = readp(p.(ts))
+        mag = readm(m.(ts))
+        wind = first(fetch_realtime_solar_wind(; hours=1,plasma,mag))
+        @test only(wind.V) == 410. && only(wind.Bz) == -5.
+        bad = m.(ts)
+        bad[2] = merge(bad[2],(bz_gsm=5.,))
+        @test nrow(readm(bad)) == 10
+        @test_throws ArgumentError fetch_realtime_solar_wind(; hours=1,plasma,mag=readm(bad))
     end
 
     @testset "HTTP success with unusable measurements still retries" begin
@@ -1044,6 +1224,65 @@ using Sockets
         # Uniform speed -> every sample shifts by exactly the transit lag.
         @test prop_fresh - raw_fresh == Millisecond(SolarSINDy._l1_transit_ms(400.0))
         @test prop_fresh - raw_fresh == Millisecond(round(Int, (1.5e6 / 400 / 3600) * 3_600_000))
+    end
+
+    @testset "The live clock precedes propagation" begin
+        # A future fast parcel can propagate inside a complete Earth
+        # hour. It must not contaminate the drivers or the cached Dst.
+        for t in (DateTime(2016,2,29,23), DateTime(2016,3,1))
+            ts = collect(t-Hour(4):Minute(1):t)
+            p = DataFrame(time_tag=ts, speed=fill(250.,length(ts)),density=fill(5.,length(ts)))
+            m = DataFrame(time_tag=ts[1:end-1], by_gsm=fill(1.,length(ts)-1),bz_gsm=fill(-6.,length(ts)-1))
+            fast = DataFrame(time_tag=[t+Minute(i) for i in 1:30],speed=fill(1000.,30),density=fill(50.,30))
+            late = DataFrame(time_tag=[t+Millisecond(1)],by_gsm=[1.],bz_gsm=[-100.])
+            dst = ([t],[-5.])
+            future = ([t+Millisecond(1)],[-120.])
+            fetch = SolarSINDy._monitor_wind(fetch_realtime_solar_wind, () -> t)
+            result = fetch(; plasma=p, mag=m, dst, propagate_l1_to_earth=true)
+            @test result[2][end] == t && result[3] > t
+            @test result[4] == t-Minute(1)
+            @test result[1].V[end] == 250. && result[1].n[end] == 5.
+            @test_throws ArgumentError fetch(; plasma=vcat(p,fast),mag=m,dst,propagate_l1_to_earth=true)
+            @test_throws ArgumentError fetch(; plasma=p,mag=vcat(m,late),dst,propagate_l1_to_earth=true)
+            @test_throws ArgumentError fetch(; plasma=p,mag=m,dst=future)
+            @test_throws ArgumentError SolarSINDy._monitor_dst(dst, () -> future, () -> t)
+            corrected = ([t],[-9.])
+            @test SolarSINDy._monitor_dst(dst, () -> corrected, () -> t) === corrected
+            # A delayed issue may legitimately contain the faster stream.
+            later = fetch_realtime_solar_wind(; plasma=vcat(p,fast),mag=m,dst,
+                propagate_l1_to_earth=true,utc_clock=() -> t+Minute(30))
+            @test later[1].V[end] == 500. && later[1].n[end] == 20.
+            @test later[1].Pdyn[end] ≈ 16*result[1].Pdyn[end]
+        end
+        synthetic(; hours) = hours
+        @test SolarSINDy._monitor_wind(synthetic, () -> error("custom clock"))(;hours=6) == 6
+    end
+
+    @testset "Faster plasma cannot advance the field measurement clock" begin
+        t = DateTime(2016,2,29)
+        prior = -80:-61
+        p = [prior; 0:9; 55:69]
+        m = [prior; 5:19]
+        mag = DataFrame(time_tag=t .+ Minute.(m), bz_gsm=fill(-10.,length(m)),
+                        by_gsm=fill(1.,length(m)))
+        # Field minutes 5:19 inherit 250 km/s (100 min in transit).
+        # Plasma minutes 55:69 at 500 km/s arrive at the very same times.
+        # The last field still precedes the last plasma by fifty minutes.
+        for v in (490.,500.,510.)
+            plasma = DataFrame(time_tag=t .+ Minute.(p), speed=ifelse.(p .>= 55,v,250.),
+                               density=fill(8.,length(p)))
+            wind, bins, arrival, measured = fetch_realtime_solar_wind(;
+                hours=4, plasma, mag, propagate_l1_to_earth=true)
+            @test isfinite(wind.Bz[end]) && isfinite(wind.V[end])
+            p_end = t + Minute(69) + Millisecond(round(Int,1.5e9/v))
+            limit = min(p_end,t+Minute(119))
+            p_last = p_end - Minute(cld(Dates.value(p_end-limit),60_000))
+            m_last = floor(limit,Minute)
+            @test arrival == min(p_last,m_last)
+            @test measured == m_last-Minute(100)
+            @test SolarSINDy._monitor_data_stale(t+Minute(199)-measured,3.)
+            @test !SolarSINDy._monitor_data_stale(t+Minute(199)-(last(bins)+Hour(1)),3.)
+        end
     end
 
     @testset "G03-02: monitor data age uses measurement time, not propagated arrival" begin

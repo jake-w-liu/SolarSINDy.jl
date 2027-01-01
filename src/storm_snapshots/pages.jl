@@ -63,40 +63,60 @@ end
 # incomplete minute at receipt nor a reading inside the specified
 # latency can enter any sensor filter, even one with a centered window.
 function wind_records(pages, origin, issue, known; after=nothing,
-                      records=Dict{String,S.SensorRecords}(), capacity=minutes(issue,origin))
+                      records=Dict{String,S.SensorRecords}(), capacity=minutes(issue,origin),
+                      daily=nothing)
     batch = S.feed_receipts(origin,capacity; sources=S.FIELD_ORDER,records)
-    accepted = skipped = 0
+    # The incremental path also records per-day counts. Keep the
+    # aggregate in one initialized cell across receipt callbacks.
+    totals = Ref((0,0))
     each_receipt(pages, origin, issue) do receipt, group
         after === nothing || receipt > after ||
             throw(ArgumentError("wind receipt overlaps the cached pages"))
         limit(k) = S.STEP_MINUTES*k
-        rows(name) = Iterators.flatten(column(page,name;optional=true) for page in group)
+        rows(name) = S.FeedPages(column(page,name;optional=true) for page in group)
+        counts = isnothing(daily) ? nothing : daily.accepted
         used, dropped = S.read_noaa_receipt!(batch,rows(:mag),rows(:plasma);
-            field_minutes=limit(known.field),plasma_minutes=limit(known.plasma),received=receipt)
-        accepted += used
-        skipped += dropped
+            field_minutes=limit(known.field),plasma_minutes=limit(known.plasma),received=receipt,
+            accepted_days=counts)
+        if !isnothing(daily)
+            day = fld(minutes(receipt,origin),1440)+1
+            daily.delivered[day] += used + dropped
+        end
+        totals[] = totals[] .+ (used,dropped)
     end
+    accepted, skipped = totals[]
     return S.received_records(batch), (; accepted, skipped)
 end
 
-function quicklook(pages, origin, issue)
-    store = D.QuickLookStore()
+quicklook(pages,origin,issue) = append_quicklook!(D.QuickLookStore(),pages,origin,issue)
+dst_columns(page) = (column(page,:hours),column(page,:values))
+
+function append_quicklook!(store, pages, origin, issue)
     each_receipt(pages, origin, issue) do receipt, group
+        # Simultaneous pages must agree on shared hours, even when a
+        # delayed copy is too old to replace a stored revision.
+        observed = Dict{DateTime,Float64}()
         hours = DateTime[]
         values = Float64[]
         for page in group
-            h = column(page,:hours)
-            v = column(page,:values)
+            empty!(hours)
+            empty!(values)
+            h, v = dst_columns(page)
             length(h) == length(v) || throw(DimensionMismatch("Dst hours and values differ in length"))
             for k in eachindex(h)
                 hour = utc(h[k])
                 floor(hour, Hour) == hour || throw(ArgumentError("Dst requires hour starts"))
                 origin <= hour <= receipt && D.plausible(v[k]) || continue
+                value = Float64(v[k])
+                get!(observed,hour,value) == value ||
+                    throw(ArgumentError("conflicting Dst for $hour at receipt $receipt"))
                 push!(hours, hour)
-                push!(values, v[k])
+                push!(values, value)
             end
+            # The newest hour on this page bounds its maturity. A
+            # different page with the same receipt cannot advance it.
+            D.update!(store, receipt, hours, values)
         end
-        D.update!(store, receipt, hours, values)
     end
     return store
 end

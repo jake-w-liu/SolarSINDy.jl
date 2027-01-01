@@ -90,12 +90,55 @@ shows the present level and its course over the day. The runs of the forecast st
    the simpler equation.
 5. **Ranges and chances.** Further trees predict seven quantiles of the remaining error, in units of an expected size. The size grows with
    the spread of the 64 runs, so the ranges also widen in storms beyond those of the training. The lowest of the seven hours cannot lie above any single hour.
-   Each of its limits is therefore the lowest of the eight, and its chance to reach a level is the largest of the eight.
-6. **Slow correction in live use.** After every finished hour the ranges become slightly wider if the outcome lay outside, and slightly narrower if it
-   lay inside.
+   The chance of reaching a threshold at least once lies between the largest hourly chance and the sum of the seven hourly chances,
+   capped at one. Between two thresholds the increase cannot exceed the sum of the increases for the seven hours.
+   For example, if no hour has any probability between −100 and −50 nT, neither can the minimum.
+   The three reported quantiles of the minimum invert the same curve.
+6. **Slow correction in live use.** With `RangeControl`, update each target once its observation is available.
+   A miss increases its requested width. An observation inside the interval decreases it.
+
+Let ``S`` be the sum of the seven hourly probabilities at a threshold and
+``B`` the larger of the fitted probability for the minimum and the largest
+hourly probability. At the four standard thresholds and the earliest
+of the eight quantiles at each of 1, 5, 25, 50, 75, 95 and 99 percent,
+we subtract the running maximum of ``S-B`` (starting at zero) from ``S``.
+This retains as much of ``B`` as the hourly increments allow.
+For other thresholds we interpolate ``B`` linearly in ``S``, apply the
+same bound on the increase and retain the largest hourly probability
+as a lower bound. No independence assumption is needed.
+
+The eighth width scales the distances from the median of this curve to
+its fifth and 95th percentiles. It leaves the seven hourly forecasts
+alone. A requested endpoint can go only as far as the hourly
+probabilities allow. For example, if the probability at the lower end
+already equals the sum of the hourly probabilities, widening the range
+can move only the upper end.
+
+Let ``C`` be the curve before this adjustment, ``m`` its median and
+``S_m=S(m)``. To widen one side we mix ``C`` with the line
+``1/2+0.45(S-S_m)/7`` until the requested endpoint has its target
+probability. We keep the larger probability on the left and the smaller
+on the right. To narrow a side we translate ``C`` vertically until it
+meets the target, subject to the bound from the median. The probability
+must stay at least ``S-S_m+1/2`` on the left and at most that value on
+the right. Both operations keep the slope with respect to ``S`` between
+zero and one. The bounds from the largest hourly probability and the
+hourly sum still apply. The starting observation contributes its own
+uncertainty independently of these width factors.
 
 The training also contains hours in which the wind, the plasma data, the minute index or the newest Dst values were taken away, or all of them together. One model therefore serves
 all these situations, and its ranges know what a loss of data costs.
+
+For pressure and for runs driven by the predicted mean field, the equations
+need a value every five minutes. New fits place the mean for hour ``h``
+at minute ``60h-30`` after the last observation and interpolate linearly
+between those midpoints. The 64 sampled winds have their own within-hour
+profiles.
+The curve reaches the seventh mean at minute 390, holds it until minute
+420 and then relaxes toward quiet wind. An exact midpoint needs only
+its own value. The older fitted model retains the interpolation used to
+train its trees, including a contribution of 0.1% from hour six at the
+end of the curve.
 
 ## Several spacecraft and faulty sensors
 
@@ -192,7 +235,14 @@ corrections may change earlier measurements. Page order is immaterial.
 * A `dst` page gives UTC hour starts in `hours` and Dst in nT in `values`.
   The arrays must have equal length. A quick-look value must have matured
   for 125 minutes from the start of its hour on the clock of the page.
-  Downloading an old page again cannot advance that clock.
+  Downloading an old page again cannot advance that clock. Even at the same
+  receipt time, a newer page cannot advance the clock of an older one.
+  As in DstNow, a run of twelve or more identical mature values
+  counts as a stuck feed. Only its first value is retained. Missing
+  hours do not break the run. A station estimate can fill a discarded hour.
+  When DstNow produces a valid station estimate, the history also omits
+  mature hours that its station checks rejected. A later page can
+  supply a corrected value.
 * Each `stations` page provides a configured observatory code in `station`,
   the first UTC minute in `first`, and consecutive one-minute horizontal
   field measurements in nT in `values`. Use the name `DST4` for the Dst4
@@ -280,6 +330,86 @@ measurements remain valid and cause a fresh calculation when needed.
 One cache can serve several independent callers. Rebuild it at the next
 UTC day boundary. Treat the model, snapshots and cache as read-only.
 
+### Capture and replay NOAA responses
+
+Create an empty directory on a local filesystem that supports hard links.
+Run each capture separately, with a synchronized UTC clock. Each invocation
+makes one request and writes one complete response. The three endpoints
+supply [minute wind measurements](https://services.swpc.noaa.gov/json/rtsw/)
+and [hourly Dst](https://services.swpc.noaa.gov/products/kyoto-dst.json).
+
+```sh
+julia --project=. examples/storm_receipts.jl capture receipts mag
+julia --project=. examples/storm_receipts.jl capture receipts plasma
+julia --project=. examples/storm_receipts.jl capture receipts dst
+```
+
+The collector records a separate completion time for each response.
+It rejects a clock that moves backwards during a transfer. It allows 60 seconds per request and up to 16 MiB per decoded
+body. Check for errors and monitor the space available on disk. The
+collector leaves earlier responses in place.
+
+Use a five-minute UTC boundary for the offline forecast. For example,
+with a historical directory containing responses through 00:05 UTC on
+3 January 2017, run
+
+```sh
+julia --project=. examples/storm_receipts.jl forecast receipts 2017-01-03T00:05:00Z
+```
+
+A later download cannot supply an earlier issue. The command uses
+the packaged storm model, wind and mature hourly Dst. It has no station
+estimates or ACE positions. For those inputs use the packet interface.
+Check the source ages before acting on a result. The exit status is 0
+for a forecast, 2 when the forecast is withheld and 1 on error.
+
+Keep the file set and the returned `receipts.sha256` with the model
+digest. Supply the receipt hash as a final argument to require the same
+set on replay. Each filename binds the product and completion time to
+the response bytes. The reader checks each file when it reads it. A
+wind cache reuses bytes already checked, and verifies the list of files
+in that prefix. Use a wind cache only with its original directory.
+The public receipt hash also works on a copy of an archive. When
+`forecast_receipts` encounters matching files in a different directory,
+it reads and checks those files again. For a fresh check of all bytes
+in the same directory, replay without the cache.
+Treat the directory as a private archive and keep it unchanged during
+a replay. A checksum alone cannot establish the source of the data.
+
+The command `julia --project=. examples/storm_receipts.jl replay receipts`
+reads one UTC issue per line from standard input. Supply an optional
+receipt hash after the time, separated by a space. Keep the issues in
+chronological order. Each output line contains one complete result. The
+process stops on an error, with preceding results already written.
+
+For a sequence of issues in a Julia process, reuse the history returned
+by `forecast_receipts`. The first call checks all available files. Each
+subsequent call verifies the earlier file list, reads the new responses
+and revisits wind pages that have yet to clear the five-minute delay.
+The reader keeps up to 16 such pages with a combined body size of at
+most 2 MiB. It reads larger batches from the checked files. Every issue
+applies its own measurement cutoff, including when a page stays in memory.
+A change to an earlier reading can trigger a fresh run of the sensor
+checks. At UTC midnight the reader drops expired observations and
+restarts the filters on the retained minutes. It counts usable wind rows
+by measurement day and all delivered rows by receipt day. Older minutes
+in a retained file still count as skipped. If the overlapping file list
+has changed across days the reader builds the history from disk again.
+Omit the cache to verify all bytes against their filenames.
+
+```julia
+using SolarSINDy.StormSnapshots
+model = load_snapshot_model(; stations=nothing)
+first_issue = forecast_receipts(model, "receipts", "2017-01-03T00:05:00Z")
+next_issue = forecast_receipts(model, "receipts", "2017-01-03T00:10:00Z";
+                              cache=first_issue.cache)
+next_issue.result.status
+```
+
+Start again without a cache to reread all files or to move back in time.
+The cache keeps only observations and sensor history. Each call uses
+the supplied model, and no forecast is sent to an external service.
+
 ### Snapshot API
 
 ```@docs
@@ -287,6 +417,9 @@ SolarSINDy.StormSnapshots
 SolarSINDy.StormForecaster.ACEOrbit
 SolarSINDy.StormSnapshots.SnapshotModel
 SolarSINDy.StormSnapshots.load_snapshot_model
+SolarSINDy.StormSnapshots.capture_receipt
+SolarSINDy.StormSnapshots.receipt_request
+SolarSINDy.StormSnapshots.forecast_receipts
 SolarSINDy.StormSnapshots.prepare_wind_cache
 SolarSINDy.StormSnapshots.prepare_snapshot
 SolarSINDy.StormSnapshots.forecast_snapshot
@@ -529,7 +662,7 @@ The central interval, median and the corresponding ranges for the lowest hour ca
 change. The option is off by default. A fitted model records `+dst-lag` in the
 forecast identity when the option is enabled.
 
-### Wind speed during a long plasma outage
+### Wind speed and pressure during a long plasma outage
 
 `forecast_outage_speed` gives seven hourly mean speeds at L1. It runs
 separately from the Dst forecast. It requires a magnetic field no more than
@@ -563,6 +696,32 @@ latest hourly field is at least 15 nT or the adjustment would change the
 original held estimate. With the option enabled, `plasma_age` can
 include the age of an older speed in minutes.
 
+For a locally trained magnetic model, pass the fit explicitly.
+
+```julia
+fit = S.load_outage_wind_model("outage_wind.txt")
+wind = S.forecast_outage_speed(h,t; known=k, wind_model=fit, include_pressure=true)
+if !isnothing(wind)
+    @show wind.hourly wind.model_checksum
+    @show wind.pressure_source wind.pressure_npa
+end
+```
+
+The fit uses the six hours of magnetic measurements ending at the newest
+available Bz. Changes in field strength and turns of the field enter
+separately. A linear trend allows the speed correction to change over
+the seven forecast hours. The correction fades as the field approaches
+15 nT, the baseline approaches 600 km/s, or the proposed speed approaches
+either limit of 250–2500 km/s. It preserves the original fast-wind flag.
+When the magnetic history is too short, the speed keeps its original
+value and source. An issue before the fit's availability raises an error.
+
+Pressure is a separate estimate in nPa. The model gives the fitted
+pressure and a 2 nPa reference equal weight. A disabled or unsupported
+estimate gives `pressure_npa=nothing`. Check `pressure_source` before use.
+The research folder contains the Julia fitting and replay scripts. The
+package never loads a fit automatically or feeds this estimate into Dst.
+
 This experimental comparison covers simulated plasma gaps. It gives
 no independent alert at 600 km/s. The wind-speed estimate has not been
 validated as a replacement input to the storm equations.
@@ -586,6 +745,8 @@ SolarSINDy.StormForecaster.forecast
 SolarSINDy.StormForecaster.forecast_if_current
 SolarSINDy.StormForecaster.forecast_with_onset_priority
 SolarSINDy.StormForecaster.forecast_outage_speed
+SolarSINDy.StormForecaster.OutageWindModel
+SolarSINDy.StormForecaster.load_outage_wind_model
 SolarSINDy.StormForecaster.StormForecast
 SolarSINDy.StormForecaster.STORM_LEVELS_NT
 SolarSINDy.StormForecaster.chance_of_lowest

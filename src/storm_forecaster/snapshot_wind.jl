@@ -86,7 +86,7 @@ function snapshot_measurements(source::SensorRecords, name::String, origin, bins
             copyto!(getfield(r,key), 1, getfield(prior.tail,key), 1, offset)
         end
     end
-    checks = isnothing(prior) ? SensorChecks() : deepcopy(prior.checks)
+    checks = isnothing(prior) ? SensorChecks() : copy(prior.checks)
 
     nfield = min(length(source.bx), STEP_MINUTES * field)
     nplasma = min(length(source.bx), STEP_MINUTES * plasma)
@@ -147,14 +147,21 @@ function snapshot_state(records::AbstractDict{K,SensorRecords}, origin::DateTime
     sensors = Dict{String,SnapshotSensor}()
     for (name,source) in sources
         s,checks,r = snapshot_measurements(source,name,origin,bins,bins,bins,ace_latitude,state)
-        tail = SensorRecords((getfield(r,k)[end-SNAPSHOT_TAIL+1:end] for k in fieldnames(SensorRecords))...)
-        sensors[name] = SnapshotSensor(tail,checks,map(x->x[end-retained+1:end],s))
+        sensors[name] = retained_sensor(r,checks,s,retained)
     end
     return SnapshotState(until,retained,sensors)
 end
 
-function snapshot_sensor(source, name, origin, bins, field, plasma, latitude, state=nothing)
-    s,_,_ = snapshot_measurements(source,name,origin,bins,field,plasma,latitude,state)
+function retained_sensor(r,checks,s,retained)
+    tail = SensorRecords((getfield(r,k)[end-SNAPSHOT_TAIL+1:end] for k in fieldnames(SensorRecords))...)
+    return SnapshotSensor(tail,checks,map(x->x[end-retained+1:end],s))
+end
+
+function snapshot_sensor(source, name, origin, bins, field, plasma, latitude, state, sensors)
+    s,checks,r = snapshot_measurements(source,name,origin,bins,field,plasma,latitude,state)
+    if !isnothing(sensors)
+        sensors[name] = retained_sensor(r,checks,s,min(SNAPSHOT_MEMORY,length(s.v)))
+    end
     medians = flux_medians(s.v,s.n; usual=get(USUAL_MEDIAN_FLUX,name,NaN))
     corrected = calibrated_density.(s.v,s.n,medians)
     return merge(s,(n=corrected,)), medians
@@ -193,6 +200,24 @@ function snapshot_wind(records::AbstractDict{K,SensorRecords}, origin::DateTime,
                        known::KnownUntil=known_at(snapshot_minutes(origin,issue)),
                        state::Union{Nothing,SnapshotState}=nothing,
                        ace_latitude::Union{Nothing,AbstractVector{<:Real}}=nothing) where {K<:Union{Symbol,AbstractString}}
+    return build_snapshot_wind(records,origin,issue,known,state,ace_latitude,nothing)
+end
+
+# When a replay seals whole days, the sensor checks for the wind and
+# for the state have identical inputs and cutoffs. Retain their values
+# before density calibration so each sensor needs only one pass.
+function completed_wind(records, origin::DateTime, until::DateTime; state=nothing, ace_latitude=nothing)
+    until==DateTime(Date(until)) && until>origin ||
+        throw(ArgumentError("wind state requires one or more whole UTC days"))
+    n = snapshot_minutes(origin,until)
+    known = known_at(n;wind_delay=0)
+    sensors = Dict{String,SnapshotSensor}()
+    wind = build_snapshot_wind(records,origin,until,known,state,ace_latitude,sensors)
+    retained = min(SNAPSHOT_MEMORY,length(wind.v) + (isnothing(state) ? 0 : state.bins))
+    return wind, SnapshotState(until,retained,sensors)
+end
+
+function build_snapshot_wind(records,origin,issue,known,state,ace_latitude,sensors)
     origin == DateTime(Date(origin)) || throw(ArgumentError("wind origin must be UTC midnight"))
     elapsed = snapshot_minutes(origin,issue)
     bins = snapshot_bins(elapsed)
@@ -211,7 +236,7 @@ function snapshot_wind(records::AbstractDict{K,SensorRecords}, origin::DateTime,
         # Padding fixes the end of the settlement window at the preceding
         # UTC midnight, even for an issue partway through today.
         padded = cld(bins,day) * day
-        products = [snapshot_sensor(sources[name], name, origin, padded, field, plasma, ace_latitude, state)
+        products = [snapshot_sensor(sources[name], name, origin, padded, field, plasma, ace_latitude, state, sensors)
                     for name in names]
         for stop in history+day:day:history+padded
             first = stop-history-day+1

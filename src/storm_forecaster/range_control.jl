@@ -7,9 +7,12 @@ const RANGE_LIMITS = (-0.5, 0.9)
 """
     RangeControl()
 
-Keeps the 90% ranges honest in live use. For each of the eight targets the logarithm of the width grows by
-`RANGE_STEP * 0.9` when an outcome lies outside its range and shrinks by `RANGE_STEP * 0.1` when it lies inside, so that it
-stays where one outcome in ten is missed.
+Adjusts the central 90% ranges in live use. For each target a miss adds
+`RANGE_STEP * 0.9` to the log width and a hit subtracts `RANGE_STEP * 0.1`.
+The mean step is zero at a miss rate of one in ten. The log width stays in
+`[-0.5,0.9]`. For fixed hourly distributions, the eighth factor preserves
+the median of the minimum. Its endpoints move only as far as the hourly
+probabilities allow. An increase can therefore leave a bound unchanged.
 """
 struct RangeControl
     log_width::Vector{Float64}

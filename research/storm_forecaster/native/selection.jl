@@ -30,7 +30,10 @@ feature(names, name) = only(findall(==(name), names))
 calyear(hour) = year(EPOCH + Hour(hour))
 held(s) = !isnothing(get(s, "leave_out", nothing)) || !isnothing(get(s, "leave_out_wind", nothing))
 function specification(dir, bounds=nothing)
-    s = JSON.parsefile(joinpath(dir, "split.json"))
+    # The same run must remain eligible for diagnostic_run after training.
+    path = joinpath(dir,"split.json")
+    isfile(path) && !islink(path) || error("missing or linked split.json")
+    s = JSON.parsefile(path;duplicate_keys=:error)
     for k in ("train", "test")
         v = s[k]
         v isa AbstractVector && length(v) == 2 && all(x -> x isa Int, v) &&
@@ -54,6 +57,20 @@ function specification(dir, bounds=nothing)
         c - b - HORIZON - 1 >= EMBARGO || error("training targets need a 168-hour embargo")
     end
     return s
+end
+
+# The received series uses the previous month's reference through day
+# eight. A score on the version at issue remains a valid comparison even
+# when its simulated value cannot settle before the reference changes.
+function same_dst_version(first::DateTime,last::DateTime)
+    last < DateTime(2011,2) && return true
+    return yearmonth(first-Day(LAST_EARLY_DAY))==yearmonth(last-Day(LAST_EARLY_DAY))
+end
+
+function feedback_available(issue,h,view)
+    view==1 || return true
+    start = EPOCH+Minute(issue)
+    return same_dst_version(start,start+Minute(60*(h-1)+FINAL_AFTER_MIN))
 end
 
 function metadata(dir, bounds=nothing)
@@ -85,7 +102,7 @@ function metadata(dir, bounds=nothing)
     valid = map(eachindex(issue)) do i
         last = EPOCH + Minute(issue[i]+419)
         if view[i] == 1
-            last < DateTime(2011, 2) || yearmonth(EPOCH + Minute(arrived[i]) - Day(8)) == yearmonth(last - Day(8))
+            same_dst_version(EPOCH+Minute(arrived[i]),last)
         else
             k = known[i]
             m = k < fld(issue[i]-1475+59, 60) ? issue[i] : 60k

@@ -6,6 +6,7 @@ include("references.jl")
 include("storm_trial.jl")
 include("native/selection.jl")
 include("native/trees.jl")
+include("native/fitting.jl")
 include("native/regression.jl")
 include("native/calibration.jl")
 include("native/ranges.jl")
@@ -15,6 +16,7 @@ include("native/station.jl")
 include("native/activity.jl")
 include("native/ground.jl")
 include("native/replay.jl")
+include("native/outage_clocks.jl")
 include("native/full_hours.jl")
 include("native/onset_priority.jl")
 include("native/blocks.jl")
@@ -88,9 +90,9 @@ function cli(args)
         outage = outage_check(d).passed
         full = full_check(d,abspath(args[3])).passed
         return outage && full
-    elseif length(args)>=6 && args[1] in ("outages","outages-all","full","assess","watches","onset-priority")
+    elseif length(args)>=6 && args[1] in ("outages","outages-all","outage-clocks","outage-clocks-all","full","assess","watches","onset-priority")
         stage = args[1]
-        outages_only = stage in ("outages","outages-all")
+        outages_only = stage in ("outages","outages-all","outage-clocks","outage-clocks-all")
         n = outages_only || stage=="watches" ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full, assess or onset-priority")
@@ -113,6 +115,9 @@ function cli(args)
             watch_rates(d)
             return true
         end
+        if stage in ("outage-clocks","outage-clocks-all")
+            return outage_clocks(d;all_leads=stage=="outage-clocks-all").passed
+        end
         outage = stage=="full" || outage_check(d;all_leads=stage=="outages-all").passed
         full = outages_only || full_check(d,abspath(args[7])).passed
         return outage && full
@@ -127,6 +132,7 @@ function cli(args)
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl onset-priority NAME FIRST_YEAR LAST_YEAR VIEW default|recovery BASELINE_ROOT [replay options]
+            storm.jl outage-clocks|outage-clocks-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
             storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition]
             storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap] [--plasma-partition]
             storm.jl sensitivity NAME MODE BASELINE_ROOT

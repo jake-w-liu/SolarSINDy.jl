@@ -74,6 +74,10 @@ end
         r = Q.shown(path,d;stop=Date(2016,3,2))
         @test r.hours==3 && r.rms_nt==sqrt(5/3)
         @test_throws "aligned" Q.shown(path,d;stop=Date(2016,1,1))
+        open(path,"a") do io
+            println(io,"2016-02-01T10:29:30Z,-15,10")
+        end
+        @test_throws "conflicting Kyoto" Q.shown(path,d;stop=Date(2016,3,2))
     end
 end
 

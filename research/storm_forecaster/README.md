@@ -44,12 +44,45 @@ Training and replay reject this mismatch. Rebuild the common tables,
 fit in a new run directory and repeat all dependent checks. Historical
 results require their original code, tables and fitted models.
 
+### Optional station-only sensitivity through 2019
+
+The standard received view uses DstNow and reconstructed display levels.
+To test dependence on those calibrations, use a separate pair of input stores.
+
+~~~sh
+julia --project=research/storm_forecaster/native --threads=1 research/storm_forecaster/station_only.jl STATIONS_DEV ARCHIVE OLD_SHOWN NEW_PAIR
+julia --project=research/storm_forecaster/native --check-bounds=yes research/storm_forecaster/test/test_station_harmonic.jl
+~~~
+
+Use the seven-station minutes from `stations-dev`, the archive to be used for
+training, and the existing display folder. `NEW_PAIR` must be a new directory.
+Place the eight received wind columns in `NEW_PAIR/realtime`. Set
+`STORM_REALTIME_STORE` to that directory, `STORM_SHOWN_STORE` to `NEW_PAIR/shown`
+and `STORM_STATION_MODE=harmonic`. Leave the later assessment sealed. Use a fresh
+table and run for both training and replay. Rebuild the targets. The receipt in
+`realtime` binds the starts to the display files. The target receipt checks
+both that pair and the archive columns used for scoring.
+
+The sensitivity estimates the departure from an upper quartile of the previous
+25 days at the same UTC hour. It uses fixed station delays of 2 or 12 minutes.
+A ridge fit to daily harmonics and station differences uses earlier archived
+Dst labels from 2012–2013 with a seven-day embargo. Coefficients freeze before
+the first 2014 prediction. These delays are assumptions. Archived observations
+can include revisions, and the residual standard deviation is an in-sample estimate.
+
+Before station estimates begin, the usual fallback applies. Thereafter, even
+older settled observations come from station estimates, including during page
+delays. The target then uses the archive scale. This changes the scoring question.
+Keep these scores separate from displayed-Dst results. No service mode or live
+calibration is changed.
+
 ## Julia workflow
 
 Use Julia 1.13.5 or later in the 1.x series. Forecasting with an existing model uses the package
-environment alone. Training uses Julia with the LightGBM 4.7.0 shared library. Raw input conversion
-has a separate Julia environment for compressed NetCDF files. Neither workflow launches Python.
-The Julia NPZ package reads and writes the array archives, including those from earlier runs.
+environment alone. The default trainer implements tree fitting, prediction and export in Julia.
+It uses Julia's NPZ package to read and write array archives, including those from earlier runs.
+Raw input conversion has a separate Julia environment for compressed NetCDF files. These
+commands require no Python installation or separately installed tree library.
 
 Run these commands from the repository root. Each uses a separate project so that the forecast
 service has no dependency on the research tools.
@@ -63,12 +96,92 @@ julia --project="$F/ingestion" --check-bounds=yes "$F/test/test_ingest.jl"
 julia --project="$F/native" --threads=3 --check-bounds=yes "$F/test/synthetic/pipeline.jl" NEW_FOLDER
 ```
 
+### Tree fitting
+
+New runs use `STORM_TREE_ENGINE=julia` by default. This changes how new trees are fitted.
+Existing model files retain their original predictions. The numbers reported for the earlier
+forecaster were obtained with the reference engine. A new fit needs its own comparison on the
+same withheld periods before it can replace a deployed model.
+
+Both trainers use the same forecast tasks, year folds and observation weights. They differ
+in sampling, bin edges, treatment of missing values and leaf estimates. The Julia trainer
+constructs a grid for each predictor using the observations in the fitting fold alone. It
+keeps every distinct value when there is room and reserves a separate bin for missing
+values. A split tries sending missing observations to each child. With none in the fitting
+leaf, it sends future missing observations to the larger child, choosing the left on a tie.
+
+The regression tree fits residuals with a quadratic penalty on each leaf. If a leaf has
+weighted residual sum `G`, total weight `H` and penalty `λ`, its step before shrinkage is
+`G / (H + λ)`. The gain ranks splits by the sum of `G² / (H + λ)` over the two children
+minus the parent's value. A quantile tree ranks splits using the negative gradient of
+quantile loss and then optimizes that loss in each fitted leaf. At quantile `a`, its
+step `b` satisfies
+
+```text
+sum(w for r < b) + λb  ≤  a sum(w)  ≤  sum(w for r ≤ b) + λb
+```
+
+Here `r` denotes a residual and `w` its weight. The two bounds are the one-sided
+derivatives with the common term moved to the middle. A solution may lie between two
+residuals. The tests compare the result with a search over both the breakpoints and the
+stationary points between them. The first tree includes the fold's intercept, so the
+ordinary forecast reader can evaluate every fitted fold.
+
+### Precision of the wind and pressure inputs
+
+The service evaluates the trees on 32-bit predictors. The multiplier
+that converts a predicted ratio to physical units comes from a 64-bit
+measurement, before the feature conversion. New wind tables retain
+both multipliers in `wind_scales.f64`. Each row holds the measured
+speed times field magnitude in mV/m followed by pressure in nPa.
+`wind_scales.toml` records checksums for this pair of columns and
+the seven wind files from the same build.
+
+The Julia trainer uses these measurements when predicting withheld
+rows. The training folds retain their original predictors, targets
+and weights. A zero pressure cannot define a ratio for training. The
+model can still issue a pressure forecast for a held row with zero
+pressure. The two additional files must travel together. Legacy tables
+without either file retain their rounded scales. A run records the
+choice and refuses a different table on resume or verification.
+
+### Interpolation used during fitting
+
+The wind and pressure trees predict hourly means. Let `x[i]` and `x[i+1]`
+be successive means, placed at the midpoints of the hours following the last measurement.
+For a time `d` minutes past the first midpoint, linear interpolation gives
+`x[i] + (d / 60) * (x[i+1] - x[i])`. At the final midpoint this gives
+the seventh mean exactly. Hold it through minute 420 and then relax it.
+The correction trees see the integrated trajectory, so changing the
+interpolation at prediction time alone can shift the fitted inputs.
+
+Both trainers record `hourly_curve=midpoints` in the policy and write that
+value with `wind_inputs_v2` in `model.txt`. Older readers require
+`wind_inputs` and reject the new format. Models with only the older key
+retain the rule used for that fit. Verification checks the choice against
+the training record. To change it, fit in a new run directory.
+
+### Reproducing the reference trainer
+
+To fit with the reference engine, set `STORM_TREE_ENGINE=lightgbm` for setup, training
+and resumption. This uses Julia with the LightGBM 4.7.0 shared library. Keep the same
+environment setting for the reference tests.
+
+```sh
+export STORM_TREE_ENGINE=lightgbm
+julia --startup-file=no "$F/setup_training.jl"
+julia --project="$F/native" --check-bounds=yes "$F/test/test_native.jl"
+```
+
 The setup script checks the SHA-256 of the upstream [LightGBM release](https://github.com/microsoft/LightGBM/releases/tag/v4.7.0)
 before installing the library under the Julia depot on x86-64 Linux, Windows or macOS. For other machines
 or an existing build, set `STORM_LIGHTGBM_LIBRARY` to the absolute path of the trusted shared library.
-The setup script checks the required symbols. Scoring alone requires `Pkg.instantiate()` in `native` and no LightGBM installation.
+The setup script checks the required symbols. The library path alone does not select this engine.
+Unset `STORM_TREE_ENGINE` to return to the Julia trainer.
 
-For reproducibility each tree fit uses one CPU thread and a fixed
+### Reproducibility
+
+Each tree fit uses one CPU thread and a fixed seed. The reference trainer also fixes the
 [column-wise histogram layout](https://lightgbm.readthedocs.io/en/latest/Parameters.html#deterministic).
 Julia can fit different forecast hours in parallel. The pressure penalty
 is ten times the mean of the eligible binary weights. The trainer sums
@@ -77,8 +190,9 @@ floating-point step can change the branch used when a sensor is missing.
 Range archives use sorted keys and fixed ZIP timestamps so that fit time
 and local time zone do not change their checksums.
 
-Use a new run directory after an upgrade. Preserve the Julia version,
-environment files, shared library, code, settings and input files with
+Use a new run directory after an upgrade. The training record includes the selected engine.
+The trainer rejects a change of engine during resumption. Preserve the Julia version,
+environment files, code, settings, input files and any reference library with
 any run that must be reproduced. Check the fitted forecasts separately
 from file identity. Different compilers and library builds can still
 change the arithmetic.
@@ -96,6 +210,7 @@ The programs work in one folder, which `STORM_HOME` names (default: the present 
 | `STORM_HOME` | present folder | everything below |
 | `STORM_ARCHIVE` | `$STORM_HOME/omni` | OMNI files `omni_5minYYYY.asc` from 1995 on and `omni2_all_years.dat` |
 | `STORM_ARCHIVE_STORE` | `$STORM_HOME/archive` | five-minute archive on the selected time axis and hourly Dst |
+| `STORM_TREE_ENGINE` | `julia` | tree fitting, with `lightgbm` for reference runs |
 | `STORM_ARCHIVE_AXIS` | `virtual_l1` | archive timing convention, with `measured` available for a development comparison |
 | `STORM_REALTIME_STORE` | `$STORM_HOME/realtime` | real-time wind and start values, as they were received |
 | `STORM_SHOWN_STORE` | `$STORM_HOME/shown` | hourly Dst in the versions that were shown in real time |
@@ -402,6 +517,36 @@ in every outage and between-hour comparison. It returns a failing exit status fo
 loss, a failed coverage check or a missing required comparison at any of the seven hours.
 Keep its totals separate from the study totals printed by `outages` and `assess`.
 
+### Distinguish a simulated cutoff from a gap in a wind feed
+
+```sh
+julia --project="$F/native" "$F/storm.jl" outage-clocks norm 2014 2019 1 default
+julia --project="$F/native" "$F/storm.jl" outage-clocks-all norm 2014 2019 1 default
+```
+
+These commands use the standard row schedule and accept the same options as
+`outages` and `outages-all`. The historical groups are printed first. In those
+groups, “all data silent” means that the newest magnetic and plasma readings
+are both more than five minutes old. The duration in the label is an upper
+bound on the age of the newer ground measurement. A natural wind gap can put
+a ground-only interruption in this group.
+
+The two additional comparisons reconstruct the simulated cutoff for each
+scheduled row. The first groups by the actual age of the newer ground
+measurement. The second groups by the imposed delay. For example, cutting
+all feeds six hours before issue can leave a magnetic reading that is six
+hours and five minutes old. The service can then withhold the forecast.
+All comparisons keep that row in the assessment. The command fails if any
+of the three checks fails, or if the saved rows disagree with the schedule.
+Keep these totals separate because they use different groups.
+
+The final table gives issue counts for the six-hour service cutoff. Each
+issue counts once, even if it belongs to several comparison groups. A recent
+magnetic reading, a recent hourly Dst or a recent minute index on the Dst
+scale can keep a forecast current. Plasma alone cannot. These counts show
+when the service would withhold a forecast. They do not remove cases or
+change the result of any comparison.
+
 ### Rank possible storm onsets
 
 `StormForecaster.forecast_with_onset_priority(model, history, issue)` is experimental.
@@ -525,7 +670,11 @@ julia --project="$F/native" "$F/storm.jl" fallback norm
 `recovery` mode. It checks ordinary full-hour forecasts. A point alert uses the lower of
 the starting level and the forecast minimum. For thresholds of −30, −50, −100 and
 −200 nT the report counts point alerts and the extra hours covered by a 5%, 10%, 20%
-or 30% watch. The −30 nT watches are hypothetical. An episode ends at the first quiet
+or 30% watch. Watches use the forecaster's seven-hour crossing probability. The
+probability must lie between the largest hourly probability and their sum, and can
+increase only by the probability available across the seven hours between levels.
+This also applies at −30 nT, where the watches are hypothetical.
+An episode ends at the first quiet
 or missing forecast hour. A crossing in any of its seven-hour windows confirms a hit.
 A miss requires complete observations throughout. Use `hits/resolved` for the episode
 hit fraction and `hit_hours/known_hours` for the hourly fraction. A zero denominator
@@ -555,6 +704,14 @@ the choice of rules and cannot establish performance on future storms. Keep the 
 | `clock` | The earlier trial using the errors of previous days and two published equations |
 | `adaptive` | The clock trial with pressure and delayed Dst adjustments |
 | `trial` | The adaptive trial with the plasma correction |
+
+Each interval controller and the clock trial use only outcomes that
+can settle on the Dst scale in use at issue. In the received replay,
+the monthly reference changes at the start of day nine from February
+2011 onward. At 17 UTC on day eight the last two target hours reach
+125 minutes of age after that change. Keep both scores on their original
+scale. Omit them from later feedback, including after a long interruption.
+The archive controller uses the observed hour after 60 minutes.
 
 The clock trial makes these adjustments.
 
@@ -1070,6 +1227,68 @@ For seven days without plasma, pooled RMSE in 2014–2019 fell from
 archive. The respective 95% intervals for the changes were
 [−3.42, 0.30] and [−2.65, 1.17] km/s. Both include zero. The option
 remains experimental and has no effect on Dst.
+
+### Magnetic estimates during a plasma outage
+
+Use the Julia trainer on the virtual L1 archive. Select a new output
+directory. The fit needs the wind store alone. For the comparison,
+set `STORM_REALTIME_STORE` to the received wind store and `MEASURED` to
+the archive built on the spacecraft clock.
+
+```sh
+export STORM_ARCHIVE_AXIS=virtual_l1
+export STORM_ARCHIVE_STORE="$STORM_HOME/archive"
+fit="$STORM_HOME/outage-model"
+julia --startup-file=no --project="$F/native" "$F/test/fit_outage_wind.jl" "$fit"
+for model in rolling "$fit/outage_wind.txt"
+do
+  julia --startup-file=no --project="$F/native" "$F/test/check_outage_wind.jl" "$model" virtual_l1 "$STORM_ARCHIVE_STORE"
+  julia --startup-file=no --project="$F/native" "$F/test/check_outage_wind.jl" "$model" measured "$MEASURED"
+  julia --startup-file=no --project="$F/native" "$F/test/check_outage_wind.jl" "$model" received "$STORM_REALTIME_STORE"
+done
+```
+
+The rolling comparison refits every three years from 1998 through 2013.
+The frozen fit uses starts every six hours from February 1995. Its last
+target precedes 1 January 2014 by more than 176 hours. For each start
+the trainer hides 48, 96 or 168 hours of plasma. The field profile
+requires the latest vector, at least four valid vectors in each of the
+two most recent half hours and 54 in six hours. For total field strength
+`B` and unit direction `b`, magnitude variation is
+`Var(B)/mean(B)^2` and direction variation is `1 - norm(mean(b))^2`.
+These distinguish a turn at fixed strength from compression along a
+fixed direction.
+
+For speed, the seven residuals relative to rotation are projected on
+`1` and `j-4`, where `j` is the forecast hour. Divide their sum by seven
+and their inner product with `j-4` by 28. Fit the two coefficients by
+ridge regression on 59 features, including the intercept. Only baselines
+below 600 km/s and fields below 15 nT enter that fit. Both limits are
+also enforced at issue. Pressure uses the first 21 features, a separate
+fit at each lead and a half weight on 2 nPa. Scores retain 2 nPa on
+every paired hour without a pressure estimate. The supported rows
+are reported separately. No replacement value enters the Dst forecast.
+
+For 2014–2019, each comparison used the same complete seven-hour
+observations at 00 and 12 UTC. Of 4,382 requested starts on the received
+clock, 4,337 had usable field coverage, 4,188 paired for speed and 4,158
+for pressure. The following are development results. The comparisons
+informed method development, including the checks on rapid field rises.
+
+| Plasma gap | Rotation RMSE (km/s) | Adjusted RMSE (km/s) | 95% interval for change (km/s) | Pressure RMSE (nPa) |
+|---|---:|---:|---:|---:|
+| 48 h | 68.36 | 60.97 | [−8.56, −6.19] | 1.183 |
+| 96 h | 74.35 | 65.68 | [−9.97, −7.36] | 1.177 |
+| 168 h | 77.42 | 68.56 | [−10.62, −7.06] | 1.176 |
+
+The 2 nPa reference scored 1.273 nPa. The intervals use 10,000 paired
+resamples of 27-day blocks. The script also gives 35-day intervals,
+per-hour scores, counts of worse forecasts and results by regime.
+Some small fast-wind groups lost pressure accuracy at individual leads.
+In the 218 cases with a rise of at least 50% between adjacent 15-minute
+means, the 48-hour speed change was −1.22 km/s with interval
+[−4.89, 2.47]. The speed correction preserves the 600 km/s classification.
+The model stays optional.
 
 ### Check outage performance
 

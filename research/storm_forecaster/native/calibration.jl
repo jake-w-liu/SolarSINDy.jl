@@ -1,6 +1,17 @@
 normal_z(p) = -sqrt(2.) * SpecialFunctions.erfcinv(2p)
 normal_cdf(z) = .5 * SpecialFunctions.erfc(-z/sqrt(2.))
 
+# Use the serving grid verbatim, including ties at the outer knots.
+# The rank transform of arbitrary samples still uses the full inverse.
+const CALIBRATION_SCORES = SF.CALIBRATION_SCORES
+
+function calibration_score(p)
+    for (probability,score) in CALIBRATION_SCORES
+        p == probability && return score
+    end
+    return normal_z(p)
+end
+
 # Evaluate from the nearer endpoint. A one-ulp shift at a repeated
 # prediction changes the class of every tied training example.
 function percentile(sorted, p)

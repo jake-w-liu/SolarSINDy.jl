@@ -2,6 +2,7 @@
 # estimates back to the storm model as though the spacecraft measured them.
 const ROTATION_BINS = 27 * 24 * STEPS_PER_HOUR
 const FAST_WIND_KM_S = 600.0
+include("outage_wind.jl")
 
 # The five-day reporting cutoff drops the last speed and the history of
 # the strongest field since that speed. Continue this estimate only in
@@ -24,7 +25,7 @@ end
 
 """
     forecast_outage_speed(h, issue; known=known_at(issue), window=WindWindow(),
-                          extended_memory=false)
+                          extended_memory=false, wind_model=nothing, include_pressure=false)
 
 Experimental hourly mean solar-wind speed at L1 in km/s for hours 1–7.
 `issue` is a five-minute boundary in minutes since the history origin.
@@ -46,10 +47,32 @@ weight. In that case `plasma_age` gives its age. The baseline stays fixed.
 The source is `:extended_rotation` when the previous rotation also
 contributes and `:extended_memory` when it is missing. If the extended
 estimate changes the 600 km/s class, retain the default estimate and source.
+
+An optional fit from `load_outage_wind_model(path)` uses the magnetic
+profile at issue to adjust speed. It requires a complete vector at the
+latest Bz, at least four in each of the preceding two half hours, and
+54 of 72 over six hours. Missing coverage leaves the original speed
+unchanged. `:magnetic` marks each adjusted hour. The added speed change
+tapers to zero between 6 and 15 nT and over one training RMSE below
+600 km/s. An increase is limited smoothly to the remaining margin.
+Over one training RMSE inside either speed limit, the correction also
+fades to zero. A raw proposal outside 250–2500 km/s is rejected. The correction preserves the original fast-wind flags. The fit
+identity is in `model_checksum`. Before its first UTC issue it is invalid.
+This function never loads a model by default or changes a Dst forecast.
+
+Set `include_pressure=true` with a wind model to request hourly
+mean dynamic pressure in nPa. `pressure_npa` gives equal weight to
+the direct pressure fit and the 2 nPa reference. All seven raw fitted
+values must lie in (0, 5000] nPa. `pressure_npa` is `nothing` if the
+request is disabled, field coverage fails or a raw value is out of
+range. `pressure_source` distinguishes those cases. Pressure is a
+separate estimate. It has no effect on the speed calculation.
 """
 function forecast_outage_speed(h::StormHistory, issue::Integer;
                                known::KnownUntil=known_at(issue), window::WindWindow=WindWindow(),
-                               extended_memory::Bool=false)
+                               extended_memory::Bool=false, wind_model::Union{Nothing,OutageWindModel}=nothing,
+                               include_pressure::Bool=false)
+    include_pressure && isnothing(wind_model) && throw(ArgumentError("pressure requires an outage wind model"))
     check_history_shape(h)
     0 <= issue <= typemax(Int) && issue % STEP_MINUTES == 0 ||
         throw(ArgumentError("issue must be a nonnegative five-minute boundary"))
@@ -71,14 +94,14 @@ function forecast_outage_speed(h::StormHistory, issue::Integer;
         extended_speed(window, h, k, now, cutoff, baseline)
     end
     same_class(v) = (v >= FAST_WIND_KM_S) == (baseline >= FAST_WIND_KM_S)
-    function estimate(lead)
+    function estimate(lead, memory)
         stop = now + lead * STEPS_PER_HOUR - ROTATION_BINS
         width = 6 * STEPS_PER_HOUR
         # Keep the target window fixed. The cutoff limits the samples
         # counted within it, even when its last bin has not arrived.
         previous = trailing_mean(h.v, width, 0, 0.6, stop, cutoff)
-        if !isnothing(extended)
-            warm = first(extended)
+        if !isnothing(memory)
+            warm = first(memory)
             if isfinite(previous)
                 blend = clamp(0.75warm + 0.25previous, SPEED_GUESS_RANGE...)
                 same_class(blend) && return blend, :extended_rotation
@@ -91,9 +114,13 @@ function forecast_outage_speed(h::StormHistory, issue::Integer;
         same_class(candidate) || return baseline, :threshold
         return candidate, :rotation
     end
-    values = ntuple(estimate, FORECAST_HOURS)
+    values = ntuple(j->estimate(j,extended), FORECAST_HOURS)
     plasma_age = k.plasma == NO_DATA ? nothing : STEP_MINUTES * (now - k.plasma)
     isnothing(extended) || (plasma_age = last(extended))
-    return (; issue=h.origin + Minute(Int(issue)), field_age=STEP_MINUTES * (now - k.field),
+    result = (; issue=h.origin + Minute(Int(issue)), field_age=STEP_MINUTES * (now - k.field),
             plasma_age, baseline, hourly=map(first, values), source=map(last, values))
+    isnothing(wind_model) && return result
+    ordinary = isnothing(extended) ? result :
+        (;baseline,plasma_age=nothing,hourly=ntuple(j->first(estimate(j,nothing)),FORECAST_HOURS))
+    return apply_outage_wind(h,k,field,ordinary,result,wind_model,include_pressure)
 end

@@ -44,10 +44,13 @@ function record_time(text)
     tag = match(r"\A(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-])(\d\d):([0-5]\d))?\z", text)
     isnothing(tag) && return nothing
     stamp = tryparse(DateTime, tag[1], dateformat"yyyy-mm-ddTHH:MM")
-    (isnothing(stamp) || isnothing(tag[2])) && return stamp
+    isnothing(stamp) && return nothing
+    year(stamp) > 0 || return nothing
+    isnothing(tag[2]) && return stamp
     offset = 60 * parse(Int, tag[3]) + parse(Int, tag[4])
     offset <= 14*60 || return nothing
-    return stamp - Minute(tag[2] == "+" ? offset : -offset)
+    utc = stamp - Minute(tag[2] == "+" ? offset : -offset)
+    return 1 <= year(utc) <= 9999 ? utc : nothing
 end
 
 # The frequent unzoned and Z forms have fixed ASCII positions. All
@@ -59,6 +62,7 @@ end
 end
 
 feed_time(text) = record_time(text)
+feed_time(t::DateTime) = 1 <= year(t) <= 9999 ? floor(t,Minute) : nothing
 function feed_time(s::String)
     n = ncodeunits(s)
     n >= 16 || return nothing
@@ -78,6 +82,7 @@ function feed_time(s::String)
     hour, minute = two_digits(s,12), two_digits(s,15)
     century >= 0 && year >= 0 && 1 <= month <= 12 && 0 <= hour < 24 && 0 <= minute < 60 || return nothing
     y = 100century + year
+    y > 0 || return nothing
     day >= 1 && (day <= 28 || day <= daysinmonth(Date(y,month,1))) || return nothing
     return DateTime(y,month,day,hour,minute)
 end
@@ -140,6 +145,7 @@ end
 # possible use is 00:05:10, even though it occupies the 00:04 slot.
 # Call after feed_time has validated the UTC tag. Round a nonzero
 # sub-millisecond remainder up so no sample is admitted early.
+tag_milliseconds(t::DateTime) = 1000*second(t) + millisecond(t)
 function tag_milliseconds(text::AbstractString)
     s = String(text)
     n = ncodeunits(s)
@@ -262,19 +268,38 @@ function feed_batch(records,origin,minutes,sources,field_minutes=minutes,plasma_
     return FeedBatch(Dates.value(origin) ÷ 60_000,Int(minutes),allowed,existing,Dict{String,FeedSensor}())
 end
 
+# Keep one receipt for all simultaneous pages, while specializing the
+# inner loop on each page's own array type. A mixed list of instruments
+# must not box every minute of a long history.
+struct FeedPages{I}
+    columns::I
+end
+
+function read_product!(batch,rows,stop,product,touched)
+    total = used = 0
+    for row in rows
+        total += 1
+        used += read_feed_row!(batch,row,stop,product,touched)::Int
+    end
+    return used, total-used
+end
+
+function read_product!(batch,pages::FeedPages,stop,product,touched)
+    used = dropped = 0
+    for rows in pages.columns
+        n,m = read_product!(batch,rows,stop,product,touched)::Tuple{Int,Int}
+        used += n
+        dropped += m
+    end
+    return used,dropped
+end
+
 function read_feed_pages!(batch,mag,wind,field_minutes,plasma_minutes,touched,received=nothing)
     field = feed_stop(batch,field_minutes,received)
     plasma = feed_stop(batch,plasma_minutes,received)
-    total = used = 0
-    for row in mag
-        total += 1
-        used += read_feed_row!(batch,row,field,Val(true),touched)::Int
-    end
-    for row in wind
-        total += 1
-        used += read_feed_row!(batch,row,plasma,Val(false),touched)::Int
-    end
-    return used, total - used
+    a,b = read_product!(batch,mag,field,Val(true),touched)
+    c,d = read_product!(batch,wind,plasma,Val(false),touched)
+    return a+c,b+d
 end
 
 """
@@ -357,12 +382,17 @@ call and supply the pages in archival order. The limits and counts
 are as in `read_noaa_records!`. Later receipts can revise an earlier
 reading. With a UTC receipt, the full one-minute interval starting at the
 record time must have ended by receipt and by the product cutoff. On
-any failure discard this private snapshot and its records.
+any failure discard this private snapshot and its records. When supplied,
+`accepted_days` accumulates unique accepted readings by 1,440-minute
+block from the origin. Conflicting copies do not contribute.
 """
 function read_noaa_receipt!(receipts::FeedReceipts, mag, wind;
                             field_minutes::Integer=receipts.batch.minutes,
                             plasma_minutes::Integer=receipts.batch.minutes,
-                            received::Union{Nothing,DateTime}=nothing)
+                            received::Union{Nothing,DateTime}=nothing,
+                            accepted_days::Union{Nothing,Vector{Int}}=nothing)
+    isnothing(accepted_days) || length(accepted_days)==cld(receipts.batch.minutes,1440) ||
+        throw(DimensionMismatch("one count per day of wind data is required"))
     receipts.ready || throw(ArgumentError("cannot reuse an incomplete wind receipt"))
     receipts.ready = false
     previous = receipts.last_receipt
@@ -378,6 +408,9 @@ function read_noaa_receipt!(receipts::FeedReceipts, mag, wind;
     check_product_cutoffs(receipts.batch.minutes,field_minutes,plasma_minutes)
     counts = read_feed_pages!(receipts.batch,mag,wind,field_minutes,plasma_minutes,receipts.touched,received)
     for (status,m) in receipts.touched
+        if !isnothing(accepted_days) && status[m]==1
+            accepted_days[cld(m,1440)] += 1
+        end
         status[m] = 0
     end
     empty!(receipts.touched)

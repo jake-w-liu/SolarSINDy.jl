@@ -10,6 +10,7 @@ import ..StormForecaster as S
 import ..DstNow as D
 
 export SnapshotModel, load_snapshot_model, prepare_wind_cache, prepare_snapshot, forecast_snapshot
+export capture_receipt, receipt_request, forecast_receipts
 
 const DEPLOY = normpath(joinpath(@__DIR__, "..", "..", "deploy"))
 const DEFAULT_STORM = joinpath(DEPLOY, "storm_forecaster")
@@ -78,6 +79,8 @@ include("positions.jl")
 include("cache.jl")
 include("ground.jl")
 include("forecast.jl")
+include("receipts.jl")
+include("receipt_replay.jl")
 
 # The command and embedding applications use the same JSON path. Keep
 # serialization here so the package can compile the success and withheld
@@ -93,7 +96,12 @@ end
 if Base.generating_output()
     precompile(D.load_parameters, (IOBuffer,))
     precompile(utc, (String,))
+    precompile(utc, (DateTime,))
+    precompile(S.tag_milliseconds, (String,))
+    precompile(S.feed_value, (JSON.Object{String,Any},Symbol,String))
+    precompile(S.SensorRecords, fieldtypes(S.SensorRecords))
     for pages in (Tuple{}, Vector{Any})
+        precompile(earliest_time, (pages,DateTime,DateTime))
         precompile(quicklook, (pages,DateTime,DateTime))
         precompile(station_start, (SnapshotModel,pages,DateTime,DateTime,D.QuickLookStore))
         precompile(merged_wind, (pages,DateTime,DateTime,S.KnownUntil,Nothing))
@@ -102,6 +110,8 @@ if Base.generating_output()
         precompile(ground_history, (SnapshotModel,D.QuickLookStore,DateTime,DateTime,S.KnownUntil,current,Tuple{}))
     end
     for flag in (true,false)
+        precompile(S.read_product!, (S.FeedBatch,Vector{Any},Tuple{Int,Int},
+                                     Val{flag},Vector{Tuple{Vector{UInt8},Int}}))
         precompile(S.read_feed_row!, (S.FeedBatch,JSON.Object{String,Any},Tuple{Int,Int},
                                       Val{flag},Vector{Tuple{Vector{UInt8},Int}}))
     end
@@ -114,6 +124,22 @@ if Base.generating_output()
     precompile(forecast_snapshot, (SnapshotModel,Snapshot))
     precompile(forecast_snapshot, (SnapshotModel,JSON.Object{String,Any}))
     precompile(encode_packet, (SnapshotModel,String))
+    # Replay saved responses through the same call signatures as the live
+    # collector. Compile both cache layouts without doing any file I/O.
+    precompile(receipt_rows, (Symbol,String))
+    precompile(receipt_request, (String,DateTime))
+    precompile(forecast_receipts, (SnapshotModel,String,DateTime))
+    let fields=(S.SNAPSHOT_WIND_COLUMNS...,S.SNAPSHOT_WIND_SOURCES...,:p,:names)
+        vectors = (ntuple(_->Vector{Float64},length(S.SNAPSHOT_WIND_COLUMNS))...,
+                   ntuple(_->Vector{Int},length(S.SNAPSHOT_WIND_SOURCES))...,
+                   Vector{Float64},Vector{String})
+        prefix = NamedTuple{fields,Tuple{vectors...}}
+        for layout in (Nothing,ReceiptCache{WindCache{prefix,RecordMap}},
+                       ReceiptCache{WindCache{prefix,RecentRecords}})
+            options = NamedTuple{(:cache,),Tuple{layout}}
+            precompile(Core.kwcall, (options,typeof(forecast_receipts),SnapshotModel,String,DateTime))
+        end
+    end
 end
 
 end

@@ -1,8 +1,37 @@
 # From a few quantiles to a full distribution of the forecast error, and from there to ranges and odds.
 
-"Standard normal quantile (Acklam's rational approximation, relative error below 1.2e-9)."
+# The published quantile grid belongs to the fitted model. Keep the
+# exact normal scores from the Julia 1.13.5, SpecialFunctions 2.9.2
+# calibration. Recomputing the outer scores with a different compiler
+# can move a tied observation across a decision threshold.
+const CALIBRATION_SCORES = (
+    (.01,-2.326347874040846), (.05,-1.6448536269514729),
+    (.10,-1.2815515655446004), (.20,-0.8416212335729143),
+    (.25,-0.6744897501960818), (.30,-0.5244005127080408),
+    (.50,-0.0), (.75,0.6744897501960818), (.95,1.6448536269514717),
+    (.99,2.326347874040846), (.999,3.090232306167818))
+
+"Standard normal quantile for a probability strictly between zero and one."
 function normal_quantile(p::Float64)
     0 < p < 1 || throw(DomainError(p, "a probability between 0 and 1 is needed"))
+    for (probability,score) in CALIBRATION_SCORES
+        p == probability && return score
+    end
+    # Acklam's approximation seeds one Newton step. Around the median
+    # integrate from zero to preserve small offsets. In the tail invert
+    # the log probability, whose derivative is the inverse Mills ratio.
+    u = min(p,1-p)
+    x = -initial_lower_quantile(u)
+    if x < 2
+        x += (abs(p-0.5)-central_mass(x)) * sqrt(2pi) * exp(x*x/2)
+    else
+        r = inverse_mills(x)
+        x += (-x*x/2 - log(sqrt(2pi)*r) - log(u))/r
+    end
+    return p < 0.5 ? -x : x
+end
+
+function initial_lower_quantile(p)
     a = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
     b = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01)
     c = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
@@ -10,26 +39,54 @@ function normal_quantile(p::Float64)
     if p < 0.02425
         q = sqrt(-2log(p))
         return evalpoly(q, reverse(c)) / evalpoly(q, (1.0, d[4], d[3], d[2], d[1]))
-    elseif p > 1 - 0.02425
-        return -normal_quantile(1 - p)
     end
     q = p - 0.5; r = q * q
     return evalpoly(r, reverse(a)) * q / evalpoly(r, (1.0, b[5], b[4], b[3], b[2], b[1]))
+end
+
+function central_mass(x)
+    term = x
+    total = x
+    k = 1
+    while abs(term) > 1e-17 * abs(total) && k < 200
+        term *= x * x / (2k+1)
+        total += term
+        k += 1
+    end
+    return total * exp(-x*x/2)/sqrt(2pi)
+end
+
+function inverse_mills(x)
+    f = 0.
+    for k in (x < 3 ? 128 : 60):-1:1
+        f = k / (x+f)
+    end
+    return x+f
 end
 
 "Standard normal distribution function (continued fraction in the tails, series near the centre)."
 function normal_probability(z::Real)
     z = Float64(z)
     isnan(z) && return NaN
-    x = abs(z); x > 38 && return z > 0 ? 1.0 : 0.0
-    if x < 3
-        term = x; total = x; k = 1
-        while abs(term) > 1e-17 * abs(total) && k < 200; term *= x * x / (2k + 1); total += term; k += 1; end
-        upper = 0.5 - total * exp(-x * x / 2) / sqrt(2pi)
+    x = abs(z)
+    # Mills' bound exp(-x²/2)/(x*sqrt(2π)) is below half the
+    # smallest positive Float64 at 39. At 38 the tail still spans
+    # millions of representable values.
+    x >= 39 && return z > 0 ? 1.0 : 0.0
+    if x < 2
+        upper = 0.5 - central_mass(x)
     else
-        f = 0.0
-        for k in 60:-1:1; f = k / (x + f); end
-        upper = exp(-x * x / 2) / sqrt(2pi) / (x + f)
+        r = inverse_mills(x)
+        if x >= 37
+            # Round into the subnormal range only at the last product.
+            # Recover the exponent lost in squaring the argument.
+            square = x*x
+            residual = fma(x,x,-square)
+            root = exp(-square/4)
+            upper = root * (root * exp(-residual/2) / (sqrt(2pi)*r))
+        else
+            upper = exp(-x * x / 2) / sqrt(2pi) / r
+        end
     end
     return z > 0 ? 1 - upper : upper
 end
@@ -89,7 +146,10 @@ function quantile_at_score(d::ErrorDistribution, z::Float64)
     elseif z >= s[n]
         w = z - s[n]; return v[n] + (v[n] - v[n-1]) / (s[n] - s[n-1]) * w * (1 + d.tail * w)
     end
-    k = searchsortedlast(s, z); k = min(k, n - 1)
+    # Use numeric order. The trained median is -0.0, and an input
+    # grid may store +0.0 at the same knot.
+    isnan(z) && return NaN
+    k = searchsortedlast(s, z; lt=(<))
     return v[k] + (z - s[k]) / (s[k+1] - s[k]) * (v[k+1] - v[k])
 end
 
@@ -120,6 +180,7 @@ function probability_below(d::ErrorDistribution, x::Real)
     elseif x >= v[n]
         return normal_probability(s[n] + outer(v[n], (v[n] - v[n-1]) / (s[n] - s[n-1])))
     end
-    k = clamp(searchsortedlast(v, x), 1, n - 1)
+    isnan(x) && return NaN
+    k = searchsortedlast(v, x; lt=(<))
     return normal_probability(s[k] + (x - v[k]) / (v[k+1] - v[k]) * (s[k+1] - s[k]))
 end

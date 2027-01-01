@@ -1,3 +1,12 @@
+# Select the trainer once per run. Keep the reference engine and its
+# historical fit settings available for controlled comparisons.
+function tree_engine()
+    name = get(ENV,"STORM_TREE_ENGINE","julia")
+    name == "lightgbm" && return :lightgbm
+    name == "julia" && return :julia
+    error("STORM_TREE_ENGINE must be lightgbm or julia")
+end
+
 const LIGHTGBM_VERSION = "4.7.0"
 const ENGINE_FILE = "lib_lightgbm." * Libdl.dlext
 const ENGINE_DIR = joinpath(first(DEPOT_PATH),"solarsindy","lightgbm",LIGHTGBM_VERSION,string(Sys.MACHINE))

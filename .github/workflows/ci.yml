@@ -53,12 +53,13 @@ jobs:
         run: git diff --exit-code
 
   training:
-    name: Julia training and replay
+    name: Julia training and replay with the reference library
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       OMP_NUM_THREADS: '1'
       F: research/storm_forecaster
+      STORM_TREE_ENGINE: lightgbm
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -82,6 +83,32 @@ jobs:
           PATH="$J" julia --startup-file=no --project="$F/ingestion" --check-bounds=yes "$F/test/test_spacecraft_clocks.jl"
           PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes "$F/test/test_native.jl"
           PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes research/cme_storm_odds/test_compare.jl
+          PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes --threads=2 "$F/test/synthetic/pipeline.jl" "$RUNNER_TEMP/storm-fixture"
+      - name: Check that tracked source files are unchanged
+        run: git diff --exit-code
+
+  julia_only:
+    name: Julia trainer without a shared tree library
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      F: research/storm_forecaster
+      OMP_NUM_THREADS: '1'
+      STORM_LIGHTGBM_LIBRARY: /no/such/library
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+        with:
+          delete-old-caches: 'false'
+      - name: Fit, resume, package and replay with the default trainer
+        run: |
+          julia --startup-file=no "$F/setup_training.jl"
+          J="$(julia --startup-file=no -e 'print(Sys.BINDIR)')"
+          PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes "$F/test/test_wind_scales.jl"
+          PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes "$F/test/test_native.jl"
           PATH="$J" julia --startup-file=no --project="$F/native" --check-bounds=yes --threads=2 "$F/test/synthetic/pipeline.jl" "$RUNNER_TEMP/storm-fixture"
       - name: Check that tracked source files are unchanged
         run: git diff --exit-code
@@ -118,7 +145,7 @@ jobs:
           for name in additional constants fetch_constants; do
             check "$F/native" "$C/test_$name.jl"
           done
-          for name in reference months anchor_reference trial_cases later_wind annual_counts error_size ace_clock collection regimes trial_details tail_fraction fit_components assessment_limits annual_clocks trial_replay archive_axis archive_pair archive_prefix archive_chain wind_axis; do
+          for name in reference months anchor_reference trial_cases later_wind annual_counts error_size ace_clock collection regimes trial_details tail_fraction fit_components assessment_limits annual_clocks trial_replay archive_axis archive_pair archive_prefix archive_chain wind_axis station_harmonic outage_clocks verified_diagnostics; do
             check "$F/native" "$F/test/test_$name.jl"
           done
       - name: Check that tracked source files are unchanged

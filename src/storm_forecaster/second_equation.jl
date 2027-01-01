@@ -24,7 +24,7 @@ end
 
 "Writes the index [nT] that the second equation gives for the seven forecast hours, and their lowest value, to `out`. `level` is counted from the zero level `zero` of each hour."
 function run_second!(out::Vector{Float64}, w::WindWindow, now::PresentWind, level::Float64,
-                     zero::AbstractVector{Float64}=NO_ZERO; driving=nothing)
+                     zero::AbstractVector{Float64}=NO_ZERO; driving=nothing, curve::HourlyCurve=Midpoints)
     length(out)==FORECAST_HOURS+1 && length(zero)==FORECAST_HOURS ||
         throw(DimensionMismatch("expected seven hours and their minimum"))
     if !isnothing(driving)
@@ -42,7 +42,7 @@ function run_second!(out::Vector{Float64}, w::WindWindow, now::PresentWind, leve
         else
             minutes = wind_age(i)
             e = isnothing(driving) ? continued(:relaxing, now.driver, minutes, NO_PRESSURES) :
-                                      continued(:predicted, now.driver, minutes, driving)
+                                      continued(:predicted, now.driver, minutes, driving, curve)
             p = later_pressure(now.pressure, minutes, false, NO_PRESSURES)
         end
         x = second_step(x, e); out[(k - 1) ÷ STEPS_PER_HOUR + 1] += (x + second_pressure_term(p)) / STEPS_PER_HOUR

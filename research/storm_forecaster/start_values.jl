@@ -75,6 +75,10 @@ end
 
 function main(stage, module_folder, folder, out)
     stage in ("hours", "rows") || throw(ArgumentError("start_values: expected hours or rows"))
+    # A synthetic display falls back to the archive after station coverage.
+    # Never write those values under the ordinary DstNow filenames.
+    StationReceipt.harmonic() && error("build the station sensitivity with station_only.jl")
+    StationReceipt.check(out,SHOWN_STORE)
     # The development snapshot can end exactly at the issue boundary. Preserve row IDs without
     # generating any estimate for the later forecast years until they are explicitly enabled.
     before = get(ENV, "STORM_ALLOW_POST2019", "0") == "1" ? typemax(Int) : 1440 * Dates.value(Date(2020) - Date(1995))

@@ -686,7 +686,7 @@ function drop_stuck!(x, limit=any(v -> isfinite(v) && v != round(v), x) ? STUCK_
     return x
 end
 
-function State(par::Parameters, now::Real, names, series, dst4, qhour, qvalue, qage; use=nothing)
+function State(par::Parameters, now::Real, names, series, dst4, qhour, qvalue, qage; use=nothing, refusal_evidence=nothing)
     isfinite(now) && now >= 0 || throw(ArgumentError("the issue time must be finite and on or after t0"))
     hr = floor(Int, now / 60); lo = 24 * max(0, hr ÷ 24 - HISTORY_DAYS); n = hr + 1 - lo; notes = String[]
     seen = floor(Int, now) + 1
@@ -755,7 +755,7 @@ function State(par::Parameters, now::Real, names, series, dst4, qhour, qvalue, q
         fill(NaN, ns + 1, n), zeros(Int, ns + 1, n), falses(ns, n), falses(ns, n), falses(ns, n), Int[], falses(ns), falses(ns), falses(ns), false, zeros(ns), Dict{String,Vector{Int}}(), notes,
         Dict{UInt,Vector{Float64}}())
     newest == 0 && return st
-    refuse_values!(st); st.newest == 0 && return st
+    refuse_values!(st, refusal_evidence); st.newest == 0 && return st
     forget_before_steps!(st); find_wrong_hours!(st); offset_curves!(st); reject_minutes!(st)
     for i in 1:ns
         day, late = max(1, n - 24):n-1, max(1, n - REST_HOURS):n-1
@@ -838,11 +838,12 @@ refused when the $(round(Int, 100LEVEL_SHARE)) % quantile of those that remain l
 them are missing), where the quiet level of the index has never been: the stations are measured by the index itself and cannot show that all of its
 values are wrong by the same amount.
 """
-function refuse_values!(st)
+function refuse_values!(st, evidence=nothing)
     d = deviations(st); x = d .+ st.ref'; shown = copy(st.ref); before = NaN
     for i in 1:st.newest
         q = st.ref[i]; isfinite(q) || continue
         if contradicted(@view(d[:, i]), q, before)
+            isnothing(evidence) || push!(evidence, (i, q, d[:, i]))
             push!(st.refused, i); st.ref[i] = st.known[i] = NaN
         else
             before = q; x[refuted_majority(@view(d[:, i]), q), i] .= NaN       # these hours say nothing about the clock or the unit
@@ -1694,6 +1695,11 @@ The `wind` tuple holds arrival minute, VBs and sqrt(P) of the rows received so f
 """
 function nowcast(par::Parameters, now::Real, names, series, dst4, qhour, qvalue, qage; wind=nothing, use=nothing)
     st = State(par, now, names, series, dst4, qhour, qvalue, qage; use)
+    return nowcast_from_state(st, now, wind)
+end
+
+function nowcast_from_state(st::State, now, wind)
+    par = st.par
     hr = st.lo + st.n - 1; m0 = 60hr
     st.newest == 0 && return failed("no quick-look value", hr, st.notes)
     (st.n <= 25 || isempty(st.set) || all(st.misfit)) && return failed("no stations", hr, st.notes)
@@ -1761,12 +1767,28 @@ end
 here.  `dst4`: the same for the Dst4 index.  `wind`: result of [`wind_arrivals`](@ref) for the rows received so far.
 """
 function nowcast(par::Parameters, now::DateTime, t0::DateTime, stations::AbstractDict, store::QuickLookStore; dst4=nothing, wind=nothing, use=nothing)
-    r = nowcast(par, plain_input(now, t0, stations, store, dst4)...; wind, use)
+    return first(checked_nowcast(par, now, t0, stations, store; dst4, wind, use))
+end
+
+# Share one station screen with the snapshot history. The state keeps
+# only its recent window. Translate refused hours to one-based positions
+# relative to the caller's original midnight without changing the store.
+function checked_nowcast(par, now, t0, stations, store; dst4=nothing, wind=nothing, use=nothing)
+    args = plain_input(now, t0, stations, store, dst4)
+    refusal_evidence = Tuple{Int,Float64,Vector{Float64}}[]
+    st = State(par, args...; use, refusal_evidence)
+    r = nowcast_from_state(st, first(args), wind)
     n = Dates.value(now - t0) ÷ 60000 + 1
     later(x) = length(x) > n && any(isfinite, @view x[n+1:end])
     any(later, values(stations)) && push!(r.notes, "station minutes later than the time of issue were left out")
     dst4 !== nothing && later(dst4) && push!(r.notes, "Dst4 minutes later than the time of issue were left out")
-    return r
+    # A late station feed can still contradict an earlier, completed hour.
+    # Without a current estimate, require independent agreement among the
+    # stations that passed the history checks. A missing previous value
+    # disables the jump test that can act on a single station.
+    refused = r.status == "ok" ? st.refused :
+        [i for (i, q, d) in refusal_evidence if contradicted(d[st.usable], q, NaN)]
+    return r, st.lo .+ refused
 end
 
 "the same for the zero level; `quiet`: dates of the quiet days"

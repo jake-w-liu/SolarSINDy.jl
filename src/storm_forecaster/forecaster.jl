@@ -28,7 +28,14 @@ struct StormModel
     probabilities::Vector{Float64}
     widening::Vector{Float64}             # factor of the distance from the median, one for each probability
     tail::Float64
+    hourly_curve::HourlyCurve
 end
+
+# Preserve the original positional constructor for manually assembled models.
+StormModel(identity,equation,wind,pressure,spread,corrections,second,quantiles,
+           probabilities,widening,tail; hourly_curve::HourlyCurve=Midpoints) =
+    StormModel(identity,equation,wind,pressure,spread,corrections,second,quantiles,
+               probabilities,widening,tail,hourly_curve)
 
 "Model that consists of the storm equation and the second equation; it needs no files."
 equation_only_model(q::StormEquation=DEFAULT_EQUATION, second::SecondOpinion=DEFAULT_OPINION) =
@@ -106,6 +113,20 @@ function checked_model_files(folder, on_missing)
     return verified, absent
 end
 
+# An older reader requires the unversioned key. It must reject a new
+# package instead of silently applying the interpolation from an older fit.
+function model_curve(fields)
+    if haskey(fields,"wind_inputs")
+        !haskey(fields,"hourly_curve") && !haskey(fields,"wind_inputs_v2") ||
+            throw(ArgumentError("ambiguous wind interpolation in model.txt"))
+        return OriginalCurve
+    end
+    haskey(fields,"wind_inputs_v2") && get(fields,"hourly_curve","")=="midpoints" ||
+        throw(ArgumentError("missing or unknown wind interpolation in model.txt"))
+    return Midpoints
+end
+wind_key(curve::HourlyCurve) = curve==Midpoints ? "wind_inputs_v2" : "wind_inputs"
+
 function parse_storm_model!(verified)
     # A path may now point at a different deployment. Only consume the
     # checked bytes, releasing each buffer once its parser has finished.
@@ -115,8 +136,9 @@ function parse_storm_model!(verified)
     numbers(key) = field_numbers(fields, key)
     exactly(count, key) = (x = numbers(key); length(x) == count ? x : throw(ArgumentError("$key in model.txt needs $count numbers")))
     wind_names, input_names = input_name_lists()
-    all(k -> haskey(fields, k), ("identity", "equation", "second_opinion", "wind_inputs", "inputs")) || throw(ArgumentError("model.txt is not complete"))
-    split(fields["wind_inputs"], ',') == wind_names || throw(ArgumentError("the wind inputs of the storm model differ from those of this code"))
+    curve = model_curve(fields)
+    all(k -> haskey(fields, k), ("identity", "equation", "second_opinion", "inputs")) || throw(ArgumentError("model.txt is not complete"))
+    split(fields[wind_key(curve)], ',') == wind_names || throw(ArgumentError("the wind inputs of the storm model differ from those of this code"))
     split(fields["inputs"], ',') == input_names || throw(ArgumentError("the inputs of the storm model differ from those of this code"))
     probabilities = numbers("probabilities"); widening = numbers("widening"); tail = only(numbers("tail"))
     # Interpolation needs a positive interval on both sides of the median.
@@ -132,7 +154,7 @@ function parse_storm_model!(verified)
                        trees("corrections.trees", "correction", TARGET_COUNT),
                        SecondOpinion(exactly(4, "second_opinion")...),
                        trees("range.trees", "range", TARGET_COUNT, length(probabilities)),
-                       probabilities, widening, tail)
+                       probabilities, widening, tail, curve)
     maximum(input_count, model.wind) <= length(wind_names) && maximum(input_count, model.pressure) <= length(wind_names) && maximum(input_count, model.corrections) <= length(input_names) && maximum(input_count, model.quantiles) <= length(input_names) + 2 ||
         throw(ArgumentError("the trees of the storm model use unknown inputs"))
     return model
@@ -155,6 +177,9 @@ the lowest value (last element). `odds[level, target]` is the probability of a v
 `STORM_LEVELS_NT[level]`; [`chance_of_lowest`](@ref) gives it for any other level. `equation` is the forecast of the storm equation alone, `driver` the predicted mean driving
 [mV/m] in the hours after the newest measurement. `ages` are elapsed minutes since the newest field, plasma and index
 data and since the end of the last hour with a known Dst. Missing streams use 7200 minutes.
+`distributions[end]` is the width-adjusted fit of the minimum before enforcing the hourly bounds.
+`minimum_width` is its effective width factor after accounting for start uncertainty. Use
+[`chance_of_lowest`](@ref) for probabilities of the reported minimum.
 """
 struct StormForecast
     time::DateTime
@@ -170,11 +195,27 @@ struct StormForecast
     driver::Vector{Float64}
     ages::NTuple{4,Int}
     distributions::Vector{ErrorDistribution}
+    minimum_width::Float64
+    minimum_grid::Union{Vector{CrossingKnot},ControlledCrossing}
 end
 
-"Probability that the lowest of the seven hourly values is at or below `level` [nT]. It is never smaller than that of a single hour."
-chance_of_lowest(f::StormForecast, level::Real) = chance_of_lowest(f.distributions, level)
-chance_of_lowest(d::Vector{ErrorDistribution}, level::Real) = maximum(probability_below(x, level) for x in d)
+# Forecasts constructed with the earlier argument list have no extra
+# adjustment of the minimum after the hourly bounds are enforced.
+StormForecast(time,identity,level,hourly,lowest,low,median,high,odds,equation,driver,ages,distributions) =
+    StormForecast(time,identity,level,hourly,lowest,low,median,high,odds,equation,driver,ages,distributions,1.,crossing_grid(distributions))
+
+"""
+    chance_of_lowest(forecast, level)
+
+Probability that at least one of the seven hourly Dst values is at or
+below `level` [nT]. The chance lies between the largest hourly probability
+and their sum. Between two thresholds the increase in chance cannot
+exceed the sum of the seven increases. These bounds require no assumption
+about the independence of successive hours.
+"""
+function chance_of_lowest(f::StormForecast, level::Real)
+    return crossing_probability(f.distributions,f.minimum_grid,level)
+end
 
 """
     storm_size(target, level, run, spread, last_spread)
@@ -219,9 +260,25 @@ Predicted driving and pressure in the seven hours after the newest measurement, 
 two needs only its own present value, as in the training: without a total field or a speed there is no driving, but still a pressure.
 """
 function predict_wind!(ws::Workspace, m::StormModel, s::IssueState)
-    fill!(ws.hours, NaN); fill!(ws.pressures, NaN); x = view(ws.wind_inputs.values, 1:ws.wind_inputs.count); p = measured_pressure(ws.window)
-    if !isempty(m.wind) && isfinite(s.size) && s.size > 0; for k in 1:FORECAST_HOURS; ws.hours[k] = s.size * max(m.wind[k](x), 0.0); end; end
-    if !isempty(m.pressure) && isfinite(p); for k in 1:FORECAST_HOURS; ws.pressures[k] = p * max(m.pressure[k](x), 0.0)^2; end; end
+    fill!(ws.hours, NaN)
+    fill!(ws.pressures, NaN)
+    p = measured_pressure(ws.window)
+    wind = !isempty(m.wind) && isfinite(s.size) && s.size > 0
+    pressure = !isempty(m.pressure) && isfinite(p)
+    wind || pressure || return nothing
+    x = checked_tree_inputs(view(ws.wind_inputs.values, 1:ws.wind_inputs.count))
+    # The fit stores both continuations as Float32. Check that range,
+    # retaining full precision for the physical equations.
+    for k in 1:FORECAST_HOURS
+        if wind
+            ws.hours[k] = s.size * max(evaluate_on_checked_row(m.wind[k],x), 0.0)
+            isfinite(Float32(ws.hours[k])) || throw(ArgumentError("invalid wind prediction"))
+        end
+        if pressure
+            ws.pressures[k] = p * max(evaluate_on_checked_row(m.pressure[k],x), 0.0)^2
+            isfinite(Float32(ws.pressures[k])) || throw(ArgumentError("invalid pressure prediction"))
+        end
+    end
     return nothing
 end
 
@@ -303,11 +360,13 @@ function index_gap_point!(point, equation, level, ages)
 end
 
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, estimated_dst=false)
 
-Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths` stretches the
-distribution of the seven hours and of the lowest value around its median; see [`RangeControl`](@ref).
+Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths[1:7]` stretch
+the hourly distributions around their medians. `widths[8]` adjusts the 90% range of their minimum around
+its own median, as far as the hourly distributions allow. See [`RangeControl`](@ref).
 A start value that states a large standard error (`known.level_error`) widens the ranges of all hours.
+Set `estimated_dst=true` if the same error applies to an estimated hourly Dst when it supplies the start.
 Widths and standard errors that yield indistinguishable or nonfinite quantile knots raise an `ArgumentError`.
 Reuse a `wind_run` only with its original equation, time axis and unchanged wind measurements.
 Rebuild the run after any in-place changes to those arrays.
@@ -374,9 +433,10 @@ or station errors outside (0, 18.541033] nT at training precision disable the re
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false)
+                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false,
+                  estimated_dst::Bool=false)
     return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition))
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,estimated_dst))
 end
 
 # Return the level used to build level_minus_dst, before the display
@@ -428,21 +488,27 @@ end
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false)
+                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false,
+                           estimated_dst::Bool=false)
     plasma_partition && !plasma_relaxation &&
         throw(ArgumentError("plasma partition requires plasma relaxation"))
-    length(widths) == TARGET_COUNT && all(w -> isfinite(w) && w > 0, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
-    present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread)
+    Base.require_one_based_indexing(widths)
+    length(widths) == TARGET_COUNT && all(w -> 0 < Float64(w) < Inf, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
+    present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread, m.hourly_curve)
     run = copy(ws.runs.base); equation = run[1:FORECAST_HOURS]; value = copy(run)
     x = view(ws.inputs.values, 1:ws.inputs.count)
     # The range trees were fitted to columns saved after each stage in
     # Float32. Reproduce those inputs separately from the live point values.
     fitted = isempty(m.quantiles) ? nothing : Float32.(run)
     if !isempty(m.corrections)
+        checked_tree_inputs(x)
         for k in 1:TARGET_COUNT
-            correction = m.corrections[k](x)
+            correction = evaluate_on_checked_row(m.corrections[k],x)
             value[k] += correction
-            isnothing(fitted) || (fitted[k] += correction)
+            if !isnothing(fitted)
+                fitted[k] += correction
+                isfinite(fitted[k]) || throw(ArgumentError("invalid fitted point forecast"))
+            end
         end
     end
     for k in 1:FORECAST_HOURS
@@ -460,19 +526,28 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     clamp!(value, LOWEST_DST_NT, HIGHEST_DST_NT)
     value[end] = min(value[end], minimum(view(value, 1:FORECAST_HOURS)))
     low = similar(value); middle = similar(value); high = similar(value); odds = zeros(length(STORM_LEVELS_NT), TARGET_COUNT); distributions = Vector{ErrorDistribution}(undef, TARGET_COUNT)
+    # DstNow can estimate a completed hour from fewer than the five
+    # bins required for an index offset. Its reported error then belongs
+    # to the hourly start. Count it once even if both inputs are present.
+    source = start_source(s)
+    hourly_error = estimated_dst && source === :dst
     if isempty(m.quantiles)
-        source = start_source(s)
-        station = source === :index ? unlearned_level_error(s.known) : 0.0
+        station = source === :index || hourly_error ? unlearned_level_error(s.known) : 0.0
         uncertain = hypot(station, old_level_error(s, source))
     else
-        uncertain = isfinite(s.storm.level) ? unlearned_level_error(s.known) : 0.0
+        uncertain = isfinite(s.storm.level) || hourly_error ? unlearned_level_error(s.known) : 0.0
     end
     ages = elapsed_minutes(s.issue, s.known)
     use_lag = dst_lag && !isempty(m.quantiles)
+    factor = Float64(widths[TARGET_COUNT])
     for k in 1:TARGET_COUNT
         size_nt = storm_size(k, s.level - present, run[k] - present, ws.runs.spread[k], ws.runs.spread[FORECAST_HOURS])
         tree_value = isnothing(fitted) ? value[k] : fitted[k]
-        d = error_distribution(m, x, k, value[k], present, s.level, size_nt, Float64(widths[k]), tree_value)
+        width = k == TARGET_COUNT ? 1. : Float64(widths[k])
+        d = error_distribution(m, x, k, value[k], present, s.level, size_nt, width, tree_value)
+        if k == TARGET_COUNT
+            factor = minimum_width(factor,d,uncertain)
+        end
         d = with_added_error(d, uncertain)
         if k == 1 && use_lag && isfinite(s.storm.level)
             lag = dst_lag_hours(s.known.level_error, ages)
@@ -482,9 +557,22 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         low[k] = clamp(quantile_of(d, 0.05), LOWEST_DST_NT, HIGHEST_DST_NT); middle[k] = clamp(quantile_of(d, 0.5), LOWEST_DST_NT, HIGHEST_DST_NT); high[k] = clamp(quantile_of(d, 0.95), LOWEST_DST_NT, HIGHEST_DST_NT)
         for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, k] = probability_below(d, limit); end
     end
-    # The lowest hour of seven cannot be less likely to reach a level than any single hour. Its chance is therefore the largest of the eight, and its quantiles are the smallest.
-    for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, end] = chance_of_lowest(distributions, limit); end
-    low[end], middle[end], high[end] = minimum(low), minimum(middle), minimum(high)
+    knots = controlled_grid(distributions,factor)
+    for (i,x) in enumerate(STORM_LEVELS_NT)
+        odds[i,end] = crossing_probability(distributions,knots,x)
+    end
+    low[end] = lowest_limit(distributions, low, 0.05, knots)
+    middle[end] = lowest_limit(distributions, middle, 0.5, knots)
+    high[end] = lowest_limit(distributions, high, 0.95, knots)
+    if factor != 1
+        # Retain the unprojected, width-adjusted eighth fit alongside
+        # the reported curve. Its variance includes the independent
+        # starting error once. Arbitrary crossing queries use the same
+        # knots as the three reported quantiles and four alert levels.
+        raw = distributions[end]
+        mid = quantile_of(raw,.5)
+        distributions[end] = ErrorDistribution(raw.scores,mid .+ factor .* (raw.values .- mid),raw.tail)
+    end
     identity = m.identity
     if plasma_recovery && !isempty(m.corrections)
         identity *= "+plasma-recovery"
@@ -505,7 +593,7 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         # Use the measured level and predicted hourly driving, as in the
         # independent historical reference. Keep the original second run.
         driving = [isfinite(e) ? e : QUIET_FIELD_MV_M for e in ws.hours]
-        reference = run_second!(similar(ws.second), ws.window, s.now, s.level; driving)
+        reference = run_second!(similar(ws.second), ws.window, s.now, s.level; driving,curve=m.hourly_curve)
         mix_crossing!(value,reference,ages)
     elseif response && isfinite(s.storm.level) &&
            station_driving(s.level, s.now.driver, s.known.level_error, ages)
@@ -552,11 +640,11 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
                 lower = quantile_of(nominal,.05)
             end
             driving = [isfinite(e) ? e : QUIET_FIELD_MV_M for e in ws.hours]
-            reference = run_second!(similar(ws.second),ws.window,s.now,s.level;driving)
+            reference = run_second!(similar(ws.second),ws.window,s.now,s.level;driving,curve=m.hourly_curve)
             partition_point!(value,h,s.known.field,s.known.index,s.level,lower,reference[7],ages[3])
         end
     end
-    return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions)
+    return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions, factor, knots)
 end
 
 # Errors with relaxing wind in units of storm_size (training years, storm.jl fallback).
@@ -577,7 +665,8 @@ function error_distribution(m::StormModel, x::AbstractVector{Float32}, target::I
     end
     n = length(m.probabilities); q = Vector{Float64}(undef, n)
     inputs = vcat(x, Float32(tree_value) - Float32(zero), Float32(tree_value) - Float32(level))
-    for i in 1:n; q[i] = m.quantiles[target, i](inputs); end
+    checked_tree_inputs(inputs)
+    for i in 1:n; q[i] = evaluate_on_checked_row(m.quantiles[target, i],inputs); end
     sort!(q); middle = q[(n+1)÷2]
     # Repair crossings and tied predictions at nominal width. Applying a
     # fixed minimum gap after stretching can shift the median or turn an

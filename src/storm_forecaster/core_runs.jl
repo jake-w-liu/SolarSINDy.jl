@@ -263,28 +263,59 @@ end
 "Value that goes from `now` back to its ordinary value `quiet`."
 @inline relaxed(now::Float64, minutes::Float64, quiet::Float64, time::Float64) = quiet + (now - quiet) * exp(-minutes / time)
 
-"""
-Value `minutes` after the newest measurement on the line through the predicted hourly means `hours`. It starts from the present value, and beyond the seventh hour
-it goes back to the ordinary value `quiet`.
-"""
-@inline function through_hours(now::Float64, minutes::Float64, hours, quiet::Float64)
+# A fitted correction sees the outputs of this interpolation. Preserve
+# the original numerical rule only for models trained with that rule.
+@enum HourlyCurve::UInt8 OriginalCurve Midpoints
+
+@inline function original_hours(now::Float64, minutes::Float64, hours, quiet::Float64)
+    0 <= minutes < Inf || throw(ArgumentError("expected finite nonnegative minutes"))
+    length(hours)==FORECAST_HOURS && firstindex(hours)==1 ||
+        throw(DimensionMismatch("expected seven hourly means"))
     minutes < 30 && return now + (minutes / 30) * (hours[1] - now)
     a = min((minutes - 30) / 60, FORECAST_HOURS - 1 - 1e-3); k = floor(Int, a)
-    @inbounds value = hours[k+1] + (a - k) * (hours[k+2] - hours[k+1])
+    value = hours[k+1] + (a - k) * (hours[k+2] - hours[k+1])
     return minutes <= 60FORECAST_HOURS ? value : relaxed(value, minutes - 60FORECAST_HOURS, quiet, LATE_RELAXATION_MIN)
 end
 
+@inline function interpolate_hours(curve::HourlyCurve, now, minutes, hours, quiet)
+    curve==OriginalCurve && return original_hours(now, minutes, hours, quiet)
+    return through_hours(now, minutes, hours, quiet)
+end
+
+"""
+Interpolate from the newest measurement through the predicted hourly means at
+30, 90, …, 390 minutes. Hold the final mean until the end of hour seven, then
+relax toward `quiet`. At a knot only the value at that time is required.
+"""
+@inline function through_hours(now::Float64, minutes::Float64, hours, quiet::Float64)
+    0 <= minutes < Inf || throw(ArgumentError("expected finite nonnegative minutes"))
+    length(hours)==FORECAST_HOURS && firstindex(hours)==1 ||
+        throw(DimensionMismatch("expected seven hourly means"))
+    iszero(minutes) && return now
+    minutes < 30 && return now + (minutes / 30) * (hours[1] - now)
+    if minutes >= 60FORECAST_HOURS - 30
+        final = Float64(hours[FORECAST_HOURS])
+        return minutes <= 60FORECAST_HOURS ? final :
+            relaxed(final, minutes - 60FORECAST_HOURS, quiet, LATE_RELAXATION_MIN)
+    end
+    a = (minutes - 30) / 60
+    k = floor(Int, a)
+    left = Float64(hours[k+1])
+    a == k && return left
+    return left + (a - k) * (hours[k+2] - left)
+end
+
 "Driving [mV/m] `minutes` after the newest measurement for the continuation `kind`; `hours` are the predicted hourly means."
-@inline function continued(kind::Symbol, now::Float64, minutes::Float64, hours)
+@inline function continued(kind::Symbol, now::Float64, minutes::Float64, hours, curve::HourlyCurve=Midpoints)
     kind === :none && return 0.0
     kind === :held && return now
     kind === :relaxing && return relaxed(now, minutes, QUIET_FIELD_MV_M, FIELD_RELAXATION_MIN)
-    return through_hours(now, minutes, hours, QUIET_FIELD_MV_M)
+    return interpolate_hours(curve, now, minutes, hours, QUIET_FIELD_MV_M)
 end
 
 "Pressure [nPa] `minutes` after the newest measurement: through the predicted hourly means, or back to its ordinary value when there are none."
-@inline later_pressure(now::Float64, minutes::Float64, predicted::Bool, pressures) =
-    predicted ? through_hours(now, minutes, pressures, QUIET_PRESSURE_NPA) : relaxed(now, minutes, QUIET_PRESSURE_NPA, PRESSURE_RELAXATION_MIN)
+@inline later_pressure(now::Float64, minutes::Float64, predicted::Bool, pressures, curve::HourlyCurve=Midpoints) =
+    predicted ? interpolate_hours(curve, now, minutes, pressures, QUIET_PRESSURE_NPA) : relaxed(now, minutes, QUIET_PRESSURE_NPA, PRESSURE_RELAXATION_MIN)
 
 "Factor for the winds drawn for the seventh hour when the time lies beyond it: a strong driving, whose predicted mean is `last`, goes back to the ordinary value. A weaker one stays."
 @inline late_factor(last::Float64, minutes::Float64) =
@@ -355,7 +386,7 @@ are replaced by a relaxation from the present value. With all seven means, the s
 the predicted wind stands for many drawn ones; see [`WindSpread`](@ref). `pressures` holds the predicted mean pressure in the same
 seven hours; with missing values the pressure relaxes to its ordinary value.
 """
-function run_core!(r::CoreRuns, q::StormEquation, w::WindWindow, now::PresentWind, level::Float64, slow::Float64, hours::AbstractVector{Float64}, spread::Union{Nothing,WindSpread}=nothing, size::Float64=NaN, pressures::AbstractVector{Float64}=NO_PRESSURES, zero::AbstractVector{Float64}=NO_ZERO)
+function run_core!(r::CoreRuns, q::StormEquation, w::WindWindow, now::PresentWind, level::Float64, slow::Float64, hours::AbstractVector{Float64}, spread::Union{Nothing,WindSpread}=nothing, size::Float64=NaN, pressures::AbstractVector{Float64}=NO_PRESSURES, zero::AbstractVector{Float64}=NO_ZERO, curve::HourlyCurve=Midpoints)
     predicted = all(isfinite, pressures)
     filled = ntuple(k -> isfinite(hours[k]) ? hours[k] : QUIET_FIELD_MV_M + (now.driver - QUIET_FIELD_MV_M) * exp(-(60k - 30) / 180), FORECAST_HOURS)
     drawn = spread !== nothing && isfinite(size) && size > 0 && all(isfinite, hours); fill!(r.spread, NaN)
@@ -368,8 +399,8 @@ function run_core!(r::CoreRuns, q::StormEquation, w::WindWindow, now::PresentWin
                 r.pressure[k] = isfinite(p) ? p : now.pressure
             else
                 minutes = wind_age(i)
-                r.field[k] = continued(kind, now.driver, minutes, filled)
-                r.pressure[k] = later_pressure(now.pressure, minutes, predicted, pressures)
+                r.field[k] = continued(kind, now.driver, minutes, filled, curve)
+                r.pressure[k] = later_pressure(now.pressure, minutes, predicted, pressures, curve)
             end
         end
         c == 1 && drawn && (run_winds!(r, q, now, level, slow, spread, hours, size, zero); continue)

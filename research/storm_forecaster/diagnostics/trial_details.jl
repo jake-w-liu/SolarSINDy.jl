@@ -13,7 +13,7 @@ import ..ScoreTables as T
 # with the candidate's two band endpoints. Its separate full-hour decision
 # used candidate curves throughout. Report both calculations explicitly.
 function windows(old,new,burton,x)
-    p = R.SF.chance_of_lowest(old,x)
+    p = R.StormTrial.historical_minimum(old,x)
     current = R.StormTrial.chance(new,burton,x)
     historical = p
     if -200<x<-50
@@ -21,7 +21,7 @@ function windows(old,new,burton,x)
         shift = R.SF.quantile_of(d,.5)-minimum(burton)
         cdf(z) = R.SF.probability_below(d,z+shift)
         a,b = cdf(-200.),cdf(-50.)
-        left,right = R.SF.chance_of_lowest(new,-200.),R.SF.chance_of_lowest(new,-50.)
+        left,right = R.StormTrial.historical_minimum(new,-200.),R.StormTrial.historical_minimum(new,-50.)
         alt = b>a ? left + (right-left)*((cdf(x)-a)/(b-a)) : p
         floor = maximum(R.SF.probability_below(old[h],x) for h in 1:7)
         historical = max(floor,clamp(p + (2/3)*(alt-p),left,right))

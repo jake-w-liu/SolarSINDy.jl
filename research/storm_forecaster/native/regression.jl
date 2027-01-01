@@ -21,6 +21,22 @@ function pressure_penalty(weights)
     return value
 end
 
+# New wind tables retain the measurements used by the service before
+# the Float32 feature conversion. They only scale the held ensemble.
+# Labels, weights, sample selection and individual folds use their
+# historical inputs. Tables without the pair keep the original scale.
+function held_scale(names,X,wind,scale)
+    folder = table()
+    wind_scale_group(folder).exact || return scale
+    info = verify_wind_axis(folder;details=true)
+    info.exact || error("wind scales changed during training")
+    n = length(scale)
+    values = reshape(column(folder,last(info.names),Float64,2n),2,n)
+    vb = column(folder,"wind_size.f32",Float32,n)
+    check_wind_scales(values,names,X,vb)
+    return values[wind ? 1 : 2,:]
+end
+
 function regress(dir, stage)
     s = masks_for(dir)
     n = s.n
@@ -54,12 +70,37 @@ function regress(dir, stage)
     else
         error("unknown regression stage")
     end
+    engine = tree_engine()
+    exact = false
+    if engine === :julia && (wind || pressure)
+        measured = held_scale(names,X,wind,scale)
+        exact = measured !== scale
+        if exact
+            for i in eachindex(scale)
+                s.test[i] || continue
+                scale[i] = measured[i]
+                # Positive subnormal pressures can round all the way
+                # to zero in the feature matrix.
+                pressure && (valid[i] = scale[i] > 0)
+            end
+        end
+    end
     train = findall(use)
     serve = findall(valid .& (s.train .| s.test))
     println(stage, " fit rows ", length(train), ", predicted rows ", length(serve))
     isempty(train) && error("no eligible rows")
     result = fill(NaN32, size(Y))
-    models = Matrix{String}(undef, FOLDS, size(Y,1))
+    # A ratio cannot be learned at zero pressure. Its prediction is
+    # still exactly zero, as in SF.predict_wind! for a finite measurement.
+    if pressure
+        for i in eachindex(scale)
+            if iszero(scale[i]) && (s.train[i] || s.test[i])
+                fill!(view(result,:,i),0f0)
+            end
+        end
+    end
+    held_rows = engine === :julia ? findall(valid .& s.test) : Int[]
+    models = Matrix{model_type(engine)}(undef, FOLDS, size(Y,1))
     # Each target has a separate result row. Sum folds in a fixed order.
     Threads.@threads for h in axes(Y,1)
         leaves = wind ? WIND_LEAVES[h] : pressure ? 300 : 1500
@@ -67,19 +108,22 @@ function regress(dir, stage)
         accum = zeros(n)
         for fold in 0:FOLDS-1
             rows = filter(i -> s.fold[i] != fold && isfinite(Y[h,i]), train)
-            idx = filter(i -> !s.train[i] || s.fold[i] == fold, serve)
+            idx = filter(i -> s.train[i] ? s.fold[i] == fold : engine !== :julia, serve)
             label = map(rows) do i
                 y = Float64(Y[h,i])
                 wind ? clamp(y/scale[i], 0., 5.) : pressure ? clamp(y/sqrt(scale[i]), 0., 4.) : y-base[h,i]
             end
-            model, v = with_data(X[:,rows], label, weights[rows], settings) do data
+            model, v = fitting_data(engine,X[:,rows], label, weights[rows], settings) do data
                 boost(data, settings, steps, X, idx)
             end
             models[fold+1,h] = model
             accum[idx] .+= v
         end
+        if !isempty(held_rows)
+            accum[held_rows] = held_prediction(models[:,h], X, held_rows)
+        end
         for i in serve
-            p = accum[i] / (s.train[i] ? 1 : FOLDS)
+            p = s.train[i] || engine === :julia ? accum[i] : accum[i] / FOLDS
             result[h,i] = wind ? scale[i]*max(0.,p) : pressure ? scale[i]*max(0.,p)^2 : p+base[h,i]
         end
     end
@@ -90,7 +134,9 @@ function regress(dir, stage)
             write_forest(io, "$(prefix)_$h", models[:,h])
         end
     end
-    wind && write(joinpath(dir, "served.u8"), UInt8.(valid .& s.test))
+    # Pressure can remain available when the total field is missing.
+    # Recompute both held continuations as in the service on precise tables.
+    wind && write(joinpath(dir, "served.u8"), UInt8.(exact ? s.test : valid .& s.test))
     write(joinpath(dir, wind ? "driver.f32" : "$stage.f32"), result)
     return nothing
 end

@@ -39,6 +39,22 @@ function _refresh_dst_feed(previous, fetch::Function=fetch_swpc_dst)
     end
 end
 
+# The common measurement stamp bounds the age of both products. It
+# cannot bound a future tag in just one of them. Check raw inputs
+# against the live clock before binning or replacing the Dst cache.
+function _monitor_wind(fetch,clock)
+    fetch === fetch_realtime_solar_wind || return fetch
+    return (; kwargs...) -> fetch(; kwargs...,utc_clock=clock)
+end
+
+function _monitor_dst(previous,fetch,clock)
+    next = _refresh_dst_feed(previous,fetch)
+    if next !== nothing && !isempty(next[1])
+        maximum(next[1]) <= clock() || throw(ArgumentError("Dst timestamp follows receipt"))
+    end
+    return next
+end
+
 """
     run_monitor(; poll_interval_min=5, forecast_horizon_hr=6,
                   alarm_config, coefficients_csv, ensemble_csv,
@@ -98,6 +114,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
     # A frozen first download must not seed a permanent state or a future
     # model clock. Warm only after the same checks as any subsequent poll.
     dst_feed = state = last_result = last_obs_time = nothing
+    fetch_wind = _monitor_wind(fetch_wind,clock)
     last_block = nothing
     last_alarm_time = DateTime(1970)
     last_forecast = ForecastResult[]
@@ -119,7 +136,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
         for cycle in 1:max_cycles
             cycle > 1 && pause(poll_interval_min * 60)
             swd_new, t_new, _, t_measured = try
-                dst_feed = _refresh_dst_feed(dst_feed, fetch_dst)
+                dst_feed = _monitor_dst(dst_feed,fetch_dst,clock)
                 data = if isnothing(state)
                     _fetch_with_retry(; hours=48, dst=dst_feed, fetch_wind, pause)
                 else

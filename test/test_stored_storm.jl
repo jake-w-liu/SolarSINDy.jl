@@ -5,6 +5,7 @@ function check_storm_fixture(SF, fixtures, weights)
     # A valid replacement model can have the same identity as the training run.
     @test readlines(joinpath(fixtures, "model.sha256")) == readlines(joinpath(weights, "SHA256SUMS"))
     model = SF.load_storm_model(weights)
+    @test model.hourly_curve==SF.OriginalCurve
     plain = SF.equation_only_model()
     @test plain.equation == model.equation
     @test plain.second == model.second

@@ -68,6 +68,27 @@ end
         h.bz[1]=5.
         @test later_driver(h,h)[1]==0.
     end
+    @testset "Station value and uncertainty share one availability clock" begin
+        mktempdir() do dir
+            write(joinpath(dir,"start_rows.i64"),reshape(Int64[740,2],2,1))
+            for (name,n) in (("start_values",14),("start_rows",26),("start_late",14))
+                write(joinpath(dir,"$name.f32"),ones(Float32,n))
+            end
+            @test only(read_estimates(dir).rows[26,:]) == 1
+            for (name,n) in (("start_values",14),("start_rows",26),("start_late",14))
+                path = joinpath(dir,"$name.f32")
+                x = ones(Float32,n)
+                for pair in ((NaN,1.),(-10.,NaN),(-10.,-1.),(-10.,Inf),(Inf,1.))
+                    x[end-1:end] .= pair
+                    write(path,x)
+                    @test_throws "invalid station estimate" read_estimates(dir)
+                end
+                write(path,ones(Float32,n))
+            end
+            write(joinpath(dir,"start_rows.f32"),fill(NaN32,26))
+            @test all(isnan,read_estimates(dir).rows)
+        end
+    end
     @testset "Timestamp sidecar and deterministic rows" begin
         mktempdir() do dir
             write(joinpath(dir,"start_values.f32"),ones(Float32,14,1)); write(joinpath(dir,"start_rows.f32"),ones(Float32,26,1))
@@ -95,6 +116,39 @@ end
         # a row at 12:20 with values three hours late: the last page came at 9:20, and hours 9 and 10 ended after it and before the last finished hour 11
         @test hours_without_page(740,3) == 9:10 && isempty(hours_without_page(740,1)) && isempty(hours_without_page(740,0)) && hours_without_page(720,3) == 9:10 && length(hours_without_page(6000,24)) == 23
         @test late_columns([740 740 720; 3 0 24]) == [0,2,2,25]
+    end
+    @testset "Before the first station estimate arrives" begin
+        # The first station estimate, of 12:00–13:00, is not made
+        # until 13:00. Before then use the independent archive index.
+        n = 12*36
+        wind = (0.,0.,-4.,5.,400.,5.,1e5,2.)
+        h = StormHistory(DateTime(1995),(fill(x,n) for x in wind)...,fill(-15.,n),0,fill(-17.,36))
+        s = ShownDst(copy(h.dst),copy(h.dst))
+        starts = fill(NaN32,14,36)
+        e = Estimates(starts,fill(NaN32,26,1),12,reshape(Int64[755,0],2,1),zeros(Float32,14,0),[0,0])
+        own = TableRow(755,TableRows.none,1,SF.known_at(755),755,0,1)
+        late = TableRow(835,TableRows.dst_and_index_late,1,SF.known_at(755),755,0,1)
+        after = TableRow(780,TableRows.none,1,SF.known_at(780),780,0,0)
+        mktempdir() do dir
+            for (k,x) in pairs(wind)
+                write(joinpath(dir,"$k.f64"),fill(x,n))
+            end
+            @test received_history(h,nothing,s,dir).late.index == h.index
+            for x in (-40f0,-130f0)
+                starts[1:13,13] .= x
+                starts[14,13] = 2
+                rec = received_history(h,e,s,dir)
+                v = ReceivedView(rec,e)
+                for r in (own,after,late,after,own)
+                    y = seen_by!(v,r)
+                    k = SF.newest_known(y,r.known,r.issue)
+                    @test SF.storm_level(y,k).level == (r===after ? x : -17.)
+                    @test y.index[150] == (r===after ? x : -15.)
+                    @test rec.late.index[150] == x
+                    @test h.index[150] == -15.
+                end
+            end
+        end
     end
     @testset "Lagged quick-look days and reversibility" begin
         n=288*60
@@ -162,6 +216,10 @@ module Fitted
 include(joinpath(Main.research, "fit_equation.jl"))
 end
 @testset "Equation targets exclude the declared held-out outcomes" begin
+    mktempdir() do folder
+        write(joinpath(folder,"split.json"),"""{"train":[0,80],"train":[0,100],"test":[276,400]}""")
+        @test_throws Fitted.JSON.DuplicateKeyError Fitted.run(folder,0,100)
+    end
     left=zeros(UInt8,1800); left[1232+1:1376+1].=1
     protected=zeros(UInt8,1800); protected[1233+1:1383+1].=1
     train=Fitted.fit_hours(1000,1599,left,protected)

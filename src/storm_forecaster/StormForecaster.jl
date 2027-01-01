@@ -33,6 +33,7 @@ include("station_model.jl")
 include("ground_model.jl")
 include("plasma_relaxation.jl")
 include("plasma_partition.jl")
+include("crossing.jl")
 include("forecaster.jl")
 include("onset_priority.jl")
 include("range_control.jl")
@@ -71,6 +72,7 @@ end
 
 export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast
 export forecast_if_current, forecast_outage_speed, forecast_with_onset_priority
+export OutageWindModel, load_outage_wind_model
 export StationModel, load_station_model, GroundModel, load_ground_model
 export load_storm_model, equation_only_model, forecast, STORM_LEVELS_NT, RangeControl, range_widths, learn!
 

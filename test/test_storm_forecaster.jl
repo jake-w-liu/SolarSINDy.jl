@@ -1593,6 +1593,17 @@ end
     @test SF.read_noaa_records!(records,[],rows,DateTime(2015),5) == (5,0)
     r = records["ACE"]
     @test isnan(only(SF.checked_means(r).v))
+    # A finite fill in the speed column cannot certify the subsequent
+    # record either. Retain valid boundary values in the flag count.
+    for speed in (-9999.,0.,120.,prevfloat(200.),nextfloat(4000.),99999.)
+        r.v[4] = speed
+        @test !SF.usable_plasma(r)[5]
+        @test isnan(only(SF.checked_means(r).v))
+    end
+    for speed in (200.,275.,450.,4000.)
+        r.v[4] = speed
+        @test SF.usable_plasma(r)[5]
+    end
     r.v[4] = 440.
     @test isfinite(only(SF.checked_means(r).v))
     r.v[4] = NaN
@@ -1663,6 +1674,11 @@ tree_file(path, ensembles...) = open(io -> (write(io, "STORMTR1"); foreach(e -> 
         @test_throws ArgumentError one(wrong)
     end
     @test_throws DimensionMismatch m(Float32[1])
+    @test_throws DimensionMismatch SF.evaluate(m,Float32[1])
+    for z in (Inf32,-Inf32)
+        @test_throws ArgumentError m(Float32[z,0])
+        @test_throws ArgumentError SF.evaluate(m,Float32[2,z])
+    end
     @test_throws ArgumentError one(changed(5, (-3, -1)))  # duplicate leaf
     @test_throws ArgumentError one(changed(5, (1, -2)))   # duplicate node
     too_many = ensemble_bytes("test", 0., 1.)
@@ -1686,6 +1702,143 @@ tree_file(path, ensembles...) = open(io -> (write(io, "STORMTR1"); foreach(e -> 
         tree_file(path, e, e); @test_throws ArgumentError SF.read_tree_file(path)
         tree_file(path, e[1:end-1]); @test_throws ArgumentError SF.read_tree_file(path)
         write(path, "ensemble a 1 0"); @test_throws ArgumentError SF.read_tree_file(path)
+    end
+end
+
+@testset "A seven-hour threshold crossing is a union" begin
+    marginal = SF.ErrorDistribution([-1.,0.,1.],[-20.,-15.,-10.],0.)
+    extreme = SF.ErrorDistribution([-1.,0.,1.],[-65.,-55.,-45.],0.)
+    d = [fill(marginal,7);extreme]
+    @test SF.probability_below(extreme,-50.) > .69
+    # Directed rounding preserves both the exact rational upper bound
+    # and monotonicity, including at subnormal and adjacent inputs.
+    for a in (0., nextfloat(0.), floatmin(), 2.0^-54, 1/7, .1, .5, 1.)
+        for b in (0., nextfloat(0.), prevfloat(1.), 1/7, .03, .5, 1.)
+            total = SF.add_probability_bound(a,b)
+            exact = Rational{BigInt}(a) + Rational{BigInt}(b)
+            @test max(a,b) <= total
+            @test Rational{BigInt}(total) <= exact < Rational{BigInt}(nextfloat(total))
+            @test SF.add_probability_bound(a,nextfloat(b)) >= total
+        end
+    end
+    @test SF.chance_of_lowest(d,-50.) <= 7 * SF.probability_below(marginal,-50.)
+    @test 0 < SF.chance_of_lowest(d,-50.) < 9e-12
+    @test SF.chance_of_lowest(d,-Inf) == 0
+    @test SF.chance_of_lowest(d,Inf) == 1
+    @test_throws DimensionMismatch SF.chance_of_lowest(d[1:7],-50.)
+    @test_throws DomainError SF.chance_of_lowest(d,NaN)
+    # With identical hourly CDFs and an active upper bound, Q(p/7)
+    # of one hour is the exact crossing quantile, up to normal inversion.
+    for p in (.05,.5,.95)
+        limits = SF.quantile_of.(d,p)
+        q = SF.lowest_limit(d,limits,p)
+        @test limits[end] < q < limits[1]
+        @test q ≈ SF.quantile_of(marginal,p/7) atol=2e-8 rtol=0
+        @test SF.chance_of_lowest(d,q) ≈ p atol=2e-14 rtol=0
+    end
+    # Clipping the minimum independently at each threshold passes
+    # both pointwise bounds, yet spends more probability than exists
+    # in the seven (−100,−50] intervals.
+    risk(a,b) = SF.ErrorDistribution(SF.normal_quantile.([a,b]),[-100.,-50.],0.)
+    pair = [fill(risk(.0002,.006),7);risk(.00055,.055)]
+    mass(x) = sum(h->SF.probability_below(pair[h],x),1:7)
+    clipped(x) = min(mass(x),SF.probability_below(pair[8],x))
+    increase = mass(-50.) - mass(-100.)
+    @test clipped(-50.) - clipped(-100.) > increase + .0008
+    @test SF.chance_of_lowest(pair,-50.) - SF.chance_of_lowest(pair,-100.) <= increase + 1e-14
+
+    z = SF.normal_quantile.([.01,.05,.25,.5,.75,.95,.99])
+    rng = MersenneTwister(7913)
+    for _ in 1:32
+        curves = [SF.ErrorDistribution(z, (1+19rand(rng)).*z .- 100rand(rng),rand(rng)) for _ in 1:8]
+        levels = -300:3:60
+        odds = SF.chance_of_lowest.(Ref(curves),levels)
+        prob = [SF.probability_below(c,x) for c in curves, x in levels]
+        lo = vec(maximum(prob[1:7,:];dims=1))
+        hi = min.(1.,vec(sum(prob[1:7,:];dims=1)))
+        @test issorted(odds) && all(lo .<= odds .<= hi .+ 2eps())
+        @test all(diff(odds) .<= vec(sum(diff(prob[1:7,:];dims=2);dims=1)) .+ 2e-14)
+        # The smallest nondecreasing overlap S-C at the anchors is
+        # the running maximum of S-B, including zero at minus infinity.
+        anchors = sort!(unique!([collect(SF.STORM_LEVELS_NT);
+            [minimum(SF.quantile_of.(curves,p)) for p in (.01,.05,.25,.5,.75,.95,.99)]]))
+        overlap = 0.
+        for x in anchors
+            prob_at = SF.probability_below.(curves,x)
+            total = sum(prob_at[1:7])
+            overlap = max(overlap,total-maximum(prob_at))
+            @test SF.chance_of_lowest(curves,x) ≈ total-overlap atol=8e-15 rtol=0
+        end
+        for p in (.05,.5,.95)
+            v = SF.quantile_of.(curves,p)
+            q = SF.lowest_limit(curves,v,p)
+            @test minimum(v) <= q <= minimum(v[1:7])
+            @test SF.chance_of_lowest(curves,q) ≈ p atol=1e-9 rtol=0
+        end
+    end
+end
+
+@testset "Width of the reported seven-hour minimum" begin
+    z = SF.normal_quantile.([.01,.05,.25,.5,.75,.95,.99])
+    hour = SF.ErrorDistribution(z,[-115,-105,-45,-25,0,20,35],0)
+    fitted = SF.ErrorDistribution(z,[-150,-130,-105,-90,-87,-82,-78],0)
+    d = [fill(hour,7); fitted]
+    interval(d,g) = map(p -> SF.lowest_limit(d,SF.quantile_of.(d,p),p,g),(.05,.5,.95))
+    q = interval(d,SF.crossing_grid(d))
+    c = SF.RangeControl()
+    SF.learn!(c,8,q[1],q[3],q[3]+1)
+    w = SF.range_widths(c)[8]
+    expanded = interval(d,SF.controlled_grid(d,w))
+    # Scaling the raw eighth curve used to lower both median and upper
+    # bound here. The lower bound already uses all seven hourly tails.
+    @test expanded[1] ≈ SF.quantile_of(hour,.05/7) atol=1e-11 rtol=0
+    @test expanded[2] == q[2]
+    @test expanded[3] > q[3]
+    @test expanded[3] ≈ q[2]+w*(q[3]-q[2]) atol=1e-11 rtol=0
+    @test SF.controlled_grid(d,1.) == SF.crossing_grid(d)
+    # With identical hourly laws H the clipping points are known.
+    # S=7H, M=H and the overlap at the fixed median is 7H(m)-1/2.
+    overlap = 7 * SF.probability_below(hour,q[2]) - .5
+    for w in (.1,exp(-.5),exp(-.001),1.,exp(.009),exp(.9),4.)
+        g = SF.controlled_grid(d,w)
+        values = interval(d,g)
+        @test values[2] == q[2]
+        for (i,p) in ((1,.05),(3,.95))
+            # Below the median, S-C cannot exceed the median overlap.
+            # Above the median it cannot be smaller than that overlap.
+            x = q[2]+w*(q[i]-q[2])
+            bound = (p+overlap)/7
+            a,b = i == 1 ? (p/7,min(p,bound)) : (max(p/7,bound),p)
+            @test values[i] ≈ clamp(x,SF.quantile_of(hour,a),SF.quantile_of(hour,b)) atol=1e-10 rtol=0
+        end
+    end
+    for bad in (0.,1e-50,Inf,NaN,-1.,floatmax())
+        @test_throws ArgumentError SF.controlled_grid(d,bad)
+    end
+    scale = (fitted.values[6]-fitted.values[2])/(2z[6])
+    @test SF.minimum_width(2.,fitted,scale) ≈ sqrt(5/2)
+    @test SF.minimum_width(.5,fitted,scale) ≈ sqrt(5/8)
+
+    rng = MersenneTwister(176)
+    for _ in 1:32
+        curves = [SF.ErrorDistribution(z, (1+19rand(rng)).*z .- 100rand(rng),rand(rng)) for _ in 1:8]
+        levels = -300:3:60
+        prob = [SF.probability_below(curves[i],x) for i in 1:7, x in levels]
+        mass = vec(sum(prob;dims=1))
+        floor = vec(maximum(prob;dims=1))
+        values = map((.45,exp(-.001),1.,exp(.009),2.5)) do w
+            g = SF.controlled_grid(curves,w)
+            odds = [SF.crossing_probability(curves,g,x) for x in levels]
+            @test all(floor .<= odds .<= min.(1.,mass .+ 4eps()))
+            @test all(-1e-14 .<= diff(odds) .<= diff(mass) .+ 2e-14)
+            x = interval(curves,g)
+            @test all(isapprox(SF.crossing_probability(curves,g,a),p; atol=1e-11,rtol=0)
+                      for (a,p) in zip(x,(.05,.5,.95)))
+            x
+        end
+        @test all(==(values[3][2]),getindex.(values,2))
+        @test maximum(diff(collect(first.(values)))) <= 1e-10
+        @test minimum(diff(collect(last.(values)))) >= -1e-10
     end
 end
 
@@ -1730,6 +1883,20 @@ end
     changed = SF.forecast(m, h, issue; widths=fill(2., 8))
     @test original.hourly == changed.hourly && original.lowest == changed.lowest
     @test original.median == changed.median
+    for w in (.6,1.3,2.5)
+        adjusted = SF.forecast(m,h,issue;widths=[ones(7);w])
+        @test adjusted.median == original.median
+        @test adjusted.low[1:7] == original.low[1:7] && adjusted.high[1:7] == original.high[1:7]
+        @test adjusted.odds[:,1:7] == original.odds[:,1:7]
+        @test adjusted.minimum_grid.knots == original.minimum_grid
+        raw = original.distributions[end]
+        center = SF.quantile_of(raw,.5)
+        @test adjusted.distributions[end].values == center .+ adjusted.minimum_width .* (raw.values .- center)
+        @test adjusted.minimum_width ≈ w
+        @test adjusted.odds[:,8] == [SF.chance_of_lowest(adjusted,x) for x in SF.STORM_LEVELS_NT]
+        @test (adjusted.low[8]-original.low[8])*(w-1) <= 1e-11
+        @test (adjusted.high[8]-original.high[8])*(w-1) >= -1e-11
+    end
     @test all(changed.low .< original.low) && all(changed.high .> original.high)
     # Rounding away a quantile gap would make the inverse CDF undefined.
     known = SF.known_at(issue; level_error=10.)
@@ -1803,6 +1970,74 @@ function small_model(folder; identity="small", second="0,-40,0.8,-2000")
     write(joinpath(folder, "wind_spread.txt"), spread_text(simple_spread(factors=(0, 1, 2))))
     sums(names=("model.txt", "wind_spread.txt", "wind.trees", "pressure.trees", "corrections.trees", "range.trees")) = write(joinpath(folder, "SHA256SUMS"), join((bytes2hex(open(sha256, joinpath(folder, n))) * "  " * n for n in names), '\n')); sums()
     return sums
+end
+
+@testset "Overflow cannot select a fitted branch or masquerade as missing wind" begin
+    mktempdir() do folder
+        sums = small_model(folder)
+        h = SF.StormHistory(DateTime(1995),(fill(x,600) for x in (2.,.5,-3.,4.,400.,5.,1e5,2.,-10.))...,0,fill(-10.,50))
+        model = SF.load_storm_model(folder)
+        @test all(isfinite,SF.forecast(model,h,3000).hourly)
+        @test_throws "infinite tree predictor" SF.forecast(model,h,3000;known=SF.known_at(3000;level_error=1e40))
+        # Every number in each replacement tree is finite and the
+        # checksums match. The derived quantity overflows after load.
+        for (file,prefix,n,base,leaf,msg) in (
+            ("wind","wind",7,0.,floatmax(Float32),"invalid wind prediction"),
+            ("wind","wind",7,floatmax(),0.,"invalid wind prediction"),
+            ("pressure","pressure",7,0.,floatmax(Float32),"invalid pressure prediction"),
+            ("pressure","pressure",7,floatmax(),0.,"invalid pressure prediction"),
+            ("corrections","correction",8,floatmax(),0.,"invalid fitted point forecast"))
+            path = joinpath(folder,"$file.trees")
+            before = read(path)
+            tree_file(path,(ensemble_bytes("$(prefix)_$k",base,leaf) for k=1:n)...)
+            sums()
+            replacement = SF.load_storm_model(folder)
+            @test_throws msg SF.forecast(replacement,h,3000)
+            write(path,before)
+        end
+        sums()
+        @test all(isfinite,SF.forecast(SF.load_storm_model(folder),h,3000).hourly)
+    end
+end
+
+@testset "Interpolation belongs to the fitted model" begin
+    mktempdir() do folder
+        sums = small_model(folder)
+        file = joinpath(folder,"model.txt")
+        text = read(file,String)
+        function with_curve(key)
+            write(file,replace(text,"wind_inputs="=>key))
+            sums()
+            return SF.load_storm_model(folder)
+        end
+        original = SF.load_storm_model(folder)
+        @test original.hourly_curve==SF.OriginalCurve
+        new = with_curve("hourly_curve=midpoints\nwind_inputs_v2=")
+        @test new.hourly_curve==SF.Midpoints
+        for key in ("hourly_curve=midpoints\nwind_inputs=", "wind_inputs_v2=",
+                    "hourly_curve=midpoints\nwind_inputs=any\nwind_inputs_v2=",
+                    "hourly_curve=future\nwind_inputs_v2=", "wind_inputs_v3=")
+            @test_throws ArgumentError with_curve(key)
+        end
+        h = history(sample_history())
+        t = 60*24*37+360
+        k = SF.known_at(t;wind_delay=180)
+        function issue(m)
+            ws = SF.Workspace()
+            f = SF.forecast(m,h,t;known=k,workspace=ws)
+            return (f,ws.runs.base)
+        end
+        a,x = issue(original)
+        b,y = issue(new)
+        @test a.driver==b.driver
+        @test x[1:3]==y[1:3]
+        @test maximum(abs.(x.-y))>1e-7
+        @test a.hourly!=b.hourly
+        # Loading another package cannot switch an already loaded model.
+        @test issue(original)[1].hourly==a.hourly
+        @test issue(with_curve("wind_inputs="))[1].hourly==a.hourly
+        @test issue(new)[1].hourly==b.hourly
+    end
 end
 
 @testset "Rapid storm fall with delayed plasma" begin
@@ -1982,6 +2217,88 @@ end
     end
 end
 
+import SpecialFunctions
+@testset "Normal quantiles from the calibration grid to the smallest tail" begin
+    for (p,z) in SF.CALIBRATION_SCORES
+        @test SF.normal_quantile(p)===z
+    end
+    for p in (0.,1.,-1.,NaN,-Inf,Inf)
+        @test_throws DomainError SF.normal_quantile(p)
+    end
+    rng = Xoshiro(2167)
+    probabilities = sort!([rand(rng,192); nextfloat(0.); floatmin(); prevfloat(1.);
+                           prevfloat(.5); .5; nextfloat(.5); ldexp.(1.,-1073:31:-2);
+                           first.(SF.CALIBRATION_SCORES)...; .9; .02425; .97575])
+    q = SF.normal_quantile.(probabilities)
+    @test issorted(q)
+    @test all(isfinite,q)
+    for (p,z) in zip(probabilities,q)
+        # Evaluate the nearer tail at higher precision. Divide by
+        # the normal density to measure the residual in score units.
+        x = BigFloat(abs(z))
+        delta = abs(SpecialFunctions.erfc(x/sqrt(BigFloat(2)))/2 - min(p,1-p))
+        @test delta*sqrt(2big(pi))*exp(x*x/2) <= 7e-14*max(1.,abs(z))
+        @test abs(SF.normal_probability(z)-p) <= 5e-15
+    end
+    moment(a,x) = 13a - 9exp(-x^2/2)/sqrt(2pi)
+    for (p,z) in ((.1,-1.2815515655446004),(.5,0.),(.9,1.2815515655446004))
+        # The first partial moment of N(13, 9²) at the p quantile.
+        x = SF.normal_quantile(p)
+        @test moment(SF.normal_probability(x),x) ≈ moment(p,z) atol=1e-13 rtol=0
+    end
+end
+
+@testset "Stored knots, signed zero and a small active crossing correction" begin
+    curve = SF.ErrorDistribution([-1.,0.,1.],[-1e16,-.5,4.],0.)
+    @test SF.quantile_at_score(curve,-0.)==-.5
+    @test SF.quantile_at_score(curve,0.)==-.5
+    @test SF.quantile_of(curve,.5)==-.5
+    inverse = SF.ErrorDistribution([-1e16,-.5,1.],[-1e16,0.,1.],0.)
+    @test SF.probability_below(inverse,-0.)==SF.normal_probability(-.5)
+    @test SF.probability_below(inverse,0.)==SF.normal_probability(-.5)
+
+    # At the raw median, even disjoint hourly events do not contain
+    # enough probability. A small shortfall still moves the median.
+    p = .5
+    z = SF.normal_quantile((p-2e-10)/7)
+    function linear(s)
+        SF.ErrorDistribution([s-1.,s,s+1.],[-110.,-100.,-90.],0.)
+    end
+    d = [fill(linear(z),7);linear(0.)]
+    raw = SF.quantile_of.(d,p)
+    @test raw[end]==-100.
+    @test SF.chance_of_lowest(d,raw[end])<p-1e-10
+    q = SF.lowest_limit(d,raw,p)
+    @test raw[end] < q < minimum(raw[1:7])
+    @test SF.chance_of_lowest(d,q) ≈ p atol=2e-14 rtol=0
+end
+
+@testset "Representable Gaussian tails" begin
+    # Integration by parts bounds Q(x) between two consecutive partial
+    # sums of the alternating Mills expansion, for every positive x.
+    function bounds(t)
+        x = BigFloat(t)
+        term = exp(-x^2/2)/(sqrt(2big(pi))*x)
+        value = term
+        for k in 1:8
+            term *= -(2k-1)/x^2
+            value += term
+        end
+        return Float64(value-term),Float64(value)
+    end
+    d = SF.ErrorDistribution([-1.,0.,1.],[-1.,0.,1.],0.)
+    for x in (37.,37.8,38.,38.01,38.1,38.2,38.4,38.5,39.)
+        lo, hi = bounds(x)
+        q = SF.normal_probability(-x)
+        @test lo-5eps(hi) <= q <= hi+5eps(hi)
+        @test iszero(q)==iszero(hi)
+        @test SF.probability_below(d,-x)==q
+    end
+    @test SF.normal_probability(SF.normal_quantile(nextfloat(0.)))==nextfloat(0.)
+    @test SF.normal_probability(-38.1) > SF.normal_probability(-38.2) > 0
+    @test issorted(SF.normal_probability.(-39.:.001:-37.))
+end
+
 @testset "Tail probabilities remain ordered at the ends of Float64" begin
     scores = SF.normal_quantile.([0.01,0.5,0.99])
     d = SF.ErrorDistribution(scores,scores,1.2)
@@ -2117,6 +2434,8 @@ end
         @test_throws ArgumentError SF.forecast(m,h,t;wind_run=run)
     end
 end
+
+include("outage_wind.jl")
 
 @testset "Seven hourly wind speeds when plasma has stopped" begin
     t = 32*1440
@@ -2415,11 +2734,16 @@ end
     h = history(sample_history()); issue = 60 * 24 * 37 + 360; k = SF.known_at(issue); half(d) = (SF.quantile_of(d, 0.95) - SF.quantile_of(d, 0.05)) / 2 / 1.6448536269514722; plain = SF.equation_only_model(Q0)
     lost = 999; known(index, dst, wind) = SF.KnownUntil(k.field - 12wind, k.plasma - 12wind, index == lost ? SF.NO_DATA : k.index - 12index, dst == lost ? SF.NO_HOUR : k.hour - dst); grown(hours) = 4.2sqrt(1 - exp(-hours / 3.0))
     trained = mktempdir(folder -> (small_model(folder); SF.load_storm_model(folder)))
+    @test trained.hourly_curve === SF.OriginalCurve
+    m0 = trained
+    midpoint = SF.StormModel(m0.identity,m0.equation,m0.wind,m0.pressure,m0.spread,
+                             m0.corrections,m0.second,m0.quantiles,m0.probabilities,
+                             m0.widening,m0.tail; hourly_curve=SF.Midpoints)
     # Either the index or the hourly value is enough to know the level. An index without any hourly value is not, because nothing ties it to the scale of Dst.
-    for (index, dst, wind, more) in ((1, 1, 0, grown(1)), (5, 5, 3, hypot(grown(5), 4.8)), (2, 2, 6, hypot(grown(2), 3.2)), (30, 30, 0, 8.0), (lost, lost, 0, 8.0), (lost, 3, 0, grown(3)), (3, 20, 0, grown(3)), (0, lost, 0, 8.0)), m in (plain, trained)
-        now = known(index, dst, wind); f = SF.forecast(m, h, issue; known=now); wind_run = SF.WindRun(m.equation, h); ws = SF.Workspace(); state = SF.prepare!(ws, h, m.equation, wind_run, issue, now; fitted_inputs=m===trained); zero = SF.zero_at(state.zero, issue)
+    for (index, dst, wind, more) in ((1, 1, 0, grown(1)), (5, 5, 3, hypot(grown(5), 4.8)), (2, 2, 6, hypot(grown(2), 3.2)), (30, 30, 0, 8.0), (lost, lost, 0, 8.0), (lost, 3, 0, grown(3)), (3, 20, 0, grown(3)), (0, lost, 0, 8.0)), m in (plain, trained, midpoint)
+        now = known(index, dst, wind); f = SF.forecast(m, h, issue; known=now); wind_run = SF.WindRun(m.equation, h); ws = SF.Workspace(); state = SF.prepare!(ws, h, m.equation, wind_run, issue, now; fitted_inputs=!isempty(m.corrections)); zero = SF.zero_at(state.zero, issue)
         @test isapprox(SF.old_level_error(state), more; atol=0.15)                                                      # the newest index is a few minutes old at the time of issue
-        SF.predict_wind!(ws, m, state); SF.main_inputs!(ws, h, m.equation, wind_run, state, m.spread); x = view(ws.inputs.values, 1:ws.inputs.count); all_ = [f.hourly; f.lowest]
+        SF.predict_wind!(ws, m, state); SF.main_inputs!(ws, h, m.equation, wind_run, state, m.spread, m.hourly_curve); x = view(ws.inputs.values, 1:ws.inputs.count); all_ = [f.hourly; f.lowest]
         own = [half(SF.error_distribution(m, x, i, all_[i], zero, state.level, SF.storm_size(i, state.level - zero, ws.runs.base[i] - zero, ws.runs.spread[i], ws.runs.spread[7]))) for i in 1:8]
         @test all(i -> isapprox(half(f.distributions[i])^2, own[i]^2 + (m === plain ? SF.old_level_error(state)^2 : 0.0); rtol=1e-6), 1:8)
     end

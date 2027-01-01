@@ -5,6 +5,7 @@ if !isdefined(@__MODULE__, :StormResearch)
     include(joinpath(@__DIR__,"..","storm.jl"))
 end
 module TrialCases
+using Dates
 import ..StormResearch as R
 const Z = R.normal_z.([.01,.05,.25,.5,.75,.95,.99])
 const INPUTS = ("p_15","p_30b","p_60b","offset","mean_offset","dst_change_1")
@@ -26,6 +27,14 @@ function history(d)
         count = zeros(Int,size(total))
         for (j,i) in pairs(rows), h in 1:7
             e = d.y[h,i]-d.point[h,i]
+            # Independently enumerate the first monthly change after
+            # this issue instead of using the replay's date formula.
+            issue = DateTime(1995)+Minute(d.issue[i])
+            reset = DateTime(year(issue),month(issue),9)
+            issue>=reset && (reset += Month(1))
+            if d.view==1 && reset>=DateTime(2011,2) && issue+Hour(h-1)+Minute(125)>=reset
+                e = NaN
+            end
             total[h,j+1] = total[h,j]+(isfinite(e) ? clamp(e,-15.,15.) : 0.)
             count[h,j+1] = count[h,j]+isfinite(e)
         end

@@ -94,7 +94,7 @@ end
 
 using JSON
 function run(folder, first, last)
-    split_data = JSON.parse(read(joinpath(folder, "split.json"), String))
+    split_data = JSON.parsefile(joinpath(folder, "split.json");duplicate_keys=:error)
     collect(split_data.train) == [first, last] || error("equation fitting bounds differ from split.json")
     0 <= first <= last || error("invalid fitting period")
     last + SF.FORECAST_HOURS < FIRST_TEST_HOUR || allow_post2019() || error("post-2019 training is sealed")

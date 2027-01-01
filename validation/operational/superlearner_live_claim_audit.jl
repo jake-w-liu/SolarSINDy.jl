@@ -867,6 +867,11 @@ function seal_legacy_trial!(log_path::AbstractString,trial;
         error("legacy evidence must be sealed between registration and trial start")
     paths=CalibrationShadowTrials.trial_paths(log_path,trial)
     _with_forecast_log_lock(abspath(log_path)) do
+        # A supplied reference can be stale or in the future. Check the
+        # actual clock after waiting for the log lock, before making a
+        # directory that would look like an interrupted seal on restart.
+        trial.registered_utc<=now(UTC)<=trial.start_utc ||
+            error("current time is outside the legacy sealing window")
         rows=_claim_source_rows(abspath(log_path))
         for row in eachrow(rows)
             issue=_time(_rowvalue(row,:issue_time_utc))
@@ -884,8 +889,10 @@ function seal_legacy_trial!(log_path::AbstractString,trial;
         write(assessment,JSON.json(status))
         write(report,_report(status))
         # The assessment and copied members are complete before their seal date.
-        sealed_at=max(reference,now(UTC))
-        sealed_at<=trial.start_utc || error("legacy snapshot did not finish before trial start")
+        completed=now(UTC)
+        trial.registered_utc<=completed<=trial.start_utc ||
+            error("legacy snapshot did not finish during the sealing window")
+        sealed_at=max(reference,completed)
         receipt=Dict("schema"=>1,"trial_id"=>trial.trial_id,
             "trial_config_sha256"=>trial.config_sha256,
             "trial_start_utc"=>string(trial.start_utc)*"Z",

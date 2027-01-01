@@ -55,6 +55,70 @@ end
     end
 end
 
+@testset "Monthly UTC columns and repeated Kyoto hours" begin
+    mktempdir() do d
+        header = join(("month",(0:23)...),',')*"\n"
+        row(x) = "2017-09,"*join(fill(x,24),',')*"\n"
+        jump = joinpath(d,"ql_jump.csv")
+        offset = joinpath(d,"ql_offset.csv")
+        obs = joinpath(d,"observed.csv")
+        dest = joinpath(d,"output")
+        write(jump,header*row(1))
+        for broken in (row(7)*row(1),replace(header,",0,1,"=>",1,0,")*row(7),
+                       header*"2017-09,2,3\n",header*row(Inf),header)
+            write(offset,broken)
+            @test_throws ErrorException I.hourly_levels(offset)
+        end
+        write(offset,header*row(""))
+        @test isempty(I.hourly_levels(offset))
+        for content in (row(7)*row(1),row(1)*row(7),row(7)*row(""))
+            write(offset,header*content)
+            @test_throws "conflicting monthly" I.hourly_levels(offset)
+        end
+        write(offset,header*row(7)*row(7))
+        @test only(values(I.hourly_levels(offset))) == fill(7.,24)
+        line = "2017-09-09T00:29:30Z,-31,10\n"
+        for wrong in ("2017-09-09X00:29:30Z","2017-09-09T00:71:30Z",
+                      "2017-09-09T24:00:00Z","2017-09-09T00:29:30+02:00")
+            write(obs,line*wrong*",-151,10\n")
+            @test_throws "invalid Kyoto UTC hour" I.shown(obs,d,dest)
+            @test !ispath(dest)
+        end
+        for t in (":13:37Z",":29:31Z",":29:30.1Z",":00:00.001Z",":30:00Z")
+            write(obs,"2017-09-09T00$t,-151,10\n")
+            @test_throws "invalid Kyoto UTC hour" I.shown(obs,d,dest)
+            @test !ispath(dest)
+        end
+        for data in ("invalid,-151,10\n"*line,line*",23,10\n",line*"broken\n",line*"Time,Dst,Version\n")
+            write(obs,data)
+            @test_throws ErrorException I.shown(obs,d,dest)
+            @test !ispath(dest)
+        end
+        write(obs,"\ufeff# Hourly data\nTime,Dst,Version\n"*line*
+            "2017-09-09T00:00:00.000Z,-31,10\n2017-09-09T00:29:30.000Z,-31,10\n")
+        records = Tuple[]
+        I.kyoto_hours(obs) do d,h,x
+            push!(records,(d,h,x))
+        end
+        @test records==[(Date(2017,9,9),0,-31.)]
+        other = "2017-09-09T00:00:00Z,-151,10\n"
+        for content in (line*other,other*line)
+            write(obs,content)
+            @test_throws "conflicting Kyoto" I.shown(obs,d,dest)
+            @test !ispath(dest)
+        end
+        write(obs,line*line)
+        I.shown(obs,d,dest)
+        j = 24Dates.value(Date(2017,9,9)-Date(1995))
+        for name in ("early","late")
+            open(joinpath(dest,"shown_$name.f64")) do io
+                seek(io,8j)
+                @test read(io,Float64)==-24
+            end
+        end
+    end
+end
+
 @testset "Stored Dst pages and station time axis" begin
     mktempdir() do d
         row(k,x) = k*","*join(fill(x,24),',')*"\n"

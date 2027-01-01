@@ -129,10 +129,48 @@ end
     end
 end
 
+# The real clock also bounds the creation of the evidence files. An
+# in-window argument cannot move a completed or future trial into scope.
+@testset "No partial seal or backdating outside the registration window" begin
+    today = floor(now(UTC),Day)
+    for registration in (today-Day(3),today+Day(3))
+        mktempdir() do dir
+            start=registration+Day(1)
+            text=replace(fixture["config_toml"],
+                "2026-12-31T00:00:00Z"=>string(registration)*"Z",
+                "2027-01-01T00:00:00Z"=>string(start)*"Z")
+            config=joinpath(dir,"out-of-window.toml")
+            write(config,text)
+            trial=T.load_trial(config,bytes2hex(sha256(text)))
+            log=joinpath(dir,"live_forecast_log.csv")
+            old=source_rows(T.LEGACY_A3,1;start=today-Day(10))
+            old.superlearner_manifest_sha256 .= trial.served_manifest_sha256
+            write_table(log,old)
+            original=read(log)
+            @test_throws ErrorException A.seal_legacy_trial!(log,trial;
+                reference=registration+Hour(12),bootstrap_reps=100)
+            @test !ispath(T.trial_paths(log,trial).seal)
+            @test read(log)==original
+        end
+    end
+end
+
 @testset "Exclusive sealed legacy assessment and separate trial audit/API" begin
     mktempdir() do dir
-        config=joinpath(dir,"synthetic.toml");write(config,fixture["config_toml"])
-        trial=T.load_trial(config,fixture["config_sha256"])
+        # Keep the pinned historical protocol above intact. For the live
+        # seal, place today strictly between registration and start, even
+        # if this run crosses midnight. Only the two UTC instants move.
+        today=floor(now(UTC),Day)
+        text=replace(fixture["config_toml"],
+            "2026-12-31T00:00:00Z"=>string(today-Day(1))*"Z",
+            "2027-01-01T00:00:00Z"=>string(today+Day(2))*"Z")
+        config=joinpath(dir,"synthetic.toml")
+        write(config,text)
+        expected=bytes2hex(sha256(text))
+        trial=T.load_trial(config,expected)
+        @test trial.start_utc==today+Day(2)
+        @test replace(text,string(today-Day(1))*"Z"=>"2026-12-31T00:00:00Z",
+                           string(today+Day(2))*"Z"=>"2027-01-01T00:00:00Z")==fixture["config_toml"]
         log=joinpath(dir,"live_forecast_log.csv")
         old=source_rows(T.LEGACY_A3,1;start=trial.start_utc-Hour(100))
         old.superlearner_manifest_sha256 .= trial.served_manifest_sha256
@@ -141,10 +179,11 @@ end
         @test length(A.prospective_status(old;bootstrap_reps=100).integrity.violations)==fixture["old_snapshot_findings_preserved"]
         @test_throws Exception T.verify_legacy_seal(log,trial)
         @test_throws Exception A.seal_legacy_trial!(log,trial;reference=trial.start_utc+Millisecond(1),bootstrap_reps=100)
-        seal=A.seal_legacy_trial!(log,trial;reference=trial.start_utc-Hour(12),bootstrap_reps=100)
+        seal=A.seal_legacy_trial!(log,trial;reference=now(UTC),bootstrap_reps=100)
+        @test trial.registered_utc<=T.utc_time(seal.sealed_utc)<=trial.start_utc
         @test_throws Exception T.verify_legacy_seal(log,trial)
         trial=T.bind_legacy_seal(trial,seal.receipt_sha256)
-        @test trial.config_sha256==fixture["config_sha256"]
+        @test trial.config_sha256==expected
         @test read(log)==original
         sealed=[seal.source,seal.assessment,seal.report,seal.receipt]
         hashes=T.digest.(sealed)
@@ -216,7 +255,7 @@ end
         @test !A.prospective_status(bad;trial,bootstrap_reps=100).integrity.gate_pass
         # Freshness is literal test evidence, not an activation of the synthetic protocol.
         report=JSON.parse(read(paths.status); dicttype=Dict{String,Any})
-        reference=DateTime(2027,1,3)
+        reference=trial.start_utc+Day(2)
         report["generated_utc"]=string(reference)*"Z"
         write(paths.status,JSON.json(report))
         payload=Dashboard.versioned_shadow_status_payload(log;trial,reference)
@@ -244,7 +283,7 @@ end
         receipt["legacy_integrity_findings"]=0
         open(seal.receipt,"w") do io;TOML.print(io,receipt;sorted=true);end
         report["legacy_seal_sha256"]=T.digest(seal.receipt);write(paths.status,JSON.json(report))
-        @test trial.config_sha256==fixture["config_sha256"]
+        @test trial.config_sha256==expected
         @test_throws Exception T.verify_legacy_seal(log,trial)
         @test !Dashboard.versioned_shadow_status_payload(log;trial,reference).calibration_shadow_trial.available
         for (path,bytes) in zip(sealed,backups);write(path,bytes);end
@@ -269,7 +308,7 @@ end
 @testset "Seal completion clock follows generated assessment" begin
     mktempdir() do dir
         text=replace(fixture["config_toml"],"2026-12-31T00:00:00Z"=>"2000-01-01T00:00:00Z",
-            "2027-01-01T00:00:00Z"=>"2099-01-01T00:00:00Z")
+            "2027-01-01T00:00:00Z"=>string(floor(now(UTC),Day)+Day(2))*"Z")
         config=joinpath(dir,"synthetic-clock.toml");write(config,text)
         trial=T.load_trial(config,bytes2hex(sha256(text)))
         log=joinpath(dir,"live_forecast_log.csv")

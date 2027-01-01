@@ -146,13 +146,18 @@ function adaptive(s::Start, point, q, obrien, measurements)
     return out, first
 end
 
-"Probability for the minimum with Burton's seven predicted-wind forecasts in nT."
+# Reproduce the original severity-mixture experiment, including its
+# one-sided rule for the minimum. Operational forecasts and the default
+# and recovery replays bound the chance on both sides.
+historical_minimum(d, x) = maximum(v -> SF.probability_below(v,x),d)
+
+"Historical severity mixture with Burton's seven predicted-wind forecasts in nT."
 function chance(distributions, burton, x::Real; weight::Real=2/3)
     0 <= weight <= 1 || throw(ArgumentError("invalid probability weight"))
     length(distributions) == 8 && length(burton) == 7 ||
         throw(DimensionMismatch("expected eight distributions and seven Burton forecasts"))
     all(isfinite, burton) && isfinite(x) || throw(ArgumentError("nonfinite trial input"))
-    cdf(z) = SF.chance_of_lowest(distributions, z)
+    cdf(z) = historical_minimum(distributions,z)
     raw = cdf(x)
     -200 < x < -50 && weight > 0 || return raw
     d = distributions[end]

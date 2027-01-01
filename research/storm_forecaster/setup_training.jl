@@ -1,4 +1,4 @@
-# One-time Julia setup for training. Forecasting and historical scoring do not load this library.
+# One-time setup. The Julia trainer needs only the research project.
 using Pkg, Downloads, Libdl, SHA
 Pkg.activate(joinpath(@__DIR__,"native"))
 Pkg.instantiate()
@@ -36,4 +36,8 @@ function install_engine()
     end
     println("Verified LightGBM interface at ",LIBRARY)
 end
-install_engine()
+if tree_engine() === :lightgbm
+    install_engine()
+else
+    println("Julia tree training is ready")
+end

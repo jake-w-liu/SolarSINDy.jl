@@ -29,11 +29,29 @@ using .SuperlearnerServingFixture
         @test values == [-10.0]
     end
 
+    @testset "Issuance bounds leave verification untouched" begin
+        t = DateTime(2015, 5, 2)
+        vals = Any[-3000.,-999.,-5.,-5.,500.,prevfloat(-3000.),nextfloat(500.),9999.,true,NaN]
+        ts = [t + Hour(i-1) for i in eachindex(vals)]
+        @test _issuance_dst(ts,vals)==(ts[1:5], Float64.(vals[1:5]))
+        @test _issuance_dst([t,t],[-11.,-11.])==([t],[-11.])
+        @test_throws ArgumentError _issuance_dst([t,t],[-11.,-110.])
+        @test_throws DimensionMismatch _issuance_dst([t],Float64[])
+        @test_throws ErrorException _issuance_dst([t],[9999.])
+        @test _dst_lookup([t],[800.]; verification=true)==Dict(t=>800.)
+        @test_throws ArgumentError _dst_lookup([t],[9999.]; verification=true)
+    end
+
     @testset "One Kyoto hour has one unambiguous value" begin
         t = DateTime(2015, 5, 2)
         row(v, tag=string(t)) = (time_tag=tag, dst=v)
         fetch_rows(rows) = _fetch_dst(; max_retries=1,
             fetch_fn=(url; kwargs...) -> HTTP.Response(200, JSON.json(rows)))
+        for order in ("\"dst\":-52,\"dst\":-205","\"dst\":-205,\"dst\":-52")
+            body = """[{"time_tag":"2015-05-02T00:00:00",$order}]"""
+            @test_throws JSON.DuplicateKeyError _fetch_dst(; max_retries=1,
+                fetch_fn=(url; kwargs...) -> HTTP.Response(200, body))
+        end
         @test fetch_rows([row(-52), row(-52)]) == ([t], [-52.0])
         @test fetch_rows(Any[nothing, row(-52, string(t) * "Z"), row(-1, 5), row(true),
                              row(-77, string(t + Minute(5)))]) == ([t], [-52.0])

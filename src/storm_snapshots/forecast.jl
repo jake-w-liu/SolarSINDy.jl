@@ -39,17 +39,24 @@ manual for units, receipt rules and the exact JSON schema.
 """
 function prepare_snapshot(config::SnapshotModel, request; previous=(), wind_cache=nothing)
     item(request,:schema) == SCHEMA || throw(ArgumentError("unknown storm snapshot schema"))
+    binding = item(request,:receipt_wind_cache;optional=true)
+    binding === () || isequal(binding,receipt_wind_binding(wind_cache)) ||
+        throw(ArgumentError("use the wind cache passed to receipt_request"))
     issue = utc(item(request,:issued))
     minute(issue) % S.STEP_MINUTES == 0 && floor(issue,Minute) == issue ||
         throw(ArgumentError("issue must lie on a five-minute boundary"))
     origin = floor(issue,Day) - Day(HISTORY_DAYS)
     1 <= year(origin) && year(issue + Hour(S.FORECAST_HOURS)) <= 9999 ||
         throw(ArgumentError("forecast window outside the timestamp range"))
+    store = quicklook(column(request,:dst; optional=true),origin,issue)
+    return assemble_snapshot(config,request,origin,issue,store,previous,wind_cache)
+end
+
+function assemble_snapshot(config,request,origin,issue,store,previous,wind_cache)
     n = minutes(issue,origin)
     known = S.known_at(n)
-    store = quicklook(column(request,:dst; optional=true),origin,issue)
-    now, status = station_start(config,column(request,:stations; optional=true),origin,issue,store)
-    index, dst, estimated, ordered = ground_history(config,store,origin,issue,known,now,previous)
+    now, status, refused = station_start(config,column(request,:stations; optional=true),origin,issue,store)
+    index, dst, estimated, ordered = ground_history(config,store,origin,issue,known,now,previous; refused)
     pages = column(request,:wind; optional=true)
     rows = column(request,:ace_positions; optional=true)
     after = isnothing(wind_cache) ? nothing : wind_cache.through
@@ -83,6 +90,10 @@ const Sources = @NamedTuple{field::Union{Nothing,String}, plasma::Union{Nothing,
 const Receipts = @NamedTuple{index::Union{Nothing,String}, dst::Union{Nothing,String}}
 const Digests = @NamedTuple{model_sha256::Union{Nothing,String}, station_sha256::Union{Nothing,String}}
 
+const SnapshotInputs = @NamedTuple{ages_minutes::Ages, sources::Sources,
+    stations::Vector{String}, station_status::String, station_receipts::Receipts,
+    level_error_nt::Float64, ace_rotation::Union{Nothing,Rotation}, wind_used::Int, wind_skipped::Int}
+
 function provenance(s::Snapshot)
     k = S.newest_known(s.history,s.known,s.minute)
     age = S.elapsed_minutes(s.minute,k)
@@ -94,23 +105,27 @@ function provenance(s::Snapshot)
     received(x) = isnothing(x) ? nothing : stamp(x.received)
     stations = union(names(s.index_station),names(s.level_station))
     station_receipts = Receipts((received(s.index_station),received(s.level_station)))
-    return (; ages_minutes=ages, sources, stations, station_status=s.status, station_receipts,
-            level_error_nt=k.level_error, ace_rotation=s.ace_rotation, wind_used=s.accepted, wind_skipped=s.skipped)
+    return SnapshotInputs((ages,sources,stations,s.status,station_receipts,k.level_error,
+                           s.ace_rotation,s.accepted,s.skipped))
 end
 
 function results(f)
+    n = S.FORECAST_HOURS
+    # The seven hourly events must account for every new crossing
+    # between two thresholds. Allow only roundoff in the subtraction.
+    possible(i) = f.odds[i,end] - f.odds[i+1,end] <=
+        sum(h -> f.odds[i,h] - f.odds[i+1,h], 1:n) + 32eps()
     # JSON has no representation for NaN. An invalid calculation must
     # fail here, before a consumer can mistake its nulls for quiet weather.
-    n = S.FORECAST_HOURS
     length(f.hourly) == n && length(f.low) == length(f.median) == length(f.high) == n+1 &&
         size(f.odds) == (length(S.STORM_LEVELS_NT),n+1) &&
         all(isfinite,(f.level,f.lowest)) && all(isfinite,f.hourly) &&
         f.lowest <= minimum(f.hourly) &&
         all(isfinite,f.low) && all(isfinite,f.median) && all(isfinite,f.high) &&
         all(f.low .<= f.median .<= f.high) && all(x->0 <= x <= 1,f.odds) &&
-        all(diff(f.odds; dims=1) .<= 0) &&
+        all(diff(f.odds; dims=1) .<= 0) && all(possible,1:size(f.odds,1)-1) &&
         all(a -> a[end] <= minimum(a), (f.low,f.median,f.high)) &&
-        all(row -> row[end] >= maximum(row), eachrow(f.odds)) || error("invalid storm prediction")
+        all(row -> maximum(row) <= row[end] <= sum(@view row[1:n]), eachrow(f.odds)) || error("invalid storm prediction")
     at(k,point) = (mean_nt=point, q05_nt=f.low[k], q50_nt=f.median[k],
                    q95_nt=f.high[k], probabilities=f.odds[:,k])
     hourly = [merge((start=stamp(f.time + Hour(k-1)), stop=stamp(f.time + Hour(k))),
@@ -126,13 +141,14 @@ end
 Evaluate a seven-hour development forecast without network access or
 automatic notifications. A withheld result has no predictions. Probabilities
 refer to Dst at or below each listed level. For the minimum, the reported
-chance is at least the largest individual hourly probability.
+chance lies between the largest hourly probability and the sum of all seven.
 """
 function forecast_snapshot(config::SnapshotModel, s::Snapshot)
     config.parameters_sha256 == s.parameters_sha256 || throw(ArgumentError("station parameters changed"))
     model = config.model
     issued = s.history.origin + Minute(s.minute)
-    f = S.forecast_if_current(model,s.history,s.minute; known=s.known)
+    f = S.forecast_if_current(model,s.history,s.minute; known=s.known,
+                              estimated_dst=!isnothing(s.level_station))
     method = isempty(model.corrections) ? "equation" : "fitted"
     digests = Digests((config.model_sha256,config.parameters_sha256))
     header = merge((schema="SolarSINDy.forecast.v1", issued=stamp(issued), development=true,

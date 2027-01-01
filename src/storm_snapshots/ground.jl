@@ -46,14 +46,14 @@ end
 
 function station_start(config, pages, origin, issue, store)
     par = config.parameters
-    isnothing(par) && return nothing, "disabled"
+    isnothing(par) && return nothing, "disabled", ()
     observations, dst4 = station_pages(pages, origin, issue, par)
-    isempty(observations) && return nothing, "no stations"
-    estimate = D.nowcast(par, issue, origin, observations, store; dst4)
-    estimate.status == "ok" || return nothing, estimate.status
+    isempty(observations) && return nothing, "no stations", ()
+    estimate, refused = D.checked_nowcast(par, issue, origin, observations, store; dst4)
+    estimate.status == "ok" || return nothing, estimate.status, refused
     level, sd = estimate.last.value, estimate.last.sd
     isfinite(level) && S.VALID_RANGE[end][1] <= level <= S.VALID_RANGE[end][2] &&
-        isfinite(sd) && sd >= 0 || return nothing, "invalid station estimate"
+        isfinite(sd) && sd >= 0 || return nothing, "invalid station estimate", ()
     hour = floor(issue, Hour) - Hour(1)
     # Match the five-minute station means in start_values.jl. Keep the
     # current partial hour, with at least two readings per full bin.
@@ -74,20 +74,31 @@ function station_start(config, pages, origin, issue, store)
         end
         n >= 2 && (bins[k] = total/n)
     end
-    return StationStart(issue,hour,level,sd,bins,copy(estimate.stations),config.parameters_sha256), "ok"
+    return StationStart(issue,hour,level,sd,bins,copy(estimate.stations),config.parameters_sha256), "ok", refused
 end
 
-function ground_history(config, store, origin, issue, known, start, previous)
+function ground_history(config, store, origin, issue, known, start, previous; refused=())
     n = minutes(issue, origin)
     index = fill(NaN, n ÷ S.STEP_MINUTES)
     dst = fill(NaN, n ÷ 60)
-    last, estimated = S.NO_HOUR, nothing
     for (t, (value, seen)) in store.values
         t + Hour(1) <= issue && minutes(seen,t) >= D.MATURE_MIN || continue
         k = minutes(t,origin) ÷ 60
         dst[k+1] = value
-        last = max(last,k)
     end
+    # As in DstNow, apply the stuck-feed check to mature values only.
+    # A repeated timestamped fill cannot refresh the six-hour gate or
+    # supersede a valid station estimate.
+    D.drop_stuck!(dst,D.VALUE_SAME)
+    # Apply the station screen in the same order as DstNow, after
+    # checking for a stuck page. A previous station estimate may
+    # supply the hour until a reliable revision arrives.
+    for position in refused
+        dst[position] = NaN
+    end
+    mature = isfinite.(dst)
+    last = something(findlast(mature), S.NO_HOUR+1)-1
+    estimated = nothing
     # Repeated issues within one hour refine the previous hour. Use the
     # latest available snapshot. Never overwrite a mature hourly reading.
     bytime = Dict{DateTime,StationStart}()
@@ -116,8 +127,7 @@ function ground_history(config, store, origin, issue, known, start, previous)
         k = minutes(x.hour,origin) ÷ 60
         i = S.STEPS_PER_HOUR*k
         copyto!(index,i+1,x.bins,1,length(x.bins))
-        final = get(store.values,x.hour,nothing)
-        if final === nothing || minutes(final[2],x.hour) < D.MATURE_MIN
+        if !mature[k+1]
             dst[k+1] = x.value
             if k >= last
                 last, estimated = k, x

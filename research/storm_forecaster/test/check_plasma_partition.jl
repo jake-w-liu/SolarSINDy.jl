@@ -29,7 +29,7 @@ function split_models(m,opinion)
     quantile=[held_range.(m.quantiles,f) for f in 0:R.RFOLDS-1]
     return [S.StormModel("point fold $f, range fold $g",m.equation,
         wind[f],pressure[f],m.spread,correction[f],opinion[f],quantile[g],
-        m.probabilities,m.widening,m.tail) for f in 1:R.FOLDS, g in 1:R.RFOLDS]
+        m.probabilities,m.widening,m.tail,m.hourly_curve) for f in 1:R.FOLDS, g in 1:R.RFOLDS]
 end
 
 function paired(dir,folder)
@@ -38,6 +38,8 @@ function paired(dir,folder)
     R.held(s.spec) || s.spec["train"][2]*60<minute(2014) ||
         error("expected training through 2013")
     m = S.load_storm_model(folder)
+    m.hourly_curve == R.training_curve(first(R.training_record(dir))["inputs"]) ||
+        error("hourly interpolation mismatch")
     ranges = R.read_ranges(dir,s)
     ranges["probabilities"]==m.probabilities && ranges["widening"]==m.widening && ranges["tail"]==m.tail ||
         error("range calibration mismatch")

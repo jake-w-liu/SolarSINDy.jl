@@ -176,9 +176,9 @@ Runs the equation with the continuations of the wind (`workspace.hours` and `wor
 pressure, `spread` the distribution of the driving or `nothing`) and the second equation (result in `workspace.second`), and writes the
 inputs of the corrections. Returns the runs.
 """
-function main_inputs!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, s::IssueState, spread::Union{Nothing,WindSpread}=nothing)
+function main_inputs!(ws::Workspace, h::StormHistory, q::StormEquation, wind_run::WindRun, s::IssueState, spread::Union{Nothing,WindSpread}=nothing, curve::HourlyCurve=Midpoints)
     present = zero_at(s.zero, s.issue); for k in 1:FORECAST_HOURS; ws.zero[k] = zero_at(s.zero, s.issue + 60k - 30); end
-    run_core!(ws.runs, q, ws.window, s.now, s.level - present, s.slow, ws.hours, spread, s.size, ws.pressures, ws.zero)
+    run_core!(ws.runs, q, ws.window, s.now, s.level - present, s.slow, ws.hours, spread, s.size, ws.pressures, ws.zero, curve)
     run_second!(ws.second, ws.window, s.now, s.level - present, ws.zero)
     o = ws.inputs; o.count = 0
     index_inputs!(o, h, s.storm, s.level, present, s.issue, s.known)

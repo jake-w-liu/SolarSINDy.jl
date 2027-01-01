@@ -2,7 +2,26 @@ using Test, Random, Dates, Libdl
 include(joinpath(@__DIR__,"..","storm.jl"))
 const R = StormResearch
 include("check_outage_speed.jl")
+include("test_outage_wind_fit.jl")
 include("test_onset_priority.jl")
+
+@testset "Normal scores at the stored calibration knots" begin
+    fitted = R.calibration_score.(R.PROBS)
+    @test isequal(R.ZSCORE,fitted)
+    @test isequal(fitted,[-2.326347874040846,-1.6448536269514729,
+        -0.6744897501960818,-0.0,0.6744897501960818,1.6448536269514717,2.326347874040846])
+    @test all(>(0),diff(collect(first.(R.CALIBRATION_SCORES))))
+    @test all(>(0),diff(collect(last.(R.CALIBRATION_SCORES))))
+    @test all(p -> p in first.(R.CALIBRATION_SCORES), (R.PROBS..., R.WATCH_PROBS..., .999))
+    for (p,z) in R.CALIBRATION_SCORES
+        # Recompute the inverse at higher precision. Historical scores
+        # fix the rounding of the grid, with no change to its probabilities.
+        exact = -sqrt(big(2))*R.SpecialFunctions.erfcinv(2BigFloat(p))
+        @test abs(exact-z) <= 16eps(z)
+        @test R.calibration_score(p) === z
+    end
+    @test R.calibration_score(.317) == R.normal_z(.317)
+end
 
 @testset "Wind-speed replay is paired and visible only through the cutoff" begin
     S = R.SF
@@ -304,36 +323,16 @@ end
     end
 end
 
+include("test_continuation_knots.jl")
+include("test_interval_features.jl")
+include("test_issued_versions.jl")
 include("test_fit_reproducibility.jl")
 
-@testset "Independent tree reader against native LightGBM" begin
-    R.check_engine()
-    rng = Xoshiro(32)
-    x = randn(rng,Float32,3,600)
-    label = Float64.(x[1,:]) .+ .2 .* x[3,:]
-    x[1,1:13:end] .= NaN32
-    for (kind,weights) in (("quantile alpha=0.5",ones(600)),("regression",repeat([1.,2.],300)))
-        params = R.COMMON * " objective=$kind num_leaves=9 min_data_in_leaf=15"
-        t,expected = R.with_data(x,label,weights,params) do ds
-            R.boost(ds,params,25,x,1:600)
-        end
-        buf = IOBuffer()
-        @test occursin("[deterministic: 1]",t)
-        @test occursin("[force_col_wise: 1]",t)
-        t2,expected2 = R.with_data(x,label,weights,params) do ds
-            R.boost(ds,params,25,x,1:600)
-        end
-        @test t2 == t
-        @test expected2 == expected
-        R.write_forest(buf,"demo",[t,t])
-        seekstart(buf)
-        tree = R.SF.read_ensemble(buf)
-        @test maximum(abs.(map(tree,eachcol(x)) .- expected)) < 1e-6
-        @test all(isfinite,expected)
-    end
-    @test_throws ErrorException R.with_data(identity,x,label,zeros(600),"")
-    @test_throws ErrorException R.write_forest(IOBuffer(),"bad",["Tree=0\nnum_leaves=1\n"])
-    @test !any(p->occursin(r"(?i)(libpython|numpy)",p),Libdl.dllist())
+if R.tree_engine() === :julia
+    include("test_julia_boost.jl")
+    @test !any(p->occursin(r"(?i)(libpython|numpy|lightgbm)",p),Libdl.dllist())
+else
+    include("test_lightgbm.jl")
 end
 
 @testset "Storm weights and weekly sensitivity" begin
@@ -767,6 +766,33 @@ end
     @test_throws ErrorException R.held_forest(a,5,2)
 end
 
+@testset "Ground fold inputs use the saved training precision" begin
+    # Two values that round to adjacent Float32 numbers route opposite
+    # ways at a split. The training continuation is exactly one.
+    ws = R.SF.Workspace()
+    driver = ones(Float32,7)
+    pressure = fill(2f0,7)
+    fill!(ws.hours,Float64(nextfloat(1f0)))
+    fill!(ws.pressures,Float64(prevfloat(2f0)))
+    stump = R.SF.TreeEnsemble("split",Int32[1],Int32[1],Float32[1],Bool[true],
+        Bool[false],Int32[-1],Int32[-2],Float32[3,7],0.)
+    @test stump(Float32.(ws.hours)) == 7
+    # Check both predictions before replacing either. An altered or
+    # nonfinite fold must fail even if its final point would be close.
+    for (v,p) in ((2f0,2f0),(1f0,3f0),(1f0,NaN32),(Inf32,2f0))
+        before = copy(ws.hours),copy(ws.pressures)
+        @test_throws "wind fold mismatch" R.activity_wind!(ws,fill(v,7),fill(p,7),1.,2.,15)
+        @test (ws.hours,ws.pressures) == before
+    end
+    R.activity_wind!(ws,driver,pressure,1.,2.,15)
+    @test ws.hours == driver && ws.pressures == pressure
+    @test stump(Float32.(ws.hours)) == 3
+    fill!(ws.hours,NaN)
+    fill!(ws.pressures,0.)
+    R.activity_wind!(ws,fill(NaN32,7),zeros(Float32,7),NaN,0.,17)
+    @test all(isnan,ws.hours) && all(iszero,ws.pressures)
+end
+
 @testset "First-hour ground residual model" begin
     # A one-column regression with two contributing weeks. Standardising
     # the constant column gives a closed form including the ridge penalty.
@@ -1003,6 +1029,17 @@ end
     lines = split(String(take!(io)),'\n')
     group = findfirst(s->startswith(s,"(limit = -50.0,"),lines)
     @test occursin("threshold = :point, hours = 1,",lines[group+1])
+    # The eighth target alone gives .05 at -50, but here even the
+    # sum of the seven hourly probabilities is below .05.
+    probs = [R.SF.probability_below(R.replay_distribution(d,k,1),-50.) for k in 1:8]
+    @test sum(probs[1:7]) < .05 && probs[8] ≈ .05
+    @test occursin("threshold = 0.05, hours = 0,",lines[group+2])
+    # Give the hourly curves enough mass for the eighth curve to
+    # decide at the threshold, including immediately adjacent knots.
+    q[1,1:7,1] .= -52.
+    q[2,1:7,1] .= -46.
+    R.watch_rates(d;io)
+    lines = split(String(take!(io)),'\n')
     @test occursin("threshold = 0.05, hours = 1,",lines[group+2])
     @test occursin("threshold = 0.3, hours = 0,",lines[group+5])
     for (x,expected) in ((prevfloat(-50.),1),(nextfloat(-50.),0))

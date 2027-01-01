@@ -40,12 +40,20 @@ function annual_checksums(run)
 end
 
 function annual_source(file,hashes)
-    isnothing(hashes) && return file
-    key = "superlearner_rolling/"*basename(file)
-    haskey(hashes,key) || error("missing annual checksum for $file")
     bytes = read(file)
-    bytes2hex(sha256(bytes))==hashes[key] || error("changed annual baseline $file")
-    return bytes  # Parse the exact bytes checked above.
+    if !isnothing(hashes)
+        key = "superlearner_rolling/"*basename(file)
+        haskey(hashes,key) || error("missing annual checksum for $file")
+        bytes2hex(sha256(bytes))==hashes[key] || error("changed annual baseline $file")
+    end
+    # CSV assigns suffixes to duplicate column names. Read the original
+    # header as a record before selecting any forecast by name.
+    header = CSV.File(bytes;header=false,limit=1,types=String,strict=true,ntasks=1)
+    length(header)==1 || error("missing annual header in $file")
+    row = first(header)
+    allunique(skipmissing([row[k] for k in propertynames(header)])) ||
+        error("duplicate annual column name in $file")
+    return bytes  # Parse the same bytes checked above.
 end
 
 function older_forecasts(folder,years,t)
@@ -122,7 +130,7 @@ function controls(d,folder)
     firsthour = number(STORE,"history.bin")
     now = column(STORE,"10.f64",Float64)[t .- firsthour .+ 1]
     if d.view == 1
-        early,late = (column(SHOWN_STORE,"shown_$k.f64",Float64) for k in ("early","late"))
+        early,late = (column(SHOWN_STORE,name,Float64) for name in StationReceipt.shown())
         for i in eachindex(t)
             v = (day(EPOCH+Hour(t[i]+1))<=8 ? early : late)[t[i]+1]
             isfinite(v) && isfinite(now[i]) && (now[i]=v)
@@ -247,7 +255,7 @@ function range_checks(io,d,c,h,y,pick,known)
 end
 
 const GRID_P = ((0:99) .+ .5) ./ 100
-const ZSCORE = normal_z.(PROBS)
+const ZSCORE = calibration_score.(PROBS)
 const THRESHOLDS = (-50.,-100.,-200.)
 error_class(f,l) = 10count(x->l>=x,(-100,-50,-30,0)) + count(x->f-l>=x,(-30,-10,0,10))
 
@@ -322,13 +330,28 @@ function storm_odds(d)
     odds = zeros(8,length(d.full),3)
     for (j,i) in pairs(d.full)
         distributions = [replay_distribution(d,h,i) for h in 1:8]
+        historic = d.mode in (:clock,:adaptive,:trial,:blocked)
+        grid = !historic && distributions isa Vector{SF.ErrorDistribution} ?
+            SF.crossing_grid(distributions) : nothing
         for (l,x) in pairs(THRESHOLDS)
             for h in 1:7
                 odds[h,j,l] = SF.probability_below(distributions[h],x)
             end
-            odds[8,j,l] = d.mode in (:clock,:adaptive,:trial,:blocked) ?
-                StormTrial.chance(distributions,d.refs[:,4,i],x) : SF.chance_of_lowest(distributions,x)
-            maximum(@view odds[1:7,j,l]) <= odds[8,j,l] <= 1 || error("invalid window probability")
+            odds[8,j,l] = if historic
+                StormTrial.chance(distributions,d.refs[:,4,i],x)
+            elseif isnothing(grid)
+                SF.chance_of_lowest(distributions,x)
+            else
+                SF.crossing_probability(distributions,grid,x)
+            end
+            hourly = @view odds[1:7,j,l]
+            limit = historic ? 1.0 : min(1.0,sum(hourly))
+            maximum(hourly) <= odds[8,j,l] <= limit || error("invalid window probability")
+            if !historic && l > 1
+                inc = odds[8,j,l-1] - odds[8,j,l]
+                total = sum(h->odds[h,j,l-1]-odds[h,j,l],1:7)
+                0 <= inc <= total + 32eps() || error("inconsistent crossing increments")
+            end
         end
     end
     return odds

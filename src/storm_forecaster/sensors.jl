@@ -101,15 +101,17 @@ function repeated(a::Vector{Float64}, c::Vector{Float64}, present=nothing)
     return out
 end
 
+# A vector mean cannot be longer than the mean magnitude. Allow the
+# existing 5% plus 1 nT tolerance before any rotation of the field.
+@inline field_vector_ok(bx,by,bz,b) =
+    bx^2 + by^2 + bz^2 <= min(500.,1.05*b+1)^2
+
 "Minutes whose magnetic field can be used."
 function usable_field(r::SensorRecords)
     check_sensor_shape(r)
     hanging = repeated(r.bz, r.b)
-    # A vector mean can be shorter than the mean magnitude. Apply
-    # the existing 5% plus 1 nT allowance to its length before the ACE
-    # rotation can turn an impossible By into a plausible Bz.
     return [r.field_good[m] && !hanging[m] && 0.01 <= r.b[m] <= 500 &&
-            r.bx[m]^2 + r.by[m]^2 + r.bz[m]^2 <= min(500., 1.05 * r.b[m] + 1)^2
+            field_vector_ok(r.bx[m],r.by[m],r.bz[m],r.b[m])
             for m in eachindex(r.bz)]
 end
 
@@ -127,9 +129,8 @@ function usable_plasma(r::SensorRecords; temperature_scale::Real=1.0)
     possible = [r.plasma_sent[m] && r.plasma_good[m] && !hanging[m] && 200 <= r.v[m] <= 4000 && 0 < r.n[m] <= 500 && 1e3 <= r.t[m] <= 1e9 for m in eachindex(r.v)]
     is_slow(m) = possible[m] && r.v[m] < SLOW_READING_KM_S
     hotter(m, times) = r.t[m] > times * temperature_scale * usual_temperature(r.v[m]); is_hot(m) = is_slow(m) && hotter(m, HOT_READING)
-    # A missing speed cannot vouch for another record. The
-    # real-time replay treats it as a failed report too.
-    failed(i) = !r.plasma_good[i] || !isfinite(r.v[i])
+    # A missing or out-of-range speed cannot certify another report.
+    failed(i) = !r.plasma_good[i] || !(200 <= r.v[i] <= 4000)
     for m in eachindex(r.v), (i, sign) in ((m - FLAG_WINDOW_MIN, -1), (m, 1))              # one minute leaves the hour, one enters it
         i >= 1 || continue
         sent += sign * r.plasma_sent[i]; flagged += sign * (r.plasma_sent[i] && failed(i)); slow += sign * is_slow(i); hot += sign * is_hot(i)
@@ -162,6 +163,8 @@ mutable struct SensorChecks
     densities::Vector{Tuple{Int,Float64}}
 end
 SensorChecks() = SensorChecks(NaN, SPEED_LEVEL_MEMORY_BINS + 1, Tuple{Int,Int,Float64,Float64,Float64}[], Float64[], Tuple{Int,Float64}[])
+# Elements are numbers or tuples of numbers. A branch needs fresh vectors.
+Base.copy(c::SensorChecks) = SensorChecks(c.level,c.age,copy(c.speeds),copy(c.recent),copy(c.densities))
 
 """
     checked_means(records; restore_confirmed=true, temperature_scale=1.0, speed_scale=1.0)

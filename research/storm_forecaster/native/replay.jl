@@ -98,7 +98,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
                 end
                 if history && kind[i]==0 && issue[i]%60==0 && StormTrial.quiet(start)
                     # correction() checks maturity of each target at the query's own arrival cutoff.
-                    past[issue[i]÷60] = y[:,i] .- original[1:7]
+                    past[issue[i]÷60] = prior_errors(issue[i],view,@view(y[:,i]),original)
                 end
             end
             if mode in (:recovery,:trial)
@@ -182,6 +182,10 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
        gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, trial_ranges, mode, years=firstyear:lastyear)
 end
 
+function prior_errors(issue,view,y,point)
+    return [feedback_available(issue,h,view) ? y[h]-point[h] : NaN for h in 1:7]
+end
+
 function replay_distribution(d,h,i)
     left = h==1 && hasproperty(d,:lag_slopes) ? get(d.lag_slopes,i,nothing) : nothing
     return SF.ErrorDistribution(ZSCORE,d.q[:,h,i],d.tail; lower_slope=left)
@@ -195,10 +199,10 @@ function interval_replay(d,h;step=.01)
     for (j,i) in pairs(d.full)
         while next < j
             prev = d.full[next]
-            due = d.issue[prev]+(h-1)*60+(d.view==1 ? 125 : 60)
+            due = d.issue[prev]+(h-1)*60+(d.view==1 ? FINAL_AFTER_MIN : 60)
             due <= d.issue[i] || break
             target = d.y[h,prev]
-            if isfinite(target)
+            if isfinite(target) && feedback_available(d.issue[prev],h,d.view)
                 missed = !(lo[next] <= target <= hi[next])
                 state = clamp(state + step*(missed-.10),-.5,.9)
             end
@@ -217,7 +221,7 @@ function interval_replay(d,h;step=.01)
         end
         sd = d.error_sd[i]
         extra = isnan(sd) ? 0. : max(sd^2-SF.LEVEL_ERROR_LEARNED_NT^2,0.)
-        w = sqrt(1+extra*(2normal_z(.95)/(y[6]-y[2]))^2)
+        w = sqrt(1+extra*(2calibration_score(.95)/(y[6]-y[2]))^2)
         if h==1 && hasproperty(d,:lag_inputs) && haskey(d.lag_inputs,i)
             # Recalibrate after applying this issue's range controller. The
             # current width can change eligibility at the lowest knot.
@@ -314,6 +318,10 @@ end
 
 "Score the six study leads by default, or every hourly service forecast with all_leads=true."
 function outage_check(d; io=stdout, all_leads::Bool=false)
+    return score_outage_groups(d,nothing;io,all_leads)
+end
+
+function score_outage_groups(d,supplement;io=stdout,all_leads::Bool=false)
     leads = all_leads ? (1:SF.FORECAST_HOURS) : LEADS
     nrows = length(d.issue)
     all(x->length(x)==nrows,(d.kind,d.ages,d.arrived,d.level,d.last_level)) &&
@@ -326,7 +334,7 @@ function outage_check(d; io=stdout, all_leads::Bool=false)
     end
     all_leads && println(io,"Outage checks for all ",SF.FORECAST_HOURS," service hours")
     stability = Dict(:single=>0,:reverses=>0,:persists=>0)
-    groups = outage_groups(d)
+    groups = isnothing(supplement) ? outage_groups(d) : supplement
     small = large = small_lost = large_lost = coverage = missing = quarters = 0
     allnames = union(keys(groups),LOSS_NAMES,["quarter $k" for k in 1:4])
     for name in sort!(collect(allnames))
