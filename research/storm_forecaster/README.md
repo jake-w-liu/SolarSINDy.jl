@@ -1695,6 +1695,11 @@ The two checks cover the selected data view and period. They do not authorize de
   or more pairs. Check for complete, ordered intervals and a lower mean interval score than
   both stored mixtures on the paired hours.
 
+C4 compares the Brier scores for the stored probabilities. C5 compares
+interval scores before rounding. Close comparisons use exact sums for
+these two scores. The full-hour report prints only after all seven leads
+and the onset comparisons have been evaluated.
+
 ### Solar-wind speed during a long plasma outage
 
 Run the comparison on the existing archive and real-time wind stores.

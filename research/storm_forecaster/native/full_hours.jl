@@ -312,17 +312,30 @@ function ordered_interval(lo,hi,n)
     return nothing
 end
 
+# All terms of the 90% interval score are nonnegative. For a close
+# comparison the common divisor cancels, so sum the original bounds
+# and misses exactly before deciding strict improvement.
+function interval_sum(lo,hi,y)
+    total = zero(Rational{BigInt})
+    for i in eachindex(y)
+        a,b,t = Rational{BigInt}(lo[i]),Rational{BigInt}(hi[i]),Rational{BigInt}(y[i])
+        total += (b-a) + 20max(a-t,t-b,0)
+    end
+    return total
+end
+
 function range_checks(io,d,c,h,y,pick,known)
     check_targets(d,c,h,y,pick)
     check_groups(known,length(y))
     lo,hi,_ = interval_replay(d,h)
     ordered_interval(lo,hi,length(c.t))
     a,b = lo[pick],hi[pick]
+    report = IOBuffer()
     hits = a .<= y .<= b
     bad = !(88length(y)<=100count(hits)<=92length(y))
     for (name,mask) in known
         if count(mask)>=200 && 100count(hits .& mask)<85count(mask)
-            println(io,"C5 low coverage $name at $h")
+            println(report,"C5 low coverage $name at $h")
             bad=true
         end
     end
@@ -335,16 +348,27 @@ function range_checks(io,d,c,h,y,pick,known)
     score = interval(a,b)
     for run in 1:2
         l,u = c.old[2,run,h,pick], c.old[3,run,h,pick]
-        bad |= !all(l .<= u) || !all(isfinite,l) || !all(isfinite,u) || !(score<interval(l,u))
+        if !all(l .<= u) || !all(isfinite,l) || !all(isfinite,u)
+            bad = true
+            continue
+        end
+        reference = interval(l,u)
+        margin = 8*(length(y)+6)*eps(max(score,reference))
+        if abs(score-reference)<=margin
+            bad |= interval_sum(a,b,y)>=interval_sum(l,u,y)
+        else
+            bad |= score>=reference
+        end
     end
-    println(io,"C5 $h h ",(;coverage=mean(hits),score,passed=!bad))
+    println(report,"C5 $h h ",(;coverage=mean(hits),score,passed=!bad))
+    write(io,take!(report))
     return Int(bad)
 end
 
 const GRID_P = ((0:99) .+ .5) ./ 100
 const ZSCORE = calibration_score.(PROBS)
 const THRESHOLDS = (-50.,-100.,-200.)
-error_class(f,l) = 10count(x->l>=x,(-100,-50,-30,0)) + count(x->f-l>=x,(-30,-10,0,10))
+error_class(f,l) = 10count(x->l>=x,(-100,-50,-30,0)) + count(x->score_difference(f,l)>=x,(-30,-10,0,10))
 
 function past_errors(d,h)
     n = d.s.n
@@ -364,7 +388,7 @@ function past_errors(d,h)
 end
 
 function crps_normal(center,sd,y)
-    z = (y-center)/sd
+    z = score_difference(y,center)/sd
     return sd*(z*(2normal_cdf(z)-1)+sqrt(2/pi)*exp(-.5z*z)-1/sqrt(pi))
 end
 pinball(e,p) = 2*(e>=0 ? p : p-1)*e
@@ -378,9 +402,23 @@ end
 
 function odds_checks(io,d,c,h,y,pick,odds)
     check_probability_rows(d,c,h,y,pick,odds)
+    for r in pick, k in 1:2
+        l,u = c.old[2,k,h,r],c.old[3,k,h,r]
+        if !isfinite(l) || !isfinite(u) || l>u || !isfinite(score_difference(u,l))
+            println(io,"C4 $h h invalid reference interval")
+            return 1
+        end
+        if !isfinite(c.old[1,k,h,r])
+            println(io,"C4 $h h invalid reference center")
+            return 1
+        end
+    end
     errors = past_errors(d,h)
     ranked = zeros(4)
     brier = zeros(4,3)
+    # Retain the reference probabilities for a strict comparison before
+    # rounding. Subtracting 1 can erase an entire small probability.
+    reference = Array{Float64}(undef,length(pick),3,3)
     for (j,r) in pairs(pick)
         i = d.full[r]
         dist = replay_distribution(d,h,i)
@@ -393,15 +431,17 @@ function odds_checks(io,d,c,h,y,pick,odds)
         end
         for (l,x) in pairs(THRESHOLDS)
             event = target<=x
-            brier[1,l] += (odds[h,r,l]-event)^2
-            brier[4,l] += (count(v->f+v<=x,obs)/length(obs)-event)^2
+            reference[j,3,l] = count(v->f+v<=x,obs)/length(obs)
+            brier[1,l] += score_difference(odds[h,r,l],event)^2
+            brier[4,l] += (reference[j,3,l]-event)^2
         end
         for k in 1:2
-            sd = max(.1,(c.old[3,k,h,r]-c.old[2,k,h,r])/(2*1.645))
+            sd = max(.1,score_difference(c.old[3,k,h,r],c.old[2,k,h,r])/(2*1.645))
             center = c.old[1,k,h,r]
             ranked[k+1] += crps_normal(center,sd,target)
             for (l,x) in pairs(THRESHOLDS)
-                brier[k+1,l] += (normal_cdf((x-center)/sd)-(target<=x))^2
+                reference[j,k,l] = normal_cdf(score_difference(x,center)/sd)
+                brier[k+1,l] += (reference[j,k,l]-(target<=x))^2
             end
         end
     end
@@ -414,7 +454,10 @@ function odds_checks(io,d,c,h,y,pick,odds)
         if events < 20
             bad |= l<=2
         else
-            bad |= !all(isfinite,brier[:,l]) || !(brier[1,l]<minimum(brier[2:4,l]))
+            outcomes = Float64.(y .<= x)
+            model = view(odds,h,pick,l)
+            bad |= !all(isfinite,brier[:,l]) || any(k->score_order(model,view(reference,:,k,l),
+                outcomes,sqrt(brier[1,l]),sqrt(brier[k+1,l]))>=0,1:3)
             println(io,"C4 $h h threshold $x Brier ",brier[:,l])
         end
     end
@@ -547,6 +590,7 @@ function warning_checks(io,d,c,odds)
 end
 
 function full_check(d, folder; io=stdout)
+    report = IOBuffer()
     c = controls(d,folder)
     odds = storm_odds(d)
     c2 = c4 = c5 = 0
@@ -558,12 +602,13 @@ function full_check(d, folder; io=stdout)
         y = d.y[h,idx]
         start = d.view==1 ? d.level[idx] : c.grid[pick,12,h]
         known,observed = conditions(d,idx,start,y,yr)
-        c2 += point_checks(io,h,y,d.point[h,idx],c.grid[pick,c.decide,h],vcat(known,observed),c.t[pick])
-        c5 += range_checks(io,d,c,h,y,pick,known)
-        c4 += odds_checks(io,d,c,h,y,pick,odds)
+        c2 += point_checks(report,h,y,d.point[h,idx],c.grid[pick,c.decide,h],vcat(known,observed),c.t[pick])
+        c5 += range_checks(report,d,c,h,y,pick,known)
+        c4 += odds_checks(report,d,c,h,y,pick,odds)
     end
-    c3 = warning_checks(io,d,c,odds)
+    c3 = warning_checks(report,d,c,odds)
     outcome = (; c2,c3,c4,c5,passed=iszero(c2+c3+c4+c5))
-    println(io,outcome)
+    println(report,outcome)
+    write(io,take!(report))
     return outcome
 end
