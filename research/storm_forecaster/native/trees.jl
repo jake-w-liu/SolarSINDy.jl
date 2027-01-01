@@ -2,9 +2,13 @@
 # Keep feature vectors contiguous, one column per issue, so the library sees
 # a row-major matrix. Handles, output storage and thread counts are per fit.
 include("library.jl")
+
+# A literal library path in ccall can load the optional reference
+# engine while compiling a Julia fit, even when that branch never runs.
+const REFERENCE_LIBRARY = Libdl.LazyLibrary(LIBRARY)
 const Handle = Ptr{Cvoid}
 function check_lgb(code)
-    iszero(code) || error("LightGBM: ", unsafe_string(ccall((:LGBM_GetLastError, LIBRARY), Cstring, ())))
+    iszero(code) || error("LightGBM: ", unsafe_string(ccall((:LGBM_GetLastError, REFERENCE_LIBRARY), Cstring, ())))
 end
 
 function with_data(f, x::Matrix{Float32}, y, weights, settings)
@@ -13,7 +17,7 @@ function with_data(f, x::Matrix{Float32}, y, weights, settings)
     label, w = Float32.(y), Float32.(weights)
     all(isfinite, label) && all(v -> isfinite(v) && v > 0, w) || error("invalid label or weight")
     data = Ref{Handle}(C_NULL)
-    check_lgb(ccall((:LGBM_DatasetCreateFromMat, LIBRARY), Cint,
+    check_lgb(ccall((:LGBM_DatasetCreateFromMat, REFERENCE_LIBRARY), Cint,
         (Ptr{Float32}, Cint, Int32, Int32, Cint, Cstring, Handle, Ref{Handle}),
         x, 0, n, size(x,1), 1, settings, C_NULL, data))
     try
@@ -21,12 +25,12 @@ function with_data(f, x::Matrix{Float32}, y, weights, settings)
             # An all-one vector selects weighted percentiles in LightGBM,
             # which interpolate differently from the ordinary sample quantile.
             key == "weight" && all(isone, weights) && continue
-            check_lgb(ccall((:LGBM_DatasetSetField, LIBRARY), Cint,
+            check_lgb(ccall((:LGBM_DatasetSetField, REFERENCE_LIBRARY), Cint,
                 (Handle, Cstring, Ptr{Float32}, Cint, Cint), data[], key, values, n, 0))
         end
         return f(data[])
     finally
-        check_lgb(ccall((:LGBM_DatasetFree, LIBRARY), Cint, (Handle,), data[]))
+        check_lgb(ccall((:LGBM_DatasetFree, REFERENCE_LIBRARY), Cint, (Handle,), data[]))
     end
 end
 
@@ -34,7 +38,7 @@ function model_text(handle)
     buffer = Vector{UInt8}(undef, 1<<20)
     used = Ref{Int64}()
     while true
-        check_lgb(ccall((:LGBM_BoosterSaveModelToString, LIBRARY), Cint,
+        check_lgb(ccall((:LGBM_BoosterSaveModelToString, REFERENCE_LIBRARY), Cint,
             (Handle, Cint, Cint, Cint, Int64, Ref{Int64}, Ptr{UInt8}),
             handle, 0, -1, 0, length(buffer), used, buffer))
         used[] > 0 || error("empty booster")
@@ -48,7 +52,7 @@ function predict_matrix(handle, x::Matrix{Float32})
     n > 0 || return Float64[]
     values = Vector{Float64}(undef, n)
     count = Ref{Int64}()
-    check_lgb(ccall((:LGBM_BoosterPredictForMat, LIBRARY), Cint,
+    check_lgb(ccall((:LGBM_BoosterPredictForMat, REFERENCE_LIBRARY), Cint,
         (Handle, Ptr{Float32}, Cint, Int32, Int32, Cint, Cint, Cint, Cint, Cstring, Ref{Int64}, Ptr{Float64}),
         handle, x, 0, n, size(x,1), 1, 0, 0, -1, "num_threads=1", count, values))
     count[] == n && all(isfinite, values) || error("invalid prediction")
@@ -57,11 +61,11 @@ end
 
 function boost(data, settings, steps, design, indices)
     booster = Ref{Handle}(C_NULL)
-    check_lgb(ccall((:LGBM_BoosterCreate, LIBRARY), Cint, (Handle, Cstring, Ref{Handle}), data, settings, booster))
+    check_lgb(ccall((:LGBM_BoosterCreate, REFERENCE_LIBRARY), Cint, (Handle, Cstring, Ref{Handle}), data, settings, booster))
     try
         empty_tree = Ref{Cint}()
         for iter in 1:steps
-            check_lgb(ccall((:LGBM_BoosterUpdateOneIter, LIBRARY), Cint, (Handle, Ref{Cint}), booster[], empty_tree))
+            check_lgb(ccall((:LGBM_BoosterUpdateOneIter, REFERENCE_LIBRARY), Cint, (Handle, Ref{Cint}), booster[], empty_tree))
             iszero(empty_tree[]) || break
         end
         result = Vector{Float64}(undef, length(indices))
@@ -71,7 +75,7 @@ function boost(data, settings, steps, design, indices)
         end
         return model_text(booster[]), result
     finally
-        check_lgb(ccall((:LGBM_BoosterFree, LIBRARY), Cint, (Handle,), booster[]))
+        check_lgb(ccall((:LGBM_BoosterFree, REFERENCE_LIBRARY), Cint, (Handle,), booster[]))
     end
 end
 

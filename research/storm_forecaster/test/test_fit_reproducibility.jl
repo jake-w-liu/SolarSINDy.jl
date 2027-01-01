@@ -1,3 +1,20 @@
+@testset "The native Julia design leaves the reference engine unloaded" begin
+    # Run this even when the optional library is installed for the
+    # independent comparison later in the suite.
+    function julia_design(engine)
+        x = reshape(collect(Float32,1:1200),2,600)
+        R.fitting_data(engine,x,collect(1.:600.),ones(600),"max_bin=32") do data
+            data isa R.JuliaBoost.Data
+        end
+    end
+    loaded() = any(path->occursin("lightgbm",lowercase(basename(path))),Libdl.dllist())
+    @test !loaded()
+    withenv("STORM_TREE_ENGINE"=>"julia") do
+        @test julia_design(R.tree_engine())
+    end
+    @test !loaded()
+end
+
 @testset "Pressure training uses a single rounded penalty" begin
     # The halfway mean itself rounds to 1.0. Scaling before rounding
     # preserves the next bit that decides a near-tied missing branch.
