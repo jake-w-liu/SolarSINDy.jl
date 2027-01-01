@@ -236,6 +236,12 @@ next_issue.result.status
 ```
 
 Start again without a cache to reread all files or to move back in time.
+Treat returned caches as read-only. Before reusing one or saving a
+checkpoint, Julia checks the cached observations, pending rows and sensor
+state for changes in memory. If a check fails, discard the cache. For
+adaptive forecasts, restore the last verified checkpoint or restart the
+replay. The check has no effect on receipt or forecast hashes and does
+not check for edits to the original files on disk.
 The cache keeps only observations and sensor history. Each call uses
 the supplied model, and no forecast is sent to an external service.
 

@@ -11,6 +11,12 @@ struct WindCache{W,R<:AbstractDict{String,S.SensorRecords}}
     state::S.SnapshotState
     accepted::Int
     skipped::Int
+    content_sha256::String
+    function WindCache(origin,through,capacity,receipt_prefix,records,positions,prefix,state,accepted,skipped)
+        digest = wind_digest(records,positions,prefix,state)
+        new{typeof(prefix),typeof(records)}(origin,through,capacity,receipt_prefix,records,
+                                           positions,prefix,state,accepted,skipped,digest)
+    end
 end
 
 """

@@ -82,6 +82,7 @@ include("ground.jl")
 include("forecast.jl")
 include("receipts.jl")
 include("receipt_replay.jl")
+include("cache_integrity.jl")
 include("range_replay.jl")
 include("checkpoint.jl")
 

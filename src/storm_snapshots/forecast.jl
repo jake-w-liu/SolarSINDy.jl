@@ -39,6 +39,7 @@ manual for units, receipt rules and the exact JSON schema.
 """
 function prepare_snapshot(config::SnapshotModel, request; previous=(), wind_cache=nothing)
     item(request,:schema) == SCHEMA || throw(ArgumentError("unknown storm snapshot schema"))
+    isnothing(wind_cache) || verify_wind_cache(wind_cache)
     binding = item(request,:receipt_wind_cache;optional=true)
     binding === () || isequal(binding,receipt_wind_binding(wind_cache)) ||
         throw(ArgumentError("use the wind cache passed to receipt_request"))

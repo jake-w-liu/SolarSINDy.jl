@@ -149,6 +149,7 @@ function checkpoint_body(replay)
     (;config,cache) = replay
     (;log_width,learned,expired,pending,quiet) = verified_feedback(replay)
     isnothing(cache) && throw(ArgumentError("checkpoint requires an issue"))
+    verify_receipt_cache(cache)
     check_controller(cache.issued,log_width,learned,expired,pending,quiet)
     seed = RangeReplay(config;quiet_bias=!isnothing(quiet)).sha256
     io = IOBuffer()

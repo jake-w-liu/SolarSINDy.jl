@@ -43,6 +43,11 @@ struct ReceiptCache{W}
     daily::DailyCounts
     files::Dict{String,ReceiptPage}
     pending::Dict{String,RecentWind}
+    content_sha256::String
+    function ReceiptCache(issued,inventory,wind,dst,daily,files,pending)
+        digest = receipt_digest(dst,daily,files,pending)
+        new{typeof(wind)}(issued,inventory,wind,dst,daily,files,pending,digest)
+    end
 end
 
 function dst_columns(page::ReceiptPage)
@@ -279,6 +284,7 @@ function forecast_receipts(config::SnapshotModel,dir,issued;
 end
 
 function receipt_snapshot(config,dir,issued,cache,expected_sha256; adaptive=false)
+    isnothing(cache) || verify_receipt_cache(cache)
     previous_files = isnothing(cache) ? nothing : cache.files
     (;origin,issue,names,pages,receipts) = receipt_index(dir,issued,expected_sha256; previous=previous_files)
     cache = continuing_cache(cache,origin,issue,names,pages; adaptive)

@@ -385,3 +385,80 @@ end
         end
     end
 end
+
+@testset "Changed in-memory observations cannot inherit a verified inventory" begin
+    mktempdir() do root
+        dir = mkdir(joinpath(root,"receipts"))
+        folder = mkdir(joinpath(root,"state"))
+        m = floor(T,Day)
+        raw = [(time_tag=x,dst=y) for (x,y) in zip(page.hours,page.values)]
+        for (product,rows) in ((:mag,wind),(:plasma,wind),(:dst,raw))
+            SS.save_receipt(dir,product,m,JSON.json(rows))
+        end
+        model = load_snapshot_model(;stations=nothing)
+        firststep = forecast_receipts(RangeReplay(model;quiet_bias=true),dir,m)
+        checkpoint = save_replay_checkpoint(firststep.replay,folder)
+        expected = forecast_receipts(model,dir,T)
+        expected_sha256 = expected.result.receipts.sha256
+        @test !isnothing(expected.result.forecast)
+        @test !isempty(firststep.cache.pending)
+        @test firststep.cache===firststep.replay.cache
+        # Keep the same issue, receipt filenames and delivery clock. Without
+        # a content check the next forecast accepts a fabricated storm.
+        h = m-Hour(3)
+        value,clock = firststep.cache.dst.values[h]
+        firststep.cache.dst.values[h] = (-201.,clock)
+        @test_throws "cache changed in memory" forecast_receipts(model,dir,T;
+            cache=firststep.cache,expected_sha256)
+        @test_throws "cache changed in memory" forecast_receipts(firststep.replay,dir,m)
+        @test_throws "cache changed in memory" forecast_receipts(firststep.replay,dir,T;expected_sha256)
+        @test_throws "cache changed in memory" save_replay_checkpoint(firststep.replay,folder)
+        restored = restore_replay(model,dir,folder,checkpoint.sha256;quiet_bias=true)
+        @test restored.sha256==firststep.replay.sha256
+        firststep.cache.dst.values[h] = (value,clock)
+        @test forecast_receipts(firststep.replay,dir,T).result==forecast_receipts(restored,dir,T).result
+        @test forecast_receipts(model,dir,T;cache=firststep.cache,expected_sha256).result==expected.result
+
+        function reject(change,original)
+            cache = deepcopy(original)
+            change(cache)
+            @test_throws "cache changed in memory" forecast_receipts(model,dir,cache.issued;cache)
+        end
+        a = firststep.cache
+        @test !haskey(a.dst.received,h)
+        reject(c->(c.dst.received[h]=T),a)
+        reject(c->(c.daily.accepted[1]+=1),a)
+        reject(c->(c.daily.delivered[end]+=1),a)
+        reject(c->empty!(c.files),a)
+        reject(c->empty!(first(values(c.pending)).rows),a)
+        reject(c->(first(first(values(c.pending)).rows)["source"]=:ACE),a)
+        reject(a) do cache
+            rows = first(values(cache.pending)).rows
+            push!(rows,rows)
+        end
+        reject(c->(first(first(values(c.pending)).rows)["bz_gsm"]=9.),a)
+        b = expected.cache
+        reject(c->(c.wind.records["ACE"].bz[end-1440]=9.),b)
+        reject(c->push!(c.wind.positions,SS.Position(m,m,1.)),b)
+        reject(c->(c.wind.prefix.bz[end]=9.),b)
+        reject(c->empty!(c.wind.prefix.names),b)
+        reject(c->(c.wind.state.sensors["ACE"].tail.v[end]=999.),b)
+        reject(c->(c.wind.state.sensors["ACE"].checks.level=999.),b)
+        reject(c->(c.wind.state.sensors["ACE"].measured.bz[end]=9.),b)
+        request = receipt_request(dir,T;wind_cache=b.wind)
+        changed = deepcopy(b.wind)
+        changed.prefix.v[end] = 999.
+        @test_throws "cache changed in memory" prepare_snapshot(model,request;wind_cache=changed)
+
+        row = merge(first(wind),(time_tag=SS.stamp(m+Minute(1)),))
+        SS.save_receipt(dir,:mag,T+Minute(1),JSON.json([row]))
+        recent = forecast_receipts(model,dir,T+Minute(5);cache=b).cache
+        @test length(recent.pending)==1
+        c = forecast_receipts(model,dir,T+Minute(10);cache=recent).cache
+        @test c.wind.records isa SS.RecentRecords
+        reject(x->(x.wind.records.prefix["ACE"].bz[1]=9.),c)
+        reject(x->(x.wind.records.tail["ACE"].bz[end]=9.),c)
+        @test forecast_receipts(model,dir,c.issued;cache=c).result==
+              forecast_receipts(model,dir,c.issued).result
+    end
+end
