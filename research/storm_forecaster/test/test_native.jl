@@ -126,6 +126,7 @@ include("test_receipt.jl")
 
 include("test_wind_clocks.jl")
 include("test_outage_warnings.jl")
+include("test_outage_watches.jl")
 
 @testset "Calendar folds, holdouts and embargo" begin
     mktempdir() do d
@@ -285,7 +286,7 @@ end
     # A cached replay must respect the current assessment setting.
     # A late row can be anywhere in the input, and five more minutes
     # would use the first sealed hour to interpolate the last target.
-    reports = (R.outage_check,R.outage_warnings,R.outage_clocks)
+    reports = (R.outage_check,R.outage_warnings,R.outage_clocks,R.outage_watches)
     withenv("STORM_ALLOW_POST2019"=>nothing) do
         last_ok = 60*(R.FIRST_TEST_HOUR-7)
         edge = deepcopy(d)
@@ -959,7 +960,7 @@ end
     @test_throws "duplicate --silence-alignment" R.cli(["outages";absent;flag;"m";flag;"m"])
     @test_throws "forecast scores" R.cli(["watches";absent;flag;"m"])
     @test_throws "forecast scores" R.cli(["onset-priority";absent;"no_file";flag;"m"])
-    for stage in ("outages","outages-all","outage-warnings","outage-clocks","outage-clocks-all","full","assess")
+    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
         opts = ["--index-gap",flag,"model folder","--wind-gap","gap","--delay-consensus"]
         wind, rest = R.wind_gap_option(opts,stage)
         model, rest = R.score_path(rest,stage,flag,"silence alignment","a storm model directory")
@@ -982,7 +983,7 @@ end
     @test_throws "duplicate --dst-offset" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
     @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
-    for stage in ("outages","outages-all","outage-warnings","outage-clocks","outage-clocks-all","full","assess")
+    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
         opts = ["--dst-lag",flag,"--index-gap","--delay-consensus"]
         selected,rest = R.score_flag(opts,stage,flag,"Dst offset correction")
         @test selected && rest==["--dst-lag","--index-gap","--delay-consensus"]
@@ -1011,7 +1012,7 @@ end
     @test_throws "duplicate --index-trend" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
     @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
-    for stage in ("outages","outages-all","outage-warnings","outage-clocks","outage-clocks-all","full","assess")
+    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
         opts = ["--plasma-injection",flag,"--index-gap","--delay-consensus"]
         active,rest = R.score_flag(opts,stage,flag,"index trend")
         @test active && rest==["--plasma-injection","--index-gap","--delay-consensus"]

@@ -598,6 +598,41 @@ four operational levels of −50, −100, −200 and −300 nT. The command
 counts comparisons, including overlapping age groups. It reports both
 the six study leads and all seven service leads. No loss is excused.
 
+### Did a watch catch a crossing in the next seven hours?
+
+```sh
+julia --project="$F/native" "$F/storm.jl" outage-watches norm 2014 2019 0 recovery
+julia --project="$F/native" "$F/storm.jl" outage-watches norm 2014 2019 1 recovery
+```
+
+Use default or recovery mode with the same replay options as the forecast.
+The report keeps the full seven-lead outage check and its exit status.
+It compares one decision per forecast with what happened during the next
+seven hours. A value equal to the threshold counts as a crossing.
+
+Each group includes all simulated outages or only those with enough
+current inputs for the service to issue a forecast. The first population
+includes the forecasts the service would withhold. Each population has
+a second breakdown restricted to starts above the threshold, so a storm
+already in progress at issue cannot receive credit there. Several issues may
+describe the same storm.
+
+The `hourly` rule checks the seven hourly points. The `lowest` rule also
+uses the separate forecast of the minimum. The `point` rule includes the
+starting level. The `watch` rule uses the probability that the minimum
+reaches the threshold, with the same consistency correction as the
+forecast. The four cutoffs are 5%, 10%, 20% and 30%. The `combined` rule
+warns if either the point or the watch rule does. Subtract point counts
+from combined counts to find the additional hits and false alarms.
+
+One observed crossing establishes an event. A quiet outcome requires
+all seven observations. Incomplete windows without a confirmed crossing
+remain unknown, including any `unknown_alerts`. On complete windows only,
+`expected` sums the forecast probabilities, `complete_events` counts
+crossings and `brier` averages the squared differences between the
+probability and a zero or one outcome. Without complete windows the
+score is `missing`.
+
 ### Distinguish a simulated cutoff from a gap in a wind feed
 
 ```sh
