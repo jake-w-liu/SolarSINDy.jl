@@ -70,18 +70,32 @@ function _l1_earth_arrival_times(plasma::DataFrame, mag::DataFrame)
         copyto!(m_earth, mtimes)
         return p_earth, m_earth
     end
-    k = 1
-    np = length(ptimes)
-    for j in eachindex(mtimes)
-        t = mtimes[j]
-        # Advance to the plasma sample nearest in time (both feeds ascending).
-        while k < np && abs(ptimes[k + 1] - t) <= abs(ptimes[k] - t)
-            k += 1
-        end
-        V = pspeed[k]
-        m_earth[j] = t + Millisecond(_l1_transit_ms(isfinite(V) ? V : 400.0))
-    end
+    _field_arrivals!(m_earth, mtimes, ptimes, pspeed)
     return p_earth, m_earth
+end
+
+# Walk the two sorted time axes once. A missing speed may accompany
+# a valid density, but cannot determine when a field sample arrives.
+function _field_arrivals!(out, mtimes, ptimes, pspeed)
+    k = findfirst(isfinite, pspeed)
+    if isnothing(k)
+        lag = Millisecond(_l1_transit_ms(400.0))
+        for j in eachindex(out, mtimes)
+            out[j] = mtimes[j] + lag
+        end
+        return out
+    end
+    later = findnext(isfinite, pspeed, k + 1)
+    for j in eachindex(out, mtimes)
+        t = mtimes[j]
+        # Retain the later observation on an exact tie.
+        while !isnothing(later) && abs(ptimes[later] - t) <= abs(ptimes[k] - t)
+            k = later
+            later = findnext(isfinite, pspeed, k + 1)
+        end
+        out[j] = t + Millisecond(_l1_transit_ms(pspeed[k]))
+    end
+    return out
 end
 
 const SWPC_RESPONSE_LIMIT = 16 * 1024 * 1024
@@ -117,6 +131,7 @@ function _fetch_swpc_json(url::String;
                           retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
                           http_get::Function=HTTP.get,
                           decode::Function=identity,
+                          utc_clock::Union{Nothing,Function}=nothing,
                           fallback_url::Union{Nothing,String}=nothing)
     max_retries >= 1 || throw(ArgumentError("max_retries must be >= 1"))
     isfinite(retry_delay_sec) && retry_delay_sec >= 0 ||
@@ -131,6 +146,7 @@ function _fetch_swpc_json(url::String;
         for attempt in 1:max_retries
             try
                 resp = _get_swpc(http_get,u,buffer)
+                received = isnothing(utc_clock) ? nothing : (utc_clock()::DateTime)
                 status = getproperty(resp, :status)
                 status == 200 || error("HTTP status $status")
                 # NOAA RTSW occasionally emits bare NaN tokens for missing measurements.
@@ -141,7 +157,7 @@ function _fetch_swpc_json(url::String;
                 raw isa AbstractVector && length(raw) >= 2 || error("response has no data rows")
                 # An HTTP 200 can be an outage, e.g. every row is a fill
                 # value. Validate before consuming the retry/fallback budget.
-                return decode(raw)
+                return isnothing(received) ? decode(raw) : decode(raw;received)
             catch e
                 e isa InterruptException && rethrow()
                 last_error = e
@@ -203,6 +219,17 @@ _rtsw_time(obj) =
 _rtsw_usable(obj) = _rtsw_active(obj) &&
     (!haskey(obj, :overall_quality) || _rtsw_num(obj, :overall_quality) == 0)
 
+# A later response must never make an earlier page timely. Check each
+# usable time before removing duplicate rows or truncating the original
+# fraction to the DateTime representation.
+function _check_swpc_receipt(t, tag, received, product)
+    isnothing(received) && return nothing
+    if t > received || (t == received && occursin(r"\.\d{3}\d*[1-9]", string(tag)))
+        throw(ArgumentError("$product timestamp follows receipt"))
+    end
+    return nothing
+end
+
 # RTSW publishes one record per UTC minute. Equal retransmissions
 # keep their earliest original tag, even if the clock jittered.
 # A disagreement within a minute removes the entire slot. Supplied
@@ -235,12 +262,13 @@ source and rows whose speed and density are physically valid (both drive dynamic
 Returns a chronologically sorted DataFrame with columns: time_tag, density, speed, temperature.
 """
 function fetch_swpc_plasma(; url::String=SWPC_PLASMA_URL,
+                             utc_clock::Union{Nothing,Function}=nothing,
                              max_retries::Int=DEFAULT_SWPC_MAX_RETRIES,
                              retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
                              http_get::Function=HTTP.get,
                              fallback_url::Union{Nothing,String}=nothing)
     return _fetch_swpc_json(url;
-        decode=_swpc_plasma_rows,
+        decode=_swpc_plasma_rows, utc_clock=utc_clock,
         max_retries=max_retries,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
@@ -248,7 +276,7 @@ function fetch_swpc_plasma(; url::String=SWPC_PLASMA_URL,
     )
 end
 
-function _swpc_plasma_rows(raw)
+function _swpc_plasma_rows(raw; received=nothing)
     time_tag = DateTime[]; density = Float64[]; speed = Float64[]; temperature = Float64[]
     for obj in raw
         _rtsw_usable(obj) || continue
@@ -256,6 +284,7 @@ function _swpc_plasma_rows(raw)
         V = _rtsw_num(obj, :proton_speed; lo=50.0, hi=5.0e3)
         n = _rtsw_num(obj, :proton_density; lo=0.0, hi=1.0e3)
         (isfinite(V) && isfinite(n)) || continue        # need both for Pdyn = k n V^2
+        _check_swpc_receipt(t,obj[:time_tag],received,"plasma")
         push!(time_tag, t); push!(speed, V); push!(density, n)
         push!(temperature, _rtsw_num(obj, :proton_temperature; lo=0.0, hi=1.0e9))
     end
@@ -276,12 +305,13 @@ NaN (downstream driver averaging tolerates it). Returns a chronologically sorted
 columns: time_tag, bx_gsm, by_gsm, bz_gsm, bt.
 """
 function fetch_swpc_mag(; url::String=SWPC_MAG_URL,
+                          utc_clock::Union{Nothing,Function}=nothing,
                           max_retries::Int=DEFAULT_SWPC_MAX_RETRIES,
                           retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
                           http_get::Function=HTTP.get,
                           fallback_url::Union{Nothing,String}=nothing)
     return _fetch_swpc_json(url;
-        decode=_swpc_mag_rows,
+        decode=_swpc_mag_rows, utc_clock=utc_clock,
         max_retries=max_retries,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
@@ -300,7 +330,7 @@ function _rtsw_field(obj,key,bounds)
     return first(bounds) <= v <= last(bounds) ? v : nothing
 end
 
-function _swpc_mag_rows(raw)
+function _swpc_mag_rows(raw; received=nothing)
     time_tag = DateTime[]; bx_gsm = Float64[]; by_gsm = Float64[]; bz_gsm = Float64[]; bt = Float64[]
     for obj in raw
         _rtsw_usable(obj) || continue
@@ -316,6 +346,7 @@ function _swpc_mag_rows(raw)
         # length. If Bt is missing, only the instrument range applies.
         StormForecaster.field_vector_ok(isfinite(bx) ? bx : 0., isfinite(by) ? by : 0.,
                                         bz, isfinite(b) ? b : Inf) || continue
+        _check_swpc_receipt(t,obj[:time_tag],received,"field")
         push!(time_tag, t); push!(bz_gsm, bz)
         push!(bx_gsm, bx); push!(by_gsm, by); push!(bt, b)
     end
@@ -341,11 +372,12 @@ geomagnetic state used to anchor the real-time forecaster, so the monitor does
 not free-run from an arbitrary Dst*=0 initial condition.
 """
 function fetch_swpc_dst(; url::String=KYOTO_DST_JSON_URL,
+                          utc_clock::Union{Nothing,Function}=nothing,
                           max_retries::Int=DEFAULT_SWPC_MAX_RETRIES,
                           retry_delay_sec::Real=DEFAULT_SWPC_RETRY_DELAY_SEC,
                           http_get::Function=HTTP.get)
     return _fetch_swpc_json(url;
-        decode=_swpc_dst_rows,
+        decode=_swpc_dst_rows, utc_clock=utc_clock,
         max_retries=max_retries,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
@@ -354,7 +386,7 @@ end
 
 _dst_value(r,key,name) = get(r,key,get(r,name,nothing))
 _dst_value(r::AbstractDict{String},key,name) = get(r,name,nothing)
-function _swpc_dst_rows(raw; require_hour_starts::Bool=false)
+function _swpc_dst_rows(raw; require_hour_starts::Bool=false, received=nothing)
     # The Kyoto Dst product is served as an array of OBJECTS with ISO-8601 timestamps,
     #   [{"time_tag":"2026-06-14T05:00:00","dst":-15}, ...],
     # NOT the header + array-of-arrays format the plasma/mag feeds use. Parse the object
@@ -395,6 +427,7 @@ function _swpc_dst_rows(raw; require_hour_starts::Bool=false)
         t === nothing && continue
         v = _parse_swpc_float(dv)
         _usable_dst_anchor(v) || continue
+        _check_swpc_receipt(t,tt,received,"Dst")
         # A single response does not provide a revision order. A
         # conflict cannot be resolved by the order of the rows.
         h = floor(t,Hour)
@@ -626,18 +659,22 @@ by fixtures that inject coarse synthetic series).
 
 Set `propagate_l1_to_earth=true` to ballistically shift each L1 measurement to its
 expected Earth-arrival time (`t + L1_DIST_KM/V`) before hourly binning, so the
-driver bins share the time base of the OMNI2 hourly data the model was fit on and
-of the Earth-UT Kyoto Dst anchor. The operational monitor uses this; it defaults
-to `false` so callers that inject their own coarse time base (fixtures) keep raw
-L1-time binning.
+driver bins share the time base of the OMNI2 training data and the Kyoto Dst
+anchor. The field uses the nearest finite plasma speed, taking the later
+measurement in a tie. A plasma sample without a speed uses 400 km/s
+for its own transit. The operational monitor enables propagation. The default
+`false` keeps the supplied timestamps.
 
 Returns `(swd, t_hr, t_fresh, t_measured)`: `t_fresh` is the newest covered common
 sample time on the binning time base (Earth-arrival when propagated), and
 `t_measured` is the earlier raw L1 timestamp of the two products' latest eligible
 arrivals in that hour. Use it to check the age of the common measurements.
-Supply a UTC callback `utc_clock` to reject raw wind or Dst times after
-receipt. The live monitor supplies its clock. Replay may provide an
-explicit historical clock, or omit the check for pre-censored inputs.
+Supply a UTC callback `utc_clock` returning a `DateTime` to check each
+download against its own completion time. A future usable record invalidates
+that response before duplicate removal, including fractions below a millisecond.
+Supplied inputs must already be available on entry. The live monitor supplies
+its clock. Replay may provide a historical clock or omit the check for
+pre-censored inputs.
 """
 function fetch_realtime_solar_wind(; hours::Int=168,
                                     plasma::Union{Nothing,DataFrame}=nothing,
@@ -655,12 +692,18 @@ function fetch_realtime_solar_wind(; hours::Int=168,
     max_retries >= 1 || throw(ArgumentError("max_retries must be at least 1"))
     isfinite(retry_delay_sec) && retry_delay_sec >= 0 ||
         throw(ArgumentError("retry_delay_sec must be finite and nonnegative"))
+    # Supplied tables are already present when the call starts. Their
+    # cutoff cannot advance during a transfer of another product.
+    supplied = !isnothing(plasma) || !isnothing(mag) || !isnothing(dst)
+    received = supplied && !isnothing(utc_clock) ? (utc_clock()::DateTime) : nothing
     plasma_data = plasma === nothing ? fetch_swpc_plasma(;
+        utc_clock=utc_clock,
         max_retries=max_retries,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
     ) : plasma
     mag_data = mag === nothing ? fetch_swpc_mag(;
+        utc_clock=utc_clock,
         max_retries=max_retries,
         retry_delay_sec=retry_delay_sec,
         http_get=http_get,
@@ -677,10 +720,11 @@ function fetch_realtime_solar_wind(; hours::Int=168,
     mag === nothing || (mag_data = _ordered_measurements(mag_data))
     nrow(plasma_data) >= 1 || throw(ArgumentError("plasma data is empty"))
     nrow(mag_data) >= 1 || throw(ArgumentError("magnetic-field data is empty"))
-    if utc_clock !== nothing
-        received = utc_clock()::DateTime
-        last(plasma_data.time_tag) <= received || throw(ArgumentError("plasma timestamp follows receipt"))
-        last(mag_data.time_tag) <= received || throw(ArgumentError("field timestamp follows receipt"))
+    if !isnothing(received)
+        isnothing(plasma) || last(plasma_data.time_tag) <= received ||
+            throw(ArgumentError("plasma timestamp follows receipt"))
+        isnothing(mag) || last(mag_data.time_tag) <= received ||
+            throw(ArgumentError("field timestamp follows receipt"))
         if dst !== nothing
             for time in dst[1]
                 t = time isa DateTime ? time : DateTime(String(time))

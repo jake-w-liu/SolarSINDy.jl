@@ -1271,6 +1271,105 @@ using Sockets
         @test prop_fresh - raw_fresh == Millisecond(round(Int, (1.5e6 / 400 / 3600) * 3_600_000))
     end
 
+    @testset "Each raw SWPC sample must exist at its own response time" begin
+        at = DateTime(2015,3,17,9)
+        stamp(t) = Dates.format(t,dateformat"yyyy-mm-ddTHH:MM:SS")
+        p(tag,v=250) = """{"time_tag":"$tag","active":true,"overall_quality":0,"proton_speed":$v,"proton_density":5}"""
+        m(tag) = """{"time_tag":"$tag","active":true,"overall_quality":0,"bz_gsm":-6,"by_gsm":3}"""
+        times = collect(at-Hour(4):Minute(1):at)
+        plasma = p.(stamp.(times))
+        field = m.(stamp.(times))
+        rows(v) = "[" * join(v,",") * "]"
+        function poll(plas,mag;start=at,lag=Second(10),attempts=1,clock=true)
+            wall = Ref(start)
+            requests = Symbol[]
+            function response(url;kwargs...)
+                source = url==SolarSINDy.SWPC_PLASMA_URL ? :plasma : :field
+                isempty(requests) || (wall[] += lag)
+                push!(requests,source)
+                return (;status=200,body=rows(source==:plasma ? plas : mag))
+            end
+            answer=fetch_realtime_solar_wind(;http_get=response,max_retries=attempts,retry_delay_sec=0.,
+                utc_clock=clock ? ()->wall[] : nothing,propagate_l1_to_earth=true)
+            answer,requests
+        end
+        base,requests=poll(plasma,field)
+        @test requests==[:plasma,:field]
+        @test base[1].V[end]==250. && base[4]==at
+        future = [plasma[1:end-1]; p(stamp(at+Second(5)),1000)]
+        delayed,_=poll(future,field;start=at+Second(5))
+        @test delayed[1].V[end] > 250.
+        @test_throws "timestamp follows receipt" poll(future,field)
+        @test_throws "timestamp follows receipt" poll([plasma; p(stamp(at+Second(1)))],field)
+        @test_throws "timestamp follows receipt" poll([plasma[1:end-1]; p(stamp(at)*".000001Z")],field;lag=Second(0))
+        @test_throws "timestamp follows receipt" poll(plasma,[field; m(stamp(at+Second(10))*".0000001Z")])
+        exact,_=poll(plasma,[field[1:end-1]; m(stamp(at+Second(10))*".0000000Z")])
+        @test exact[1].V==base[1].V
+        retry,sequence=poll(future,field;attempts=2)
+        @test sequence==[:plasma,:plasma,:field]
+        @test retry[1].V==delayed[1].V
+        prior,_=poll(future,field;clock=false)
+        @test prior[1].V==delayed[1].V
+        badtag=p(stamp(at+Second(15)))
+        rejected=replace(badtag,"\"overall_quality\":0"=>"\"overall_quality\":1")
+        valid,_=poll([plasma;rejected],field)
+        @test valid[1].V==base[1].V
+    end
+
+    @testset "Receipt boundaries before collapsing rows or combining feeds" begin
+        t=DateTime(2016,2,29,23,59,59,123)
+        raw(tag) = """[{"time_tag":"2016-02-29T23:00:00Z","dst":-51},
+                       {"time_tag":"2016-02-29T23:59:59.$(tag)Z","dst":-51}]"""
+        page(tag) = (url;kwargs...)->(;status=200,body=raw(tag))
+        good = fetch_swpc_dst(;http_get=page("1230000"),utc_clock=()->t,max_retries=1)
+        @test good==([floor(t,Hour)],[-51.])
+        @test_throws "timestamp follows receipt" fetch_swpc_dst(;http_get=page("12300001"),utc_clock=()->t,max_retries=1)
+        @test_throws "timestamp follows receipt" fetch_swpc_dst(;http_get=page("124"),utc_clock=()->t,max_retries=1)
+        @test fetch_swpc_dst(;http_get=page("12301"),max_retries=1)==good
+        @test fetch_swpc_dst(;http_get=page("12301"),utc_clock=()->t+Millisecond(1),max_retries=1)==good
+        @test_throws InterruptException fetch_swpc_dst(;http_get=page("123"),utc_clock=()->throw(InterruptException()))
+        # Supplied values predate any network transfer in the same call.
+        before=DateTime(2016,2,29,23)
+        times=collect(before-Hour(4):Minute(1):before)
+        plasma=DataFrame(time_tag=[times[1:end-1];before+Millisecond(1)],speed=fill(400.,length(times)),density=ones(length(times)))
+        b="""[{"time_tag":"2016-02-29T19:00:00Z","active":true,"bz_gsm":-6},
+              {"time_tag":"2016-02-29T23:00:00Z","active":true,"bz_gsm":-5}]"""
+        wall=Ref(before)
+        function readmag(url;kwargs...)
+            wall[]+=Second(2)
+            (;status=200,body=b)
+        end
+        @test_throws "timestamp follows receipt" fetch_realtime_solar_wind(;plasma,http_get=readmag,
+            utc_clock=()->wall[],max_retries=1,min_hourly_samples=1)
+    end
+
+    @testset "A missing speed row cannot change the field transit" begin
+        t=DateTime(2018,1,31,23)
+        times=collect(t:Minute(1):t+Hour(4))
+        valid=trues(length(times))
+        valid[21:40].=false
+        wind=DataFrame(time_tag=times,speed=ifelse.(valid,250.,NaN),density=ifelse.(valid,5.,NaN))
+        field=DataFrame(time_tag=times,by_gsm=ones(length(times)),bz_gsm=ifelse.(valid,-2.,-120.))
+        _,arrival=SolarSINDy._l1_earth_arrival_times(wind,field)
+        @test count(!=(Minute(100)),arrival.-times)==0
+        run(p)=fetch_realtime_solar_wind(;plasma=p,mag=field,propagate_l1_to_earth=true)
+        withgap=run(wind)
+        sparse=run(wind[valid,:])
+        @test withgap[2:end]==sparse[2:end]
+        @test withgap[1].Bz==sparse[1].Bz
+        @test withgap[1].Bz[findfirst(==(t+Hour(2)),withgap[2])]≈(-120*20-2*40)/60
+        @test sparse[1].Bz[findfirst(==(t+Hour(2)),sparse[2])]≈(-120*20-2*40)/60
+        # Exact ties retain the later valid observation as in the ordered data path.
+        tiny=DataFrame(time_tag=t.+Minute.([0,5,10]),speed=[600.,NaN,250.])
+        probes=DataFrame(time_tag=t.+Minute.([0,4,5,6,15]))
+        p,q=SolarSINDy._l1_earth_arrival_times(tiny,probes)
+        @test q==probes.time_tag.+Millisecond.(SolarSINDy._l1_transit_ms.([600.,600.,250.,250.,250.]))
+        @test p[2]==tiny.time_tag[2]+Millisecond(SolarSINDy._l1_transit_ms(400.))
+        tiny.speed.=[-Inf,NaN,Inf]
+        _,nominal=SolarSINDy._l1_earth_arrival_times(tiny,probes)
+        @test nominal==probes.time_tag.+Millisecond(SolarSINDy._l1_transit_ms(400.))
+    end
+
     @testset "The live clock precedes propagation" begin
         # A future fast parcel can propagate inside a complete Earth
         # hour. It must not contaminate the drivers or the cached Dst.

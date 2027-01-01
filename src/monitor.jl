@@ -48,7 +48,8 @@ function _monitor_wind(fetch,clock)
 end
 
 function _monitor_dst(previous,fetch,clock)
-    next = _refresh_dst_feed(previous,fetch)
+    source = fetch === fetch_swpc_dst ? ()->fetch_swpc_dst(;utc_clock=clock) : fetch
+    next = _refresh_dst_feed(previous,source)
     if next !== nothing && !isempty(next[1])
         maximum(next[1]) <= clock() || throw(ArgumentError("Dst timestamp follows receipt"))
     end
