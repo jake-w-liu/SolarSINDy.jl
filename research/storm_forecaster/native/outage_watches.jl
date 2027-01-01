@@ -74,9 +74,14 @@ end
 function outage_watches(d; io=stdout)
     require_outage_assessment(d)
     d.mode in (:default,:recovery) || error("outage watches require default or recovery mode")
-    length(d.error_sd)==length(d.issue) || error("misaligned outage uncertainties")
-    original = outage_check(d;io,all_leads=true)
+    d.error_sd isa AbstractVector && axes(d.error_sd)==axes(d.issue) ||
+        error("misaligned outage uncertainties")
+    # A late failure while reconstructing a distribution or determining
+    # availability must not leave an apparently complete strict score.
+    scores = IOBuffer()
+    original = outage_check(d;io=scores,all_leads=true)
     table = outage_watch_table(d,findall(!iszero,d.kind))
+    write(io,take!(scores))
     println(io,"Crossings in any of the seven hours after issue")
     for kind in 0:length(LOSS_NAMES)
         label = kind==0 ? "all outages" : LOSS_NAMES[kind]

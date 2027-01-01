@@ -513,12 +513,62 @@ function comparison_rows(d, indices, h, cell)
     end
 end
 
-"Score the six study leads by default, or every hourly service forecast with all_leads=true."
+# Ordinary rows and simulated interruptions can share a clock. Repeating
+# one scenario at one clock would instead give that observation extra weight.
+function check_outage_keys(issue,kind)
+    issue isa AbstractVector && kind isa AbstractVector && axes(issue)==axes(kind) ||
+        error("misaligned outage keys")
+    seen = Set{Tuple{Int,Int}}()
+    for i in eachindex(issue)
+        t, k = issue[i], kind[i]
+        t isa Integer && 60<=t<=typemax(Int) && t%5==0 ||
+            error("expected aligned five-minute outage issues")
+        k isa Integer && !(k isa Bool) && 0<=k<=length(LOSS_NAMES) ||
+            error("invalid outage type")
+        key = (Int(t),Int(k))
+        key in seen && error("duplicate outage row at minute $t for type $k")
+        push!(seen,key)
+    end
+    return nothing
+end
+
+joint_age_label(label) = startswith(label,"storm level silent through ") ||
+                         startswith(label,"all data silent through ")
+
+# Clock diagnostics replace only the age split of the joint ground
+# interruptions. They must retain the original parents and other controls.
+function checked_outage_groups(d,supplement)
+    groups = outage_groups(d)
+    isnothing(supplement) && return groups
+    supplement isa AbstractDict || error("invalid supplementary outage groups")
+    for (label,rows) in supplement
+        label isa AbstractString && !isempty(label) && rows isa AbstractVector &&
+            all(i->i isa Integer && !(i isa Bool) && 1<=i<=length(d.issue),rows) ||
+            error("misaligned supplementary outage group")
+        allunique(rows) || error("duplicate outage index in group $label")
+    end
+    for (label,rows) in groups
+        joint_age_label(label) && continue
+        haskey(supplement,label) && issetequal(rows,supplement[label]) ||
+            error("changed outage group $label")
+    end
+    joint = Int[]
+    for (label,rows) in supplement
+        haskey(groups,label) && !joint_age_label(label) && continue
+        !isempty(rows) && !(label in LOSS_NAMES || startswith(label,"quarter")) ||
+            error("invalid additional outage group $label")
+        append!(joint,rows)
+    end
+    sort!(joint)==findall(==(6),d.kind) || error("incomplete or repeated joint outage split")
+    return supplement
+end
+
 # Direct callers can retain a replay after assessment is put on hold.
 # Inspect every issue. A fractional last lead can use the next clock hour.
 require_outage_assessment(d) =
     require_assessment(maximum(last_target_hour,d.issue;init=-1))
 
+"Score the six study leads by default, or every hourly service forecast with all_leads=true."
 function outage_check(d; io=stdout, all_leads::Bool=false)
     return score_outage_groups(d,nothing;io,all_leads)
 end
@@ -527,7 +577,9 @@ function score_outage_groups(d,supplement;io=stdout,all_leads::Bool=false)
     require_outage_assessment(d)
     leads = all_leads ? (1:SF.FORECAST_HOURS) : LEADS
     nrows = length(d.issue)
-    all(x->length(x)==nrows,(d.kind,d.ages,d.arrived,d.level,d.last_level)) &&
+    check_outage_keys(d.issue,d.kind)
+    d.view isa Integer && !(d.view isa Bool) && d.view in (0,1) || error("invalid outage view")
+    all(x->x isa AbstractVector && axes(x)==axes(d.issue),(d.ages,d.arrived,d.level,d.last_level)) &&
         size(d.point)==(8,nrows) && size(d.y)==(7,nrows) && size(d.refs)==(7,4,nrows) &&
         size(d.q)==(7,8,nrows) || error("misaligned outage rows")
     all(x->all(isfinite,x),(d.level,d.last_level,d.refs,d.point,d.q)) &&
@@ -535,9 +587,9 @@ function score_outage_groups(d,supplement;io=stdout,all_leads::Bool=false)
     for j in 1:nrows, h in 1:8, k in 1:6
         d.q[k,h,j]<d.q[k+1,h,j] || error("unordered outage quantiles")
     end
+    groups = checked_outage_groups(d,supplement)
     all_leads && println(io,"Outage checks for all ",SF.FORECAST_HOURS," service hours")
     stability = Dict(:single=>0,:reverses=>0,:persists=>0)
-    groups = isnothing(supplement) ? outage_groups(d) : supplement
     small = large = small_lost = large_lost = coverage = missing = quarters = 0
     allnames = union(keys(groups),LOSS_NAMES,["quarter $k" for k in 1:4])
     for name in sort!(collect(allnames))

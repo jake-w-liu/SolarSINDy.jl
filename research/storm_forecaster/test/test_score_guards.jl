@@ -139,3 +139,63 @@ end
     @test isnothing(R.watch_rates(d;io))
     @test take!(io)==before
 end
+
+@testset "An outage comparison gives each scenario one vote per issue" begin
+    kind = [zeros(Int,40);1:7;1]
+    n = length(kind)
+    issue = 60 .* (1:n) .+ [repeat([5,15,30,45];inner=10);zeros(Int,8)]
+    arrived = copy(issue)
+    arrived[45] -= 60
+    q = repeat(reshape(-3.:3.,7,1,1),1,8,n)
+    q[:,:,1:10:40] .+= 3
+    d = (;view=1,mode=:default,issue,kind,arrived,ages=fill((5,5,5,5),n),
+          level=zeros(n),point=zeros(8,n),last_level=ones(n),refs=ones(7,4,n),
+          y=zeros(7,n),q,tail=1.,error_sd=zeros(n))
+    function subset(i)
+        (;d...,issue=d.issue[i],kind=d.kind[i],arrived=d.arrived[i],ages=d.ages[i],
+          level=d.level[i],last_level=d.last_level[i],point=d.point[:,i],
+          refs=d.refs[:,:,i],q=d.q[:,:,i],y=d.y[:,i],error_sd=d.error_sd[i])
+    end
+    service(s;io=devnull) = R.outage_check(s;io,all_leads=true)
+    # An ordinary row and an interruption can share the same timestamp.
+    issue[41] = arrived[41] = issue[1]
+    @test service(d).passed
+    @test service(subset(n:-1:1)).passed
+
+    # The two errors 1.6 and 0 lose to a reference RMSE of 1.
+    # Counting the zero twice would make that same comparison pass.
+    d.point[1,41] = 1.6
+    @test !service(d).passed
+    repeated = subset([1:n;n])
+    io = IOBuffer()
+    for report in (service,R.outage_check,R.outage_warnings,R.outage_watches,R.service_counts)
+        @test_throws "duplicate outage" report(repeated;io)
+        @test position(io)==0
+    end
+    @test_throws "misaligned" service(merge(d,(;issue=reshape(issue,1,:))))
+    @test_throws "outage" service(merge(d,(;view=true)))
+    @test_throws "outage" service(merge(d,(;issue=[0;issue[2:end]])))
+    @test_throws "outage" service(merge(d,(;kind=Float64.(kind))))
+
+    g = R.outage_groups(d)
+    @test !R.score_outage_groups(d,g;io=devnull).passed
+    label = R.LOSS_NAMES[1]
+    for (k,rows) in ((label,[41,n,n]),(label,[n+1]),(label,[n]),("quarter 1",[2,3]))
+        changed = copy(g)
+        changed[k] = rows
+        @test_throws "outage" R.score_outage_groups(d,changed;io)
+        @test position(io)==0
+    end
+    for (k,rows) in (("unassigned",[n]),("second assignment",[46]))
+        @test_throws "joint outage" R.score_outage_groups(d,merge(g,Dict(k=>rows));io)
+        @test position(io)==0
+    end
+    for sd in (-0.5,Inf)
+        @test_throws "uncertainty" R.outage_watches(merge(d,(;error_sd=[zeros(n-1);sd]));io)
+        @test position(io)==0
+    end
+    for tail in (-1.,NaN)
+        @test_throws "tail" R.outage_watches(merge(d,(;tail));io)
+        @test position(io)==0
+    end
+end

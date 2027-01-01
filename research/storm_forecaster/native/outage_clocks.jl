@@ -54,8 +54,7 @@ function interruption_groups(d,rows)
     end
     # Keep every other group and the parent group for these rows.
     for (label,indices) in original
-        (startswith(label,"storm level silent through ") ||
-         startswith(label,"all data silent through ")) && continue
+        joint_age_label(label) && continue
         byage[label] = bydelay[label] = indices
     end
     return (;comparison,byage,bydelay)
@@ -74,15 +73,13 @@ function available_at_issue(ages, level_error)
 end
 
 function service_counts(d;io=stdout)
-    n = length(d.issue)
-    n == length(d.ages) == length(d.kind) == length(d.error_sd) &&
-        all(t->t isa Integer && t>=0 && t%5==0,d.issue) ||
+    check_outage_keys(d.issue,d.kind)
+    all(x -> x isa AbstractVector && axes(x)==axes(d.issue),(d.ages,d.error_sd)) ||
         error("expected aligned five-minute replay rows")
     total = zeros(Int,length(LOSS_NAMES)+1)
     withheld = zero(total)
     for i in eachindex(d.issue)
         k = d.kind[i]
-        k isa Integer && 0 <= k <= length(LOSS_NAMES) || error("invalid outage type")
         group = Int(k)+1
         total[group] += 1
         withheld[group] += !available_at_issue(d.ages[i],d.error_sd[i])
@@ -97,16 +94,19 @@ end
 function outage_clocks(d;io=stdout,all_leads=false)
     require_outage_assessment(d)
     summary = interruption_groups(d,table_rows())
+    # Commit the three comparisons together after checking availability.
+    out = IOBuffer()
     a = summary.comparison
-    println(io,"Ground cutoff only, wind current or delayed ",(a[1,1],a[1,2]))
-    println(io,"All feeds cut off, wind current or delayed ",(a[2,1],a[2,2]))
-    println(io,"Original groups by ground age and gaps in measured wind")
-    original = outage_check(d;io,all_leads)
-    println(io,"Supplementary groups by assigned cutoff and ground age")
-    byage = score_outage_groups(d,summary.byage;io,all_leads)
-    println(io,"Supplementary groups by assigned cutoff and imposed delay")
-    bydelay = score_outage_groups(d,summary.bydelay;io,all_leads)
-    availability = service_counts(d;io)
+    println(out,"Ground cutoff only, wind current or delayed ",(a[1,1],a[1,2]))
+    println(out,"All feeds cut off, wind current or delayed ",(a[2,1],a[2,2]))
+    println(out,"Original groups by ground age and gaps in measured wind")
+    original = outage_check(d;io=out,all_leads)
+    println(out,"Supplementary groups by assigned cutoff and ground age")
+    byage = score_outage_groups(d,summary.byage;io=out,all_leads)
+    println(out,"Supplementary groups by assigned cutoff and imposed delay")
+    bydelay = score_outage_groups(d,summary.bydelay;io=out,all_leads)
+    availability = service_counts(d;io=out)
+    write(io,take!(out))
     return (;original,byage,bydelay,summary.comparison,availability,
              passed=original.passed && byage.passed && bydelay.passed)
 end
