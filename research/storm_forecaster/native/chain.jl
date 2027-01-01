@@ -52,7 +52,7 @@ function chain_inputs(dir;hours=FIRST_TEST_HOUR)
     policy["STORM_ARCHIVE_AXIS"] = string(archive_choice())
     policy["STORM_TREE_ENGINE"] = string(engine)
     policy["hourly_curve"] = "midpoints"
-    StationReceipt.harmonic() && (policy["STORM_STATION_MODE"] = "harmonic")
+    StationReceipt.harmonic() && (policy["STORM_STATION_MODE"] = StationReceipt.mode())
     training = Dict("files"=>hashes, "policy"=>policy, "julia"=>string(VERSION))
     StationReceipt.verify(training,REALTIME_STORE,SHOWN_STORE,table(),STORE)
     return training

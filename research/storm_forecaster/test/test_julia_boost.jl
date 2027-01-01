@@ -120,6 +120,55 @@ end
     @test J.pinball!(pairs,3,.5,5.)==Float64((q(.3)-q(.1)-q(.2))/10)
 end
 
+@testset "Nonfinite residuals rejected before selection" begin
+    for x in (NaN,Inf,-Inf)
+        for j=1:3
+            p=[(-1.,1.),(0.,1.),(2.,1.)]
+            p[j]=(x,1.)
+            before = copy(p)
+            @test_throws ArgumentError J.pinball!(p,3,.5,0.)
+            @test isequal(before,p)
+            @test_throws ArgumentError J.pinball!(copy(p),3,.05,5.)
+        end
+    end
+    @test J.pinball!([(1.,1.),(NaN,0.)],1,.5,0.)==1.
+end
+
+# Independent sorted subgradient scan. The target weights and the
+# penalty are integers. Compute intersection points as rationals.
+function exact_leaf(values,weights,prob,penalty)
+    p = rationalize(Int,prob;tol=eps(prob)/2)
+    target = p*sum(weights)
+    seen = 0
+    for i in sortperm(values)
+        x = values[i]
+        if penalty>0
+            in_gap = (target-seen)/penalty
+            in_gap<=x && return Float64(in_gap)
+        end
+        seen+=weights[i]
+        seen+penalty*x>=target && return Float64(x)
+    end
+    return Float64((target-seen)/penalty)
+end
+
+@testset "Large integer-weight leaves, ties and unfavourable ordering" begin
+    rng = Xoshiro(7324)
+    n = 4097
+    ascending = collect(-2048:2048)
+    # The middle element can be extreme even in a nearly monotone sample.
+    triangle = vcat(0:2048,2047:-1:0)
+    for sample in (ascending,reverse(ascending),triangle,shuffle(rng,ascending),mod.(ascending,17).-8)
+        weights = rand(rng,(1,4),n)
+        pairs = collect(zip(Float64.(sample),Float64.(weights)))
+        for p in (.01,.05,.25,.5,.75,.95,.99), penalty in (0,5)
+            actual = J.pinball!(copy(pairs),n,p,Float64(penalty))
+            expected = exact_leaf(sample,weights,p,penalty)
+            @test isapprox(actual,expected;atol=5e-13,rtol=2eps())
+        end
+    end
+end
+
 # Independent scan over all representable candidate partitions. Compare
 # the sum of squares, including the regularization of both leaf values.
 function check_stump(x,y,w,min_leaf,penalty)

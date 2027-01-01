@@ -246,12 +246,15 @@ function pinball!(pairs::Vector{Tuple{Float64,Float64}}, n, alpha, penalty)
     0 < alpha < 1 && 0 <= penalty < Inf || throw(ArgumentError("invalid pinball parameters"))
     weight,lightest = 0.,Inf
     fractional = false
+    finite_residuals = true
     @inbounds for j in 1:n
+        finite_residuals &= isfinite(pairs[j][1])
         w = pairs[j][2]
         weight += w
         lightest = min(lightest,w)
         fractional |= !isinteger(w)
     end
+    finite_residuals || throw(ArgumentError("invalid pinball residuals"))
     lightest > 0 && isfinite(weight) || throw(ArgumentError("invalid pinball weights"))
     unit = eps(weight)
     # Even when every weight is exact, alpha*weight can round to the
@@ -271,7 +274,10 @@ function pinball!(pairs::Vector{Tuple{Float64,Float64}}, n, alpha, penalty)
     first,last = 1,n
     offset = 0.
     low,high = -Inf,Inf
-    budget = 2n
+    # Integer masses below the limit above add exactly in any order.
+    # Allow five passes before sorting to avoid sorting a large remainder
+    # on routine median fits. Preserve the fractional summation order.
+    budget = fractional ? 2n : 5n
     while first <= last
         # A deterministic fallback bounds work even for hostile ordering.
         budget -= last-first+1

@@ -194,6 +194,24 @@ path = joinpath(real,C.RECORD)
             @test_throws ErrorException C.check(real,display)
             save(merge(receipt,Dict("embargo_hours"=>0)))
             @test_throws ErrorException C.check(real,display)
+            for (key,bad) in (("version",true),("version",1.0),("first_hour",S.FIRST+1176.5),
+                              ("training_hours",1024.5),("training_sd_nt",false),
+                              ("coefficients",fill(true,40)),
+                              ("delays_minutes",collect(Float64,S.LAGS)))
+                save(merge(receipt,Dict(key=>bad)))
+                @test_throws ErrorException C.check(real,display)
+            end
+            secular = merge(receipt,Dict("version"=>2,"mode"=>"station_secular"))
+            save(receipt)
+            withenv("STORM_STATION_MODE"=>"secular") do
+                @test_throws ErrorException C.check(real,display)
+                save(secular)
+                @test C.check(real,display).hash==C.digest(path)
+                save(merge(secular,Dict("version"=>1)))
+                @test_throws ErrorException C.check(real,display)
+            end
+            save(secular)
+            @test_throws ErrorException C.check(real,display)
             save(receipt)
             files[path]=C.digest(path)
             record = C.check(real,display)
@@ -225,6 +243,24 @@ path = joinpath(real,C.RECORD)
             end
             policy = Dict("STORM_STATION_MODE"=>"harmonic")
             verify(p,f) = C.verify(Dict("files"=>f,"policy"=>p),real,display,table,archive)
+            @test isnothing(verify(policy,files))
+            withenv("STORM_STATION_MODE"=>"secular") do
+                save(secular)
+                second = copy(files)
+                second[path] = C.digest(path)
+                new_policy = Dict("STORM_STATION_MODE"=>"secular")
+                @test_throws "wrong station mode" verify(policy,second)
+                @test_throws "rebuild the targets" verify(new_policy,second)
+                updated = C.target_marker(real,display,table,y,archive)
+                target_record = joinpath(table,C.TARGET)
+                prior = read(target_record)
+                write(target_record,last(only(updated)))
+                second[target_record]=C.digest(target_record)
+                @test isnothing(verify(new_policy,second))
+                @test_throws ErrorException verify(new_policy,files)
+                write(target_record,prior)
+                save(receipt)
+            end
             @test isnothing(verify(policy,files))
             @test_throws ErrorException verify(Dict(),files)
             @test_throws ErrorException verify(policy,merge(files,Dict("other/"*C.RECORD=>files[path])))
@@ -263,6 +299,82 @@ withenv("STORM_STATION_MODE"=>"dstnow") do
 @test isnothing(C.verify(Dict("files"=>Dict()),tmp,tmp,tmp,tmp))
         end
     end
+end
+
+# On a ramp all days tie in activity. The earliest seven dates in each
+# rotation have median equal to their mean. Their fitted trend is exact.
+function linear_sites(slope,days=86)
+    full = Float32[30000+100s+slope*cld(b,288) for s in 1:7, b in 1:288days]
+    return S.Bins(full,copy(full),S.quiet_curve(full))
+end
+
+@testset "Causal quiet-day trend and application at UTC midnight" begin
+    for slope in (.125,-.125)
+        data = linear_sites(slope)
+        daily = S.station_days(data.full)
+        # This ramp steps at midnight. Only within-day hour pairs count.
+        @test all(iszero,daily.activity)
+        changing = Float32[30000+100s+slope*cld(b,12) for s in 1:7, b in 1:576]
+        measured = S.station_days(changing)
+        @test all(x->isapprox(x,abs(slope)*median(1 ./ collect(S.SCALE))),measured.activity)
+        @test measured.level[1,1]==30100+12.5slope
+        # A single local jump cannot determine the network activity.
+        # The outlier is on the same side of the original median as
+        # this station's projected slope, so the middle rank is unchanged.
+        changing[1,1:12] .+= 100sign(slope)
+        @test S.station_days(changing).activity[1]≈measured.activity[1]
+        # Nine good bins suffice. Eight must exclude this site's day.
+        changing[1,1:3] .= NaN32
+        @test isfinite(S.station_days(changing).level[1,1])
+        changing[1,4] = NaN32
+        @test isnan(S.station_days(changing).level[1,1])
+        @test isnan(S.quiet_trend(daily,1,82))
+        @test S.quiet_trend(daily,1,83)==30100+83slope
+        shifts = S.secular_offsets(data)
+        @test length(shifts)==86 && all(iszero,shifts[1:82])
+        # Yesterday's upper quartile is the 19th smallest of 25 days,
+        # so comes from day d-8 on a rise and d-20 on a decline.
+        want = -.5slope*(slope>0 ? 8 : 20)*median(1 ./ collect(S.SCALE))
+        @test all(x->isapprox(x,want),shifts[83:end])
+        d = S.design(data,83*24;offsets=shifts)
+        prior = S.design(data,83*24)
+        @test d.x==prior.x
+        @test isequal(d.center[1:82*24],prior.center[1:82*24])
+        @test d.center[end-23:end]≈prior.center[end-23:end].+want
+        fits = fill(S.Fit(zeros(S.DIM),1.,1000),86)
+        grid = S.index_grid(data,fits;offsets=shifts)
+        old = S.index_grid(data,fits)
+        @test isequal(grid[:,1:82*288],old[:,1:82*288])
+        first = 82*288+1
+        @test grid[:,first:first+3]≈old[:,first:first+3].+want atol=1e-5
+        @test_throws ArgumentError S.index_grid(data,fits;offsets=shifts[1:end-1])
+        @test_throws ArgumentError S.design(data,72;offsets=[0.,NaN,0.])
+        @test_throws ArgumentError S.design(data,72;offsets=[0.,6.1,0.])
+
+        # A forecast at the opening of day 83 cannot use even one bin
+        # from day 82. Poison yesterday and every subsequent observation.
+        poisoned = copy(data.full)
+        poisoned[:,81*288+1:end] .= NaN32
+        changed = S.Bins(poisoned,poisoned,S.quiet_curve(poisoned))
+        @test S.secular_offsets(changed)[1:83]==shifts[1:83]
+    end
+
+    data = linear_sites(.125)
+    observed = copy(data.full)
+    observed[5:end,:] .= NaN32
+    few = S.Bins(observed,observed,S.quiet_curve(observed))
+    @test !iszero(S.secular_offsets(few)[83])
+    observed[4,:] .= NaN32
+    sparse = S.Bins(observed,observed,S.quiet_curve(observed))
+    @test all(iszero,S.secular_offsets(sparse))
+    @test_throws DimensionMismatch S.station_days(observed[:,1:end-1])
+    # Clip a supported shift and ignore implausible station jumps.
+    for (step,expect) in ((20.,6.),(-20.,-6.),(70.,0.))
+        curve = data.quiet.+Float32(step)
+        @test S.secular_offsets(S.Bins(data.full,data.part,curve))[83]==expect
+    end
+    @test_throws ErrorException R.main(["--secular","s","a","d"])
+    @test_throws ErrorException R.main(["--invalid","s","a","d","o"])
 end
 
 # A legacy writer must never use the harmonic target files as if they

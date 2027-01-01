@@ -26,6 +26,8 @@ struct Bins
     quiet::Matrix{Float32}
 end
 
+include("station_baseline.jl")
+
 function station_bins!(full,part,raw)
     length(raw)==5length(full)==5length(part) || throw(DimensionMismatch())
     a = Vector{Float64}(undef,5)
@@ -148,7 +150,8 @@ function features!(w,data,b,age)
 end
 
 # The design for a completed hour uses the receipt cutoff at that hour's end.
-function design(data,n)
+function design(data,n; offsets=nothing)
+    check_offsets(offsets,cld(n,24))
     x = fill(NaN,DIM,n)
     center = fill(NaN,n)
     w = Scratch()
@@ -165,6 +168,7 @@ function design(data,n)
         end
         if count>=9
             center[h]=total/count
+            isnothing(offsets) || (center[h]+=offsets[cld(h,24)])
             a ./= count
         end
     end
@@ -219,8 +223,9 @@ end
 
 # Age 15 represents all older bins. A model change at midnight applies
 # to bins beginning that day, never retroactively to the previous day.
-function index_grid(data,fits)
+function index_grid(data,fits; offsets=nothing)
     n=size(data.full,2)
+    check_offsets(offsets,cld(n,288))
     grid = fill(NaN32,4,n)
     w=Scratch()
     for b in 1:n
@@ -229,6 +234,7 @@ function index_grid(data,fits)
         for i in 1:4
             v=features!(w,data,b,5(i-1))
             isfinite(v) || continue
+            isnothing(offsets) || (v+=offsets[cld(b,288)])
             grid[i,b]=v+dot(w.features,model.coef)
         end
     end

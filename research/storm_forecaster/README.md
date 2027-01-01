@@ -76,6 +76,39 @@ delays. The target then uses the archive scale. This changes the scoring questio
 Keep these scores separate from displayed-Dst results. No service mode or live
 calibration is changed.
 
+### Account for slow changes at the observatories
+
+For an independent sensitivity run, build another pair with the optional
+`--secular` flag. Put the received wind columns in its `realtime` directory
+as above. Select that pair and set `STORM_STATION_MODE=secular` before
+building new targets or running the fit, verification or replay.
+
+~~~sh
+julia --project=research/storm_forecaster/native --threads=1 research/storm_forecaster/station_only.jl --secular STATIONS_DEV ARCHIVE OLD_SHOWN NEW_SECULAR_PAIR
+~~~
+
+The second method estimates a slow background shift at the start of each
+UTC day. It excludes yesterday so the last minutes have time to arrive.
+For each consecutive 27-day block it takes the least active quarter of
+days. Activity is the mean absolute hourly change of the network, after
+latitude adjustment and a median across stations. The level at each site
+uses only complete days. Each block must have at least 15 eligible days.
+
+A site needs three to twelve such blocks. The slope is the median of the
+slopes between block estimates, limited to ±0.25 nT per day. Project each
+block to the forecast day and take the median. Compare that estimate with
+the daily mean of yesterday's upper-quartile curve. Drop differences of
+40 nT or more after latitude adjustment. With at least four sites, add
+half the median difference (curve minus projection) to the estimated level,
+limited to ±6 nT. Otherwise the daily adjustment is zero. The same adjustment
+enters the hourly fit and each five-minute estimate for that day.
+
+The two methods use separate directories. Both retain the original
+`_harmonic` filenames. The version and method in `station_harmonic.toml`,
+the target receipt and the training record distinguish them. The new
+option is for the station-only archive experiment through 2019. Operational
+forecasts still use their configured start method.
+
 ## Julia workflow
 
 Use Julia 1.13.5 or later in the 1.x series. Forecasting with an existing model uses the package

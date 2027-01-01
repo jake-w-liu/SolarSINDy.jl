@@ -14,13 +14,15 @@ const HOURS = 24Dates.value(Date(2020)-Date(1995))
 const STOP = 24Dates.value(Date(2014)-Date(1995))-168
 const STATIONS = ("HON","SJG","GUA","TUC","KAK","GUI","HYB")
 
-function harmonic()
+function mode()
     name = get(ENV,"STORM_STATION_MODE","dstnow")
-    name in ("dstnow","harmonic") || error("expected STORM_STATION_MODE=dstnow or harmonic")
-    name=="harmonic" && get(ENV,"STORM_ALLOW_POST2019","0")=="1" &&
+    name in ("dstnow","harmonic","secular") || error("expected STORM_STATION_MODE=dstnow, harmonic or secular")
+    name!="dstnow" && get(ENV,"STORM_ALLOW_POST2019","0")=="1" &&
         error("station sensitivity requires sealed later data")
-    return name=="harmonic"
+    return name
 end
+
+harmonic() = mode()!="dstnow"
 
 starts(active=harmonic()) = active ? suffix.(STARTS) : STARTS
 shown(active=harmonic()) = active ? suffix.(SHOWN) : SHOWN
@@ -29,12 +31,39 @@ validhash(x) = x isa String && occursin(r"\A[0-9a-f]{64}\z",x)
 regular(path) = isfile(path) && !islink(path)
 exists(folder,name) = InputStore.exists(joinpath(folder,name))
 
+# In Julia true equals 1, and integer-valued floats compare equal to
+# integer counts. Neither is a valid clock, sample count or schema version.
+valid_number(x) = x isa Real && !(x isa Bool) && isfinite(x)
+valid_integer(x) = x isa Integer && !(x isa Bool)
+
+function calibration(r,selected)
+    version,kind = selected=="secular" ? (2,"station_secular") : (1,"station_harmonic")
+    integer_keys = ("version","first_hour","training_stop_exclusive","embargo_hours","training_hours")
+    all(k->valid_integer(get(r,k,nothing)),integer_keys) || return false
+    delays = get(r,"delays_minutes",nothing)
+    weights = get(r,"coefficients",nothing)
+    stations = get(r,"station_sha256",nothing)
+    sd = get(r,"training_sd_nt",nothing)
+    return r["version"]==version && get(r,"mode",nothing)==kind &&
+        r["training_stop_exclusive"]==STOP && r["embargo_hours"]==168 &&
+        get(r,"target",nothing)=="archive_from_first_station_hour" &&
+        delays isa Vector && all(valid_integer,delays) && delays==[2,2,2,2,12,12,12] &&
+        FIRST<r["first_hour"]<STOP &&
+        720<=r["training_hours"]<=STOP-FIRST &&
+        valid_number(sd) && sd>=0 &&
+        weights isa Vector && length(weights)==40 && all(valid_number,weights) &&
+        validhash(get(r,"training_dst_sha256",nothing)) &&
+        stations isa AbstractDict && length(stations)==length(STATIONS) &&
+        all(k->validhash(get(stations,k,nothing)),STATIONS)
+end
+
 function check(real,display)
-    active = harmonic()
+    selected = mode()
+    active = selected!="dstnow"
     any(k -> exists(real,k), starts(!active)) && error("wrong station start files in $real")
     any(k -> exists(display,k), shown(!active)) && error("wrong station display files in $display")
     if !active
-        exists(real,RECORD) && error("the station sensitivity requires STORM_STATION_MODE=harmonic")
+        exists(real,RECORD) && error("the station sensitivity requires STORM_STATION_MODE=harmonic or secular")
         return nothing
     end
     foreach(InputStore.ready,(real,display))
@@ -44,18 +73,9 @@ function check(real,display)
     regular(path) && filesize(path)<=16_384 || error("missing or invalid station receipt")
     raw = read(path,String)
     r = TOML.parse(raw)
-    r["version"]==1 && r["mode"]=="station_harmonic" &&
-        r["training_stop_exclusive"]==STOP && r["embargo_hours"]==168 &&
-        r["target"]=="archive_from_first_station_hour" &&
-        r["delays_minutes"]==[2,2,2,2,12,12,12] &&
-        FIRST<r["first_hour"]<STOP &&
-        720<=r["training_hours"]<=STOP-FIRST &&
-        isfinite(r["training_sd_nt"]) && r["training_sd_nt"]>=0 &&
-        length(r["coefficients"])==40 && all(isfinite,r["coefficients"]) &&
-        validhash(r["training_dst_sha256"]) && all(k -> validhash(r["station_sha256"][k]),STATIONS) ||
-        error("invalid station calibration or receipt clock")
-    hashes = r["output_sha256"]
-    length(hashes)==6 || error("wrong number of station files")
+    calibration(r,selected) || error("invalid station calibration, mode or receipt clock")
+    hashes = get(r,"output_sha256",nothing)
+    hashes isa AbstractDict && length(hashes)==6 || error("wrong number of station files")
     for (folder,group) in ((real,starts(true)),(display,shown(true))), name in group
         file = joinpath(folder,name)
         regular(file) && digest(file)==get(hashes,name,nothing) ||
@@ -116,7 +136,7 @@ end
 function verify(training,real,display,table,archive)
     active = harmonic()
     recorded = get(get(training,"policy",Dict()),"STORM_STATION_MODE","dstnow")
-    recorded==(active ? "harmonic" : "dstnow") || error("wrong station mode for this run")
+    recorded==mode() || error("wrong station mode for this run")
     inputs = training["files"]
     matches(name) = [v for (k,v) in inputs if last(split(k,('/','\\')))==name]
     record = check(real,display)

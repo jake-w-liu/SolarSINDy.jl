@@ -45,24 +45,25 @@ function prior_display(folder,name,first)
     return x
 end
 
-function observations(stations,archive)
+function observations(stations,archive; secular::Bool=false)
     digests = Dict{String,String}()
     data = S.read_bins(stations;digests)
     y = S.training_labels(archive)
-    design = S.design(data,S.LABELS)
+    offsets = secular ? S.secular_offsets(data) : nothing
+    design = S.design(data,S.LABELS;offsets)
     fits = S.plans(design,y,S.NHOURS÷24)
     isnothing(last(fits)) && error("not enough training labels or station coverage")
-    return (;grid=S.index_grid(data,fits),fits,digests,labels=digest_array(y))
+    return (;grid=S.index_grid(data,fits;offsets),fits,digests,labels=digest_array(y))
 end
 
-function build(stations,archive,display,out)
+function build(stations,archive,display,out; secular::Bool=false)
     allow_post2019() && error("station sensitivity requires sealed later data")
     all(isdir,(stations,archive,display)) || error("expected station, archive and display folders")
     foreach(InputStore.ready,(stations,archive,display))
     InputStore.exists(out) && error("use a new station output folder")
     sizes = [filesize(joinpath(display,name)) for name in StationReceipt.SHOWN]
     sizes[1]==sizes[2] && sizes[1]%8==0 || error("unequal or partial display inputs")
-    obs = observations(stations,archive)
+    obs = observations(stations,archive;secular)
     rows = [r for r in table_rows() if r.estimate>0]
     e = starts(obs.grid,obs.fits,rows)
     first_index = findfirst(isfinite,@view e.hourly[13,:])
@@ -84,6 +85,10 @@ function build(stations,archive,display,out)
                    "delays_minutes"=>collect(S.LAGS),"station_sha256"=>obs.digests,
                    "training_dst_sha256"=>obs.labels,
                    "output_sha256"=>Dict(k=>digest_array(v) for (k,v) in entries))
+    if secular
+        receipt["mode"] = "station_secular"
+        receipt["version"] = 2
+    end
     io = IOBuffer()
     TOML.print(io,receipt;sorted=true)
     record = String(take!(io))
@@ -98,8 +103,11 @@ function build(stations,archive,display,out)
 end
 
 function main(args)
-    length(args)==4 || error("use station_only.jl STATIONS_DEV ARCHIVE OLD_DISPLAY NEW_FOLDER")
-    return build(args...)
+    secular = !isempty(args) && first(args)=="--secular"
+    paths = secular ? args[2:end] : args
+    length(paths)==4 && !any(startswith("--"),paths) ||
+        error("use station_only.jl [--secular] STATIONS_DEV ARCHIVE OLD_DISPLAY NEW_FOLDER")
+    return build(paths...;secular)
 end
 end
 
