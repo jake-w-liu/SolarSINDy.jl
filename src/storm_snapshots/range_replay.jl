@@ -62,6 +62,7 @@ function verified_feedback(replay::RangeReplay)
 end
 
 function RangeReplay(config::SnapshotModel; quiet_bias::Bool=false)
+    verify_model(config)
     if quiet_bias && (isempty(config.model.quantiles) || isempty(config.model.corrections))
         throw(ArgumentError("quiet feedback requires a fitted model"))
     end

@@ -13,6 +13,7 @@ struct Snapshot
     ace_rotation::Union{Nothing,Rotation}
     accepted::Int
     skipped::Int
+    content_sha256::String
 end
 
 function source_of(names, ids, k)
@@ -56,6 +57,7 @@ end
 function assemble_snapshot(config,request,origin,issue,store,previous,wind_cache)
     n = minutes(issue,origin)
     known = S.known_at(n)
+    verify_stations(config)
     now, status, refused = station_start(config,column(request,:stations; optional=true),origin,issue,store)
     index, dst, estimated, ordered = ground_history(config,store,origin,issue,known,now,previous; refused)
     pages = column(request,:wind; optional=true)
@@ -79,7 +81,8 @@ function assemble_snapshot(config,request,origin,issue,store,previous,wind_cache
     orbit = field in ("ACE","multiple") && "ACE" in w.names ? rotation(track,origin,k.field) : nothing
     return Snapshot(history,n,limits,now,level,active,config.parameters_sha256,status,
         field,source_of(w.names,w.plasma_from,k.plasma),
-        source_of(w.names,w.density_from,k.plasma),orbit,counts.accepted,counts.skipped)
+        source_of(w.names,w.density_from,k.plasma),orbit,counts.accepted,counts.skipped,
+        cache_digest(history))
 end
 
 # Fix the field types even when a sensor goes offline. This avoids
@@ -148,6 +151,8 @@ forecast_snapshot(config::SnapshotModel, s::Snapshot) = predict_snapshot(config,
 
 function predict_snapshot(config::SnapshotModel, s::Snapshot, widths, quiet=nothing)
     config.parameters_sha256 == s.parameters_sha256 || throw(ArgumentError("station parameters changed"))
+    verify_snapshot(s)
+    verify_model(config)
     model = config.model
     issued = s.history.origin + Minute(s.minute)
     f = S.forecast_if_current(model,s.history,s.minute; known=s.known, widths, quiet,

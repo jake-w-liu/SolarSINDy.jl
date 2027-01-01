@@ -42,6 +42,12 @@ struct StationStart
     bins::Vector{Float64}
     stations::Vector{String}
     parameters_sha256::String
+    content_sha256::String
+    function StationStart(received,hour,value,sd,bins,stations,digest)
+        data = convert(Vector{Float64},bins)
+        names = convert(Vector{String},stations)
+        new(received,hour,value,sd,data,names,digest,cache_digest(data,names))
+    end
 end
 
 function station_start(config, pages, origin, issue, store)
@@ -49,7 +55,11 @@ function station_start(config, pages, origin, issue, store)
     isnothing(par) && return nothing, "disabled", ()
     observations, dst4 = station_pages(pages, origin, issue, par)
     isempty(observations) && return nothing, "no stations", ()
-    estimate, refused = D.checked_nowcast(par, issue, origin, observations, store; dst4)
+    # Regression caches hold mutable weights. Isolate each request,
+    # sharing only the checked coefficients across requests.
+    local_par = D.Parameters(par.stations,par.core,par.glat,par.lon,par.scalar,
+                             par.array,Dict{Any,Any}(),ReentrantLock())
+    estimate, refused = D.checked_nowcast(local_par, issue, origin, observations, store; dst4)
     estimate.status == "ok" || return nothing, estimate.status, refused
     level, sd = estimate.last.value, estimate.last.sd
     isfinite(level) && S.VALID_RANGE[end][1] <= level <= S.VALID_RANGE[end][2] &&
@@ -105,6 +115,7 @@ function ground_history(config, store, origin, issue, known, start, previous; re
     function accept(x)
         x isa StationStart || throw(ArgumentError("expected a station estimate"))
         origin <= x.hour && x.received <= issue || return
+        verify_start(x)
         x.parameters_sha256 == config.parameters_sha256 || throw(ArgumentError("station parameters changed"))
         floor(x.received,Minute(S.STEP_MINUTES)) == x.received &&
             floor(x.received,Hour) - Hour(1) == x.hour &&

@@ -158,6 +158,11 @@ positions received after its boundary. An overlapping receipt is an error. Revis
 measurements remain valid and cause a fresh calculation when needed.
 One cache can serve several independent callers. Rebuild it at the next
 UTC day boundary. Treat the model, snapshots and cache as read-only.
+When issuing a forecast, Julia checks these arrays against their contents
+at load or preparation time. Reload a changed model and prepare new inputs
+from the original observations if a check fails. Each station estimate uses
+a private cache of regression weights. Do not edit shared arrays while
+another task is preparing or issuing a forecast.
 
 ## Capture and replay NOAA responses
 

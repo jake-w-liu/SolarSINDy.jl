@@ -31,6 +31,12 @@ struct SnapshotModel
     parameters::Union{Nothing,D.Parameters}
     model_sha256::Union{Nothing,String}
     parameters_sha256::Union{Nothing,String}
+    model_content::String
+    station_content::Union{Nothing,String}
+    function SnapshotModel(model,parameters,model_sha256,parameters_sha256)
+        new(model,parameters,model_sha256,parameters_sha256,
+            model_digest(model),station_digest(parameters))
+    end
 end
 
 """

@@ -16,20 +16,21 @@ function cache_part!(ctx,s::String)
     SHA.update!(ctx.state,codeunits(s))
 end
 
-function cache_part!(ctx,x::Vector{T}) where {T<:Union{Int,Int64,Float64,Bool}}
-    cache_part!(ctx,length(x))
-    SHA.update!(ctx.state,reinterpret(UInt8,x))
+function cache_part!(ctx,x::Array{T}) where {T<:Union{Int,Int32,Int64,Float32,Float64,Bool}}
+    cache_part!(ctx,size(x))
+    SHA.update!(ctx.state,reinterpret(UInt8,vec(x)))
 end
 
-function cache_part!(ctx,x::Vector)
-    cache_part!(ctx,length(x))
+function cache_part!(ctx,x::Array)
+    cache_part!(ctx,size(x))
     for value in x
         cache_part!(ctx,value)
     end
 end
 
 function cache_part!(ctx,x::Union{NamedTuple,Tuple,S.SensorRecords,S.SnapshotSensor,
-                                 S.SensorChecks,Position,DailyCounts})
+                                 S.SensorChecks,Position,DailyCounts,S.TreeEnsemble,
+                                 S.WindSpread,S.StormHistory})
     for k in 1:fieldcount(typeof(x))
         cache_part!(ctx,getfield(x,k))
     end
@@ -126,4 +127,45 @@ function verify_receipt_cache(c::ReceiptCache)
     receipt_digest(c.dst,c.daily,c.files,c.pending)==c.content_sha256 ||
         changed_receipt_cache()
     verify_wind_cache(c.wind)
+end
+
+# Only the data can change in a wind series. Its revision counter is
+# internal bookkeeping and can advance when a value is restored.
+cache_part!(ctx,x::S.WindSeries) = cache_part!(ctx,x.data)
+cache_part!(ctx,::Nothing) = cache_part!(ctx,0)
+
+# A model's file checksums identify the original fit. Guard the arrays
+# actually used for tree traversal and the station solution separately.
+# Coefficients of the equations and the scalar fields are immutable.
+function model_digest(m)
+    cache_digest(m.wind,m.pressure,m.spread,m.corrections,m.quantiles,
+                 m.probabilities,m.widening)
+end
+
+station_digest(::Nothing) = nothing
+station_digest(p) = cache_digest(p.stations,p.core,p.glat,p.lon,p.scalar,p.array)
+
+function verify_stations(config)
+    station_digest(config.parameters)==config.station_content ||
+        throw(ArgumentError("station parameters changed in memory, reload the snapshot model"))
+end
+
+function verify_model(config)
+    verify_stations(config)
+    model_digest(config.model)==config.model_content ||
+        throw(ArgumentError("storm model changed in memory, reload the snapshot model"))
+end
+
+function verify_start(x)
+    isnothing(x) && return
+    cache_digest(x.bins,x.stations)==x.content_sha256 ||
+        throw(ArgumentError("station estimate changed in memory, rebuild the station history"))
+end
+
+function verify_snapshot(s)
+    cache_digest(s.history)==s.content_sha256 ||
+        throw(ArgumentError("storm snapshot changed in memory, prepare a new snapshot"))
+    verify_start(s.station)
+    verify_start(s.level_station)
+    verify_start(s.index_station)
 end

@@ -658,6 +658,20 @@ end
     # An old level may contribute to the baseline, even though its error
     # and its station names are no longer attributed to the current issue.
     @test any(isfinite,oldq.history.dst)
+    modified = deepcopy(data)
+    modified.station.bins[1] = isequal(modified.station.bins[1],-100.) ? -99. : -100.
+    @test_throws "station estimate changed" forecast_snapshot(config,modified)
+    @test_throws "station estimate changed" prepare_snapshot(config,later;previous=[modified.station])
+    # A station fit can also be used by DstNow outside this request.
+    # Its memoized regression weights must not affect a later issue.
+    spare = deepcopy(config.parameters)
+    @test any(x->x isa Matrix,values(spare.cache))
+    for x in values(spare.cache)
+        x isa Matrix && fill!(x,NaN)
+    end
+    isolated = SS.SnapshotModel(config.model,spare,config.model_sha256,config.parameters_sha256)
+    @test forecast_snapshot(isolated,packet)==forecast_snapshot(config,data)
+
     malformed = deepcopy(data.station)
     malformed.bins[end] = Inf
     @test_throws ArgumentError prepare_snapshot(config,later;previous=[malformed])
@@ -710,6 +724,7 @@ end
     end
 end
 
+include("snapshot_integrity.jl")
 include("storm_receipts.jl")
 include("receipt_replay.jl")
 include("range_replay.jl")
