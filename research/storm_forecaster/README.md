@@ -877,6 +877,56 @@ For starts at or below −100 nT, the sixth-hour mean absolute error
 rose by 0.037 and 0.017 nT, respectively. Keep this option off by
 default. These checks reuse development years.
 
+### Check a simultaneous interruption of all feeds
+
+Set `MODEL_NORM` to the model directory exported for the same chronological
+fit. The replay verifies that directory and the input stores before
+reconstructing earlier forecasts. The option works in `default` and
+`recovery` from 2014 with the assessment sealed.
+
+```sh
+julia --project="$F/native" "$F/test/check_silence_alignment.jl" norm 0 "$MODEL_NORM"
+julia --project="$F/native" "$F/test/check_silence_alignment.jl" norm 1 "$MODEL_NORM"
+julia --project="$F/native" "$F/storm.jl" outages-all norm 2014 2019 1 recovery --silence-alignment "$MODEL_NORM"
+```
+
+The check compares the default fit with and without alignment, first on
+the original interruptions and then on a second schedule. Every eleven
+hours it takes an ordinary full-hour issue as the last contact. It picks
+one unused issue between 65 and 355 minutes later, skipping received
+windows where the displayed Dst version changes. It computes all points
+before it builds the verification targets. The schedules share storms.
+The summaries retain unchanged points and report paired changes with
+27-day calendar blocks and single-week omissions. Lead zero pools
+the seven hours.
+
+For a gap of g minutes and lead h hours, compare the two trajectories
+at t = min(60h, 420 − g) minutes from issue and t + g minutes from the
+earlier contact. Interpolate means by the fraction of each hour covered.
+Let A be the earlier point minus the current one at that target and B
+the same difference for the storm equation. The point adjustment is
+
+```text
+clamp((A + B) / 4 * exp((t - 60h) / 462), -10, 10)
+```
+
+Screen for an onset using constant driving E in mV/m. Write
+F = −7.7 × 5.4 × (E − 0.5) for E > 0.5. With a 7.7-hour lifetime
+and no pressure change, the equation dD/dt = (F − D)/7.7 gives
+D₁ = F + (D − F) exp(−1/7.7) after one hour. Use D₁ only for
+this check. When the current level D has fallen since contact and
+F < D, discard positive adjustments under either condition.
+
+* D > −50 nT and D₁ ≤ −50 nT. The last contact preceded an expected onset.
+* D ≤ −50 nT and t < 60h. The target lies beyond the shared interval.
+
+This treats the remaining discrepancy after the shared interval as a
+passively decaying ring-current contribution. Use the original
+trajectories for every lead. The update preserves the hourly and
+minimum classes at −30, −50, −100, −150, −200, −250 and −300 nT.
+The [forecast guide](../../docs/src/storm-forecaster.md) gives the
+receipt and storm conditions.
+
 ### Check the first forecast after loading
 
 Run this check in a fresh Julia process with the package environment

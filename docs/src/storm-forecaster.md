@@ -335,6 +335,50 @@ and probabilities stay fixed. The identity adds `+index-trend`. This
 is off by default. The [training guide](https://github.com/jake-w-liu/SolarSINDy.jl/blob/main/research/storm_forecaster/README.md#check-hours-five-and-six-without-the-minute-index)
 gives the paired results and the remaining errors.
 
+### Forecasting through a simultaneous interruption
+
+When all four feeds stop, the same observations can yield different
+estimates for the same future hour as the outage continues. Use
+`silence_alignment=true` to compare the current estimate with the one
+that the fitted model could make at the last contact. This development
+option is available from 1 January 2014 UTC.
+
+```julia
+# The last successful poll received wind and index bins with a
+# five-minute delay. Keep exactly those receipt limits during the gap.
+limits = S.known_at(last_contact)
+f = S.forecast_if_current(model, history, issue;
+                          known=limits, silence_alignment=true)
+```
+
+Use the actual cutoffs from that poll. A missing sample inside a current
+feed is a different situation. The model infers the last contact as five
+minutes after the common field and plasma cutoff. It requires a usable
+Bz value at that cutoff and a minute index at most ten minutes old at
+contact. No later ground observation may be included.
+
+The option waits for at least an hour of silence and for the last
+measured wind to reach Earth. Both ground readings must be over an
+hour old. Driving must exceed 0.5 mV/m and both starting levels must
+exceed −100 nT. A second calculation uses the same receipt limits
+and wind history at the earlier time. It adds work only on eligible
+issues. It uses neither later error feedback nor later range settings.
+
+The comparison matches the clock hours that each forecast covers.
+It averages the differences in the point estimates and in the storm
+equation, then applies half of that average, up to 10 nT. Beyond the
+last shared hour the difference decays with a 7.7-hour time constant.
+An onset check uses the change since contact and a one-hour
+projection with the last driving held fixed. When the storm is
+deepening and this projection crosses −50 nT, the earlier forecast
+cannot raise the current point. Once the storm has reached −50 nT,
+that restriction applies beyond the shared interval while injection
+still exceeds loss and the level is falling.
+
+An update that would change a warning class is discarded. The minimum
+may fall. The intervals and probabilities stay fixed. The six-hour
+freshness check still applies. If `f === nothing`, withhold the forecast.
+
 ### Hours two to seven without either wind feed
 
 You can fit two continuations of the Julia point model and supply them

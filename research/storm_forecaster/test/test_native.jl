@@ -918,6 +918,33 @@ end
     end
 end
 
+@testset "Receipt alignment requires the matching model on a sealed replay" begin
+    flags = (;silence_model="missing-model")
+    for mode in setdiff(collect(R.MODES),[:default,:recovery])
+        @test_throws "default or recovery" R.replay("absent",2014,2019,0,mode;flags...)
+    end
+    @test_throws "before 2014" R.replay("absent",2013,2019,1,:recovery;flags...)
+    withenv("STORM_ALLOW_POST2019"=>"1") do
+        @test_throws "sealed" R.replay("absent",2014,2019,0,:default;flags...)
+    end
+    flag = "--silence-alignment"
+    absent = ["absent","2014","2019","0","default"]
+    for suffix in (String[],[""],["   "],["--index-gap"])
+        @test_throws "model directory" R.cli(["outages";absent;flag;suffix])
+    end
+    @test_throws "duplicate --silence-alignment" R.cli(["outages";absent;flag;"m";flag;"m"])
+    @test_throws "forecast scores" R.cli(["watches";absent;flag;"m"])
+    @test_throws "forecast scores" R.cli(["onset-priority";absent;"no_file";flag;"m"])
+    for stage in ("outages","outages-all","outage-clocks","outage-clocks-all","full","assess")
+        opts = ["--index-gap",flag,"model folder","--wind-gap","gap","--delay-consensus"]
+        wind, rest = R.wind_gap_option(opts,stage)
+        model, rest = R.score_path(rest,stage,flag,"silence alignment","a storm model directory")
+        @test model==abspath("model folder") && wind==abspath("gap")
+        @test rest==["--index-gap","--delay-consensus"]
+        @test R.score_path(rest,stage,flag,"silence alignment","a storm model directory")== (nothing,rest)
+    end
+end
+
 @testset "Missing minute index and trend timing" begin
     S = R.SF
     flags = (;index_gap=true,index_trend=true)
