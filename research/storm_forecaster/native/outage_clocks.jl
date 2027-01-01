@@ -95,6 +95,7 @@ function service_counts(d;io=stdout)
 end
 
 function outage_clocks(d;io=stdout,all_leads=false)
+    require_outage_assessment(d)
     summary = interruption_groups(d,table_rows())
     a = summary.comparison
     println(io,"Ground cutoff only, wind current or delayed ",(a[1,1],a[1,2]))

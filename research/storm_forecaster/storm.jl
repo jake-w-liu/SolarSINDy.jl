@@ -18,6 +18,7 @@ include("native/activity.jl")
 include("native/ground.jl")
 include("native/replay.jl")
 include("native/outage_clocks.jl")
+include("native/outage_warnings.jl")
 include("native/full_hours.jl")
 include("native/onset_priority.jl")
 include("native/blocks.jl")
@@ -114,9 +115,9 @@ function cli(args)
         outage = outage_check(d).passed
         full = full_check(d,abspath(args[3])).passed
         return outage && full
-    elseif length(args)>=6 && args[1] in ("outages","outages-all","outage-clocks","outage-clocks-all","full","assess","watches","onset-priority")
+    elseif length(args)>=6 && args[1] in ("outages","outages-all","outage-warnings","outage-clocks","outage-clocks-all","full","assess","watches","onset-priority")
         stage = args[1]
-        outages_only = stage in ("outages","outages-all","outage-clocks","outage-clocks-all")
+        outages_only = stage in ("outages","outages-all","outage-warnings","outage-clocks","outage-clocks-all")
         n = outages_only || stage=="watches" ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full, assess or onset-priority")
@@ -153,6 +154,7 @@ function cli(args)
             watch_rates(d)
             return true
         end
+        stage=="outage-warnings" && return outage_warnings(d).passed
         if stage in ("outage-clocks","outage-clocks-all")
             return outage_clocks(d;all_leads=stage=="outage-clocks-all").passed
         end
@@ -172,6 +174,7 @@ function cli(args)
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl onset-priority NAME FIRST_YEAR LAST_YEAR VIEW default|recovery BASELINE_ROOT [replay options]
             storm.jl outage-clocks|outage-clocks-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
+            storm.jl outage-warnings NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
             storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap [--index-trend]] [--plasma-partition] [--quiet-bias] [--wind-gap FILE] [--delay-consensus] [--plasma-injection] [--silence-alignment MODEL_DIR] [--dst-offset]
             storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--index-gap [--index-trend]] [--plasma-partition] [--quiet-bias] [--wind-gap FILE] [--delay-consensus] [--plasma-injection] [--silence-alignment MODEL_DIR] [--dst-offset]
             storm.jl sensitivity NAME MODE BASELINE_ROOT

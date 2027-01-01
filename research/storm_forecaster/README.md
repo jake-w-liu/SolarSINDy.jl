@@ -12,7 +12,7 @@ Later rows keep their identifiers but have no computed targets in development ta
 `STORM_ALLOW_POST2019` unset while the later assessment remains sealed. The value `1` is reserved for an explicitly
 released assessment. The plan for a test and all code changes must be recorded before release.
 `HOLD_SCORES=1` independently suppresses training error reports on test rows and blocks the score programs.
-It does not release any year.
+It does not release any year. Outage reports check the current setting and the last target hour of every issue again, even for a replay already held in memory.
 
 Use fresh table and run folders after changes to data, code, release scope, row metadata, or splits. Restarting a run
 can reuse completed files. The files `wind_last_hour.txt` and `targets_last_hour.txt` identify the data scope,
@@ -559,6 +559,44 @@ The study scores outages at hours 1, 2, 3, 4, 6 and 7. For a service check, run
 in every outage and between-hour comparison. It returns a failing exit status for a
 loss, a failed coverage check or a missing required comparison at any of the seven hours.
 Keep its totals separate from the study totals printed by `outages` and `assess`.
+
+### Count point warnings during outages
+
+```sh
+julia --project="$F/native" "$F/storm.jl" outage-warnings norm 2014 2019 0 recovery
+julia --project="$F/native" "$F/storm.jl" outage-warnings norm 2014 2019 1 recovery
+```
+
+This command accepts the replay options of `outages-all` and has the
+same strict exit status. First it prints that check, where `hits`
+counts observations inside the prediction interval. The separate
+point-warning table compares each hourly estimate with the observed
+value at the same lead. It counts an event at or below the threshold.
+It includes quiet hours so that false alarms remain visible.
+
+Each table row lists hits, misses, false alarms, correct quiet forecasts
+and unavailable targets. The detection rate divides hits by observed
+events. The false alarm ratio divides false alarms by issued warnings.
+The threat score divides hits by the number of pairs where a warning
+occurred or an event followed. True skill subtracts the fraction of
+quiet hours with a false alarm from the detection rate. An undefined
+rate appears as `missing`. Lead zero pools all seven leads. Each
+issue and lead enters the pooled outage count once. Overlapping
+forecasts can cover the same hour.
+
+For each failed RMSE comparison, the command checks how close a point
+could come to the target while keeping every threshold decision fixed.
+It clips each observed target to the closure of the original warning
+interval. The resulting RMSE is a lower bound. At an open boundary the
+point may only approach this bound. This diagnostic uses observations
+only after forecasts have been made.
+
+The summary counts `blocked` losses whose bound already exceeds the
+best reference when decisions at −30, −50, −100, −150, −200, −250 and
+−300 nT must stay fixed. The subset `storm_blocked` requires only the
+four operational levels of −50, −100, −200 and −300 nT. The command
+counts comparisons, including overlapping age groups. It reports both
+the six study leads and all seven service leads. No loss is excused.
 
 ### Distinguish a simulated cutoff from a gap in a wind feed
 

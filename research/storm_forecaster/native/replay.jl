@@ -501,11 +501,17 @@ function comparison_rows(d, indices, h, cell)
 end
 
 "Score the six study leads by default, or every hourly service forecast with all_leads=true."
+# Direct callers can retain a replay after assessment is put on hold.
+# Inspect every issue. A fractional last lead can use the next clock hour.
+require_outage_assessment(d) =
+    require_assessment(maximum(last_target_hour,d.issue;init=-1))
+
 function outage_check(d; io=stdout, all_leads::Bool=false)
     return score_outage_groups(d,nothing;io,all_leads)
 end
 
 function score_outage_groups(d,supplement;io=stdout,all_leads::Bool=false)
+    require_outage_assessment(d)
     leads = all_leads ? (1:SF.FORECAST_HOURS) : LEADS
     nrows = length(d.issue)
     all(x->length(x)==nrows,(d.kind,d.ages,d.arrived,d.level,d.last_level)) &&
