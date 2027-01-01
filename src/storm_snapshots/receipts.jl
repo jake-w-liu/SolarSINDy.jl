@@ -118,16 +118,18 @@ function receipt_rows(product, body)
     return raw
 end
 
-function receipt_body(path)
-    isfile(path) && !islink(path) || throw(ArgumentError("expected a regular receipt file"))
+receipt_body(path) = stored_response(path,RECEIPT_LIMIT,"receipt")
+
+function stored_response(path,limit,kind)
+    isfile(path) && !islink(path) || throw(ArgumentError("expected a regular $kind file"))
     return open(path,"r") do io
         # read(io, n) allocates n bytes even for an empty regular file.
         # Size the buffer from this open handle. The digest is still
         # checked on the bytes read, including when a file is replaced.
         n = filesize(io)
-        0 <= n <= RECEIPT_LIMIT || throw(ArgumentError("oversize receipt"))
+        0 <= n <= limit || throw(ArgumentError("oversize $kind"))
         data = read(io,n)
-        length(data)==n && eof(io) || throw(ArgumentError("receipt size changed while reading"))
+        length(data)==n && eof(io) || throw(ArgumentError("$kind size changed while reading"))
         return String(data)
     end
 end
@@ -166,24 +168,32 @@ function flush_receipt(io)
     systemerror("flush receipt",rc!=0)
 end
 
-function save_receipt(root, product, received, body)
-    digest = receipt_key(product,received,body)
-    name = "swpc-$(Dates.format(received,RECEIPT_FORMAT))Z-$product-$digest.swpc"
+# Both receipts and replay checkpoints have immutable local filenames.
+# Publish only a complete, flushed file. Concurrent identical writers
+# can both succeed. Never overwrite a file with different contents.
+function publish_receipt_file(root,name,body;limit=RECEIPT_LIMIT,kind="receipt")
     target = joinpath(root,name)
     mktemp(root) do temp, io
-        write(io,body)==ncodeunits(body) || error("incomplete receipt write")
+        write(io,body)==ncodeunits(body) || error("incomplete $kind write")
         flush_receipt(io)
         close(io)
         try
             hardlink(temp,target)
         catch e
             e isa Base.IOError && e.code==Base.UV_EEXIST || rethrow()
-            receipt_body(target)==body || error("receipt already exists with other contents")
+            stored_response(target,limit,kind)==body || error("$kind already exists with other contents")
         end
     end
     if !Sys.iswindows()
         open(flush_receipt,root,"r")
     end
+    return nothing
+end
+
+function save_receipt(root, product, received, body)
+    digest = receipt_key(product,received,body)
+    name = "swpc-$(Dates.format(received,RECEIPT_FORMAT))Z-$product-$digest.swpc"
+    publish_receipt_file(root,name,body)
     return (;product, received=stamp(received), file=name, digest, bytes=ncodeunits(body))
 end
 

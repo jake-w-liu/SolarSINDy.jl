@@ -7,7 +7,8 @@ const USAGE = """
 Usage
   julia --project=. examples/storm_receipts.jl capture DIR mag|plasma|dst
   julia --project=. examples/storm_receipts.jl forecast DIR UTC [SHA256]
-  julia --project=. examples/storm_receipts.jl replay DIR [--adaptive [--quiet-bias]] < issues.txt
+  julia --project=. examples/storm_receipts.jl replay DIR [--adaptive [--quiet-bias]
+      [--checkpoints STATE_DIR [--resume SHA256]]] < issues.txt
 
 DIR must already exist. Capture makes one request and never issues a
 forecast. The offline forecast reads the available responses through UTC,
@@ -24,7 +25,24 @@ cumulative replay hash. To resume after a restart, replay the same
 issue list and hashes from its first line before appending new issues.
 Add --quiet-bias to --adaptive to correct the fitted hourly means during
 quiet conditions. Use the same options on restart.
+
+With --checkpoints, write the controller to an existing local directory
+before emitting each result. Retain checkpoint.sha256 with the result.
+Supply it after --resume to check the last issue and continue. The next
+input may repeat that issue. Older files are never deleted automatically.
 """
+
+function replay_options(args)
+    length(args)==2 && return (false,false,nothing,nothing)
+    args[3]=="--adaptive" || throw(ArgumentError(USAGE))
+    quiet = length(args)>=4 && args[4]=="--quiet-bias"
+    i = quiet ? 5 : 4
+    i>length(args) && return (true,quiet,nothing,nothing)
+    length(args)-i in (1,3) && args[i]=="--checkpoints" || throw(ArgumentError(USAGE))
+    length(args)==i+1 && return (true,quiet,args[i+1],nothing)
+    args[i+2]=="--resume" || throw(ArgumentError(USAGE))
+    return (true,quiet,args[i+1],args[i+3])
+end
 
 function execute(args; input=stdin, output=stdout, capture=capture_receipt)
     if args==["--help"]
@@ -44,11 +62,14 @@ function execute(args; input=stdin, output=stdout, capture=capture_receipt)
         println(output,JSON.json(merge(result,(receipts=req.receipts,))))
         return result.status=="issued" ? 0 : 2
     end
-    quiet_bias = length(args)==4 && args[3:4]==["--adaptive","--quiet-bias"]
-    adaptive = quiet_bias || (length(args)==3 && args[3]=="--adaptive")
-    if (length(args)==2 || adaptive) && args[1]=="replay"
+    if length(args)>=2 && args[1]=="replay"
+        adaptive,quiet_bias,folder,digest = replay_options(args)
         model = load_snapshot_model(;stations=nothing)
-        state = adaptive ? RangeReplay(model;quiet_bias) : nothing
+        state = if !isnothing(digest)
+            restore_replay(model,args[2],folder,digest;quiet_bias)
+        elseif adaptive
+            RangeReplay(model;quiet_bias)
+        end
         cache = nothing
         code = 0
         for line in eachline(input)
@@ -62,7 +83,12 @@ function execute(args; input=stdin, output=stdout, capture=capture_receipt)
             else
                 step = forecast_receipts(model,args[2],row[1];cache,expected_sha256=expected)
             end
-            println(output,JSON.json(step.result))
+            packet = step.result
+            if !isnothing(folder)
+                checkpoint = save_replay_checkpoint(state,folder)
+                packet = merge(packet,(;checkpoint))
+            end
+            println(output,JSON.json(packet))
             flush(output)
             cache = step.cache
             step.result.status=="issued" || (code = 2)

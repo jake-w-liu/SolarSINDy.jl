@@ -290,6 +290,46 @@ the sequence of forecasts and updates. A difference in the reported
 numbers, including a change in floating-point arithmetic, can change the
 hash. The command stops before writing a mismatched result.
 
+### Restarting from a saved issue
+
+A checkpoint avoids replaying the entire issue list after a restart.
+Use an existing local directory that supports hard links. Save each
+forecast and the checkpoint digest together. On restart, use the digest
+from the last record your application accepted. Selecting a file by
+modification time can skip or repeat an issue after a crash.
+
+```julia
+saved = save_replay_checkpoint(b.replay, "states")
+# In a new process, load the same model and use the retained digest.
+restored = restore_replay(model, "receipts", "states", saved.sha256)
+next_issue = forecast_receipts(restored, "receipts", "2017-01-03T02:10:00Z")
+```
+
+The streaming command can write the state before each result. Keep
+`checkpoint.sha256` from the output, including on withheld issues.
+
+```sh
+julia --project=. examples/storm_receipts.jl replay receipts --adaptive --checkpoints states < issues.txt
+julia --project=. examples/storm_receipts.jl replay receipts --adaptive --checkpoints states --resume "$DIGEST" < more.txt
+```
+
+The checkpoint contains the controller, pending targets and any quiet
+history. It stores no model, cache or station data. Restoration reads the
+receipts in the last issue's history, verifies their bytes and inventory,
+then repeats that forecast and checks its replay hash. A different model,
+feedback mode or inconsistent archive stops recovery. To check receipts
+that predate the active history, run the original issue list from the
+beginning with both hashes on every line.
+
+The first input after a restart may repeat the last issue. A repeat
+must match and adds no observations. Deduplicate downstream by
+`feedback.sha256` if delivery of the last result was uncertain. A new
+step writes a separate file of at most 512 KiB. The command never deletes
+old states. Keep the directory private, retain the digests separately
+and account for disk space when choosing a retention period. A digest
+verifies only the state it identifies. It cannot tell whether you
+selected the latest one.
+
 ## Correct persistent errors in quiet periods
 
 A forecast can stay a few nT too high or too low over several weeks.
@@ -341,6 +381,8 @@ SolarSINDy.StormSnapshots.load_snapshot_model
 SolarSINDy.StormSnapshots.capture_receipt
 SolarSINDy.StormSnapshots.receipt_request
 SolarSINDy.StormSnapshots.RangeReplay
+SolarSINDy.StormSnapshots.save_replay_checkpoint
+SolarSINDy.StormSnapshots.restore_replay
 SolarSINDy.StormSnapshots.forecast_receipts
 SolarSINDy.StormSnapshots.prepare_wind_cache
 SolarSINDy.StormSnapshots.prepare_snapshot
