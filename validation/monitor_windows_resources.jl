@@ -31,7 +31,17 @@ function _kernel_handle_count()
     return Int(result[])
 end
 
-function _windows_classify_unnamed_handle(handle)
+function _windows_duplicate_type(handle)
+    ccall((:SetLastError, "kernel32"), Cvoid, (UInt32,), 0)
+    file_type = ccall((:GetFileType, "kernel32"), UInt32, (Ptr{Cvoid},), handle)
+    last_error = ccall((:GetLastError, "kernel32"), UInt32, ())
+    file_type in (1, 2, 3) && return "File"
+    file_type == 0 && last_error == 0 && return "File"
+    file_type == 0 && last_error == 6 && return "NonFileByGetFileType"
+    error("cannot classify stabilized unnamed handle: GetFileType=$file_type Win32=$last_error")
+end
+
+function _windows_classify_unnamed_handle(handle, classify=_windows_duplicate_type)
     duplicate = Ref{Ptr{Cvoid}}(C_NULL)
     ok = ccall((:DuplicateHandle, "kernel32"), Cint,
         (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ref{Ptr{Cvoid}}, UInt32, Cint, UInt32),
@@ -51,34 +61,46 @@ function _windows_classify_unnamed_handle(handle)
         error("cannot stabilize/classify unnamed snapshot handle: DuplicateHandle=$code valid=$valid/$valid_after GetFileType=$file_type/$file_error")
     end
     try
-        ccall((:SetLastError, "kernel32"), Cvoid, (UInt32,), 0)
-        file_type = ccall((:GetFileType, "kernel32"), UInt32, (Ptr{Cvoid},), duplicate[])
-        last_error = ccall((:GetLastError, "kernel32"), UInt32, ())
-        file_type in (1, 2, 3) && return "File"
-        file_type == 0 && last_error == 0 && return "File"
-        file_type == 0 && last_error == 6 && return "NonFileByGetFileType"
-        error("cannot classify stabilized unnamed handle: GetFileType=$file_type Win32=$last_error")
+        return classify(duplicate[])
     finally
         ccall((:CloseHandle, "kernel32"), Cint, (Ptr{Cvoid},), duplicate[]) != 0 || error("cannot close query duplicate")
     end
 end
 
-function _windows_handle_snapshot_counts()
+# Allocate the output dictionary and entry before acquiring the snapshot.
+# Free each successfully acquired resource even if the walk or a free fails.
+function _with_windows_handle_snapshot(visit)
     snapshot, marker = Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL)
+    process = _windows_resource_process_handle()
     flags = UInt32(0x04 | 0x08 | 0x10)
     code = ccall((:PssCaptureSnapshot, "kernel32"), UInt32,
-        (Ptr{Cvoid}, UInt32, UInt32, Ref{Ptr{Cvoid}}), _windows_resource_process_handle(), flags, 0, snapshot)
+        (Ptr{Cvoid}, UInt32, UInt32, Ref{Ptr{Cvoid}}), process, flags, 0, snapshot)
     code == 0 || error("PssCaptureSnapshot failed with Win32 code $code")
-    type_counts = Dict{String,Int}()
-    entry = Ref{_WindowsPssHandleEntry}()
     try
         code = ccall((:PssWalkMarkerCreate, "kernel32"), UInt32,
             (Ptr{Cvoid}, Ref{Ptr{Cvoid}}), C_NULL, marker)
         code == 0 || error("PssWalkMarkerCreate failed with Win32 code $code")
+        try
+            return visit(snapshot[], marker[])
+        finally
+            code = ccall((:PssWalkMarkerFree, "kernel32"), UInt32, (Ptr{Cvoid},), marker[])
+            code == 0 || error("PssWalkMarkerFree failed with Win32 code $code")
+        end
+    finally
+        code = ccall((:PssFreeSnapshot, "kernel32"), UInt32,
+            (Ptr{Cvoid}, Ptr{Cvoid}), process, snapshot[])
+        code == 0 || error("PssFreeSnapshot failed with Win32 code $code")
+    end
+end
+
+function _windows_handle_snapshot_counts()
+    type_counts = Dict{String,Int}()
+    entry = Ref{_WindowsPssHandleEntry}()
+    _with_windows_handle_snapshot() do snapshot, marker
         while true
             code = ccall((:PssWalkSnapshot, "kernel32"), UInt32,
                 (Ptr{Cvoid}, UInt32, Ptr{Cvoid}, Ref{_WindowsPssHandleEntry}, UInt32),
-                snapshot[], 2, marker[], entry, sizeof(_WindowsPssHandleEntry))
+                snapshot, 2, marker, entry, sizeof(_WindowsPssHandleEntry))
             code == 259 && break # ERROR_NO_MORE_ITEMS
             code == 0 || error("PssWalkSnapshot failed with Win32 code $code")
             value = entry[]
@@ -97,21 +119,9 @@ function _windows_handle_snapshot_counts()
             name = transcode(String, words)
             type_counts[name] = get(type_counts, name, 0) + 1
         end
-    finally
-        try
-            if marker[] != C_NULL
-                code = ccall((:PssWalkMarkerFree, "kernel32"), UInt32, (Ptr{Cvoid},), marker[])
-                code == 0 || error("PssWalkMarkerFree failed with Win32 code $code")
-            end
-        finally
-            code = ccall((:PssFreeSnapshot, "kernel32"), UInt32,
-                (Ptr{Cvoid}, Ptr{Cvoid}), _windows_resource_process_handle(), snapshot[])
-            code == 0 || error("PssFreeSnapshot failed with Win32 code $code")
-        end
     end
     return (;files=get(type_counts, "File", 0), type_counts)
 end
-
 
 _windows_file_handle_count() = _windows_handle_snapshot_counts().files
 else
