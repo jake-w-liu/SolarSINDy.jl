@@ -8,6 +8,7 @@
 # takes the next file of the list that nobody has begun. Every file runs in a module of its own, so the
 # result does not depend on which files share a process. The slowest files stand first.
 using Test
+include("worker_control.jl")
 
 const FILES = [
     "test_live_forecast_verify.jl",
@@ -99,6 +100,7 @@ const FILES = [
     "test_temerin_dst_archive_replay.jl",
     "test_tls_transport.jl",
     "test_validation_paths.jl",
+    "test_worker_control.jl",
 ]
 
 "Run one file in a module of its own. True when every test in it passed."
@@ -136,10 +138,10 @@ end
 function work_through(folder)
     everything = true
     for (index, file) in enumerate(FILES)
-        try
-            mkdir(joinpath(folder, "$index"))
-        catch
-            continue
+        TestWorkers.claim(joinpath(folder, "$index")) || continue
+        if get(ENV,"CI","") == "true"
+            println("starting $file on worker $(getpid()), peak RSS $(Sys.maxrss()) bytes")
+            flush(stdout)
         end
         log = joinpath(folder, "$index", "log.txt")
         seconds = @elapsed passed = redirect_stdio(() -> passes(file); stdout=log, stderr=log)
@@ -155,10 +157,18 @@ end
 
 "Share the files out to several processes and show the complete output of every file that failed."
 function run_everything(jobs)
+    TestWorkers.count_jobs(jobs,length(FILES))
     folder = mktempdir()
-    command = `$(Base.julia_cmd()) --threads=1 --project=$(Base.active_project()) $(@__FILE__) --share $folder`
-    workers = [run(pipeline(ignorestatus(command); stdout, stderr); wait=false) for _ in 1:jobs]
-    foreach(wait, workers)
+    command = TestWorkers.command(@__FILE__,folder)
+    workers = Union{Base.Process,Base.ProcessChain}[]
+    try
+        for _ in 1:jobs
+            push!(workers,run(pipeline(ignorestatus(command); stdout, stderr); wait=false))
+        end
+    finally
+        # If a later spawn fails, wait for the children already sharing this folder.
+        foreach(wait, workers)
+    end
     failed = [index for index in eachindex(FILES) if !isfile(joinpath(folder, "$index", "passed"))]
     for index in failed
         log = joinpath(folder, "$index", "log.txt")

@@ -45,6 +45,7 @@ jobs:
         run: |
           echo 'JULIA_NUM_PRECOMPILE_TASKS=2' >> "$GITHUB_ENV"
           echo 'SOLARSINDY_TEST_JOBS=2' >> "$GITHUB_ENV"
+          echo 'JULIA_HEAP_SIZE_HINT=1536M' >> "$GITHUB_ENV"
       - name: Tests of the package and the dashboard server
         uses: julia-actions/julia-runtest@v1
         with:
