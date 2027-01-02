@@ -167,7 +167,7 @@ function controls(d,folder)
     firsthour = number(STORE,"history.bin")
     now = column(STORE,"10.f64",Float64)[t .- firsthour .+ 1]
     if d.view == 1
-        early,late = (column(SHOWN_STORE,name,Float64) for name in StationReceipt.shown())
+        early,late = (column(SHOWN_STORE,name,Float64) for name in SHOWN_FILES)
         for i in eachindex(t)
             v = (day(EPOCH+Hour(t[i]+1))<=8 ? early : late)[t[i]+1]
             isfinite(v) && isfinite(now[i]) && (now[i]=v)

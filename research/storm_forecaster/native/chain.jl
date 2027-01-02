@@ -1,6 +1,3 @@
-if !isdefined(@__MODULE__,:StationReceipt)
-    include(joinpath(@__DIR__,"..","station_receipt.jl"))
-end
 const RESEARCH = dirname(@__DIR__)
 const STAGES = (
     "split" => "left_out.u8 left_out_targets.u8",
@@ -52,10 +49,7 @@ function chain_inputs(dir;hours=FIRST_TEST_HOUR)
     policy["STORM_ARCHIVE_AXIS"] = string(archive_choice())
     policy["STORM_TREE_ENGINE"] = string(engine)
     policy["hourly_curve"] = "midpoints"
-    StationReceipt.harmonic() && (policy["STORM_STATION_MODE"] = StationReceipt.mode())
-    training = Dict("files"=>hashes, "policy"=>policy, "julia"=>string(VERSION))
-    StationReceipt.verify(training,REALTIME_STORE,SHOWN_STORE,table(),STORE)
-    return training
+    return Dict("files"=>hashes, "policy"=>policy, "julia"=>string(VERSION))
 end
 
 function stage_files(dir, files)
@@ -137,11 +131,10 @@ function verify_control_inputs(dir,view,store,shown)
     view in (0,1) || error("invalid control view")
     saved,_ = training_record(dir)
     inputs = saved["inputs"]["files"]
-    StationReceipt.verify(saved["inputs"],REALTIME_STORE,shown,table(),store)
     verify_archive_inputs(inputs,store)
     if view==1
         InputStore.ready(shown)
-        for name in StationReceipt.shown()
+        for name in SHOWN_FILES
             matches = [v for (k,v) in inputs if last(split(k,('/','\\')))==name]
             path = joinpath(shown,name)
             length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
@@ -163,7 +156,6 @@ function verify_replay_files(dir, through="references")
         length(matches)==1 && isfile(path) && only(matches)==digest(path) ||
             error("missing, ambiguous or changed training input $name")
     end
-    StationReceipt.verify(saved["inputs"],REALTIME_STORE,SHOWN_STORE,table(),STORE)
     verify_wind_record(saved["inputs"],table(),STORE)
     steps = saved["steps"]
     if native

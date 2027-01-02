@@ -51,7 +51,7 @@ end
 
 @testset "Displayed Dst requires two complete columns" begin
     h=StormHistory(DateTime(1995),(fill(1.,24) for _=1:9)...,-1,[-7.,-13.,-201.])
-    withenv("STORM_ARCHIVE_AXIS"=>"virtual_l1","STORM_STATION_MODE"=>"dstnow","STORM_ALLOW_POST2019"=>nothing) do
+    withenv("STORM_ARCHIVE_AXIS"=>"virtual_l1","STORM_ALLOW_POST2019"=>nothing) do
         dir=mktempdir()
         readpair(early,late)=begin
             write(joinpath(dir,"shown_early.f64"),early)

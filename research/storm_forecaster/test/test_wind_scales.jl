@@ -8,7 +8,7 @@ const home = mktempdir()
 const fixture = ("STORM_HOME"=>home,"STORM_ARCHIVE_STORE"=>joinpath(home,"archive"),
     "STORM_REALTIME_STORE"=>joinpath(home,"realtime"),"STORM_SHOWN_STORE"=>joinpath(home,"shown"),
     "STORM_TABLE"=>joinpath(home,"table"),"STORM_ARCHIVE_AXIS"=>"virtual_l1",
-    "STORM_TREE_ENGINE"=>"julia","STORM_STATION_MODE"=>"dstnow")
+    "STORM_TREE_ENGINE"=>"julia")
 withenv(fixture...) do
     for name in ("build_table","native/selection","native/trees","native/fitting","native/regression","native/chain","native/verification")
         include(joinpath(@__DIR__,"..","$name.jl"))

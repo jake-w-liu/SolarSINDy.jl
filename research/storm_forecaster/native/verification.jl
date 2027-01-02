@@ -78,10 +78,10 @@ function verify_history_sources(saved;received=true)
     archive = ["history.bin"; ["$i.f64" for i in 1:10]]
     verify_source_group(inputs,STORE,"history.bin",archive,"archive")
     if received
-        shown = collect(StationReceipt.shown())
-        realtime = [["$i.f64" for i in 1:8]; collect(StationReceipt.starts())]
+        shown = collect(SHOWN_FILES)
+        realtime = [["$i.f64" for i in 1:8]; collect(START_FILES)]
         verify_source_group(inputs,SHOWN_STORE,first(shown),shown,"shown")
-        verify_source_group(inputs,REALTIME_STORE,first(StationReceipt.starts()),realtime,"received")
+        verify_source_group(inputs,REALTIME_STORE,first(START_FILES),realtime,"received")
     end
     return nothing
 end

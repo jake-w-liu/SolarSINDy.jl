@@ -13,7 +13,7 @@ function levels(t,v)
     origin = R.number(R.STORE,"history.bin")
     values = R.column(R.STORE,"10.f64",Float64)[t.-origin.+1]
     if v==1
-        early,late = (R.column(R.SHOWN_STORE,name,Float64) for name in R.StationReceipt.shown())
+        early,late = (R.column(R.SHOWN_STORE,name,Float64) for name in R.SHOWN_FILES)
         for (i,h) in pairs(t)
             now = (day(R.EPOCH+Hour(h+1))<=8 ? early : late)[h+1]
             isfinite(now) && isfinite(values[i]) && (values[i]=now)

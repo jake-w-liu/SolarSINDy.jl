@@ -93,10 +93,9 @@ function main(stage, out)
         each_row((_, _, a) -> (i = active[a]; r = rows[i]; target_row!(Y, i, r.view == 0 ? h : is_early(h, r.issue) ? early : late, r.issue)), length(active))
         # In the received view this is when the last quick-look value became available.
         arrived = [r.kind == TableRows.dst_late ? r.moment - 60r.late : r.moment for r in rows]
-        marker = StationReceipt.target_marker(REALTIME_STORE,SHOWN_STORE,out,Y,STORE)
         InputStore.publish(out, "targets.f32"=>Y, "issues.i64"=>[r.issue for r in rows],
             "known_hours.i64"=>[r.known.hour for r in rows], "kinds.i8"=>[Int8(Int(r.kind)) for r in rows],
-            "views.i8"=>[r.view for r in rows], "arrived.i64"=>arrived, "targets_last_hour.txt"=>boundary, marker...)
+            "views.i8"=>[r.view for r in rows], "arrived.i64"=>arrived, "targets_last_hour.txt"=>boundary)
     else
         q = SF.StormEquation(parse.(Float64, split(read(joinpath(out, "equation"), String), ','))...); runs = map(x -> SF.WindRun(q, x), H); W = reshape(collect(reinterpret(Float32, read(joinpath(out, "driver.f32")))), 7, n); spread = SF.read_wind_spread(joinpath(out, "wind_spread.txt"))
         P = reshape(collect(reinterpret(Float32, read(joinpath(out, "pressure.f32")))), 7, n); served = read(joinpath(out, "served.u8")); length(served) == n || error("served.u8 does not belong to these rows")

@@ -5,8 +5,7 @@ using Test, Dates
 const home = mktempdir()
 const settings = ("STORM_HOME"=>home, "STORM_TABLE"=>joinpath(home,"table"),
     "STORM_ARCHIVE_STORE"=>joinpath(home,"archive"), "STORM_REALTIME_STORE"=>joinpath(home,"realtime"),
-    "STORM_SHOWN_STORE"=>joinpath(home,"shown"), "STORM_ARCHIVE_AXIS"=>"virtual_l1",
-    "STORM_STATION_MODE"=>"dstnow")
+    "STORM_SHOWN_STORE"=>joinpath(home,"shown"), "STORM_ARCHIVE_AXIS"=>"virtual_l1")
 withenv(settings...) do
     all(p -> ENV[p.first]==p.second,settings) || error("fixture environment")
     include(joinpath(@__DIR__,"..","storm.jl"))

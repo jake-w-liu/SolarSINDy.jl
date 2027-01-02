@@ -22,9 +22,9 @@ driver, pressure = hours_of("driver.f32"), hours_of("pressure.f32")
 runs = map(x -> SF.WindRun(model.equation, x), H); ws = SF.Workspace()
 using .StormResearch: wind_difference
 SF.forecast(model, h, rows[1].issue; wind_run=runs[1], workspace=ws)
-wind = 0.0; knots = 0.0; largest = zeros(4, 16); where_ = zeros(Int, 4, 16); changed = 0; rounded = 0; seconds = 0.0; station_starts = 0
+wind = 0.0; knots = 0.0; largest = zeros(4, 16); where_ = zeros(Int, 4, 16); changed = 0; rounded = 0; seconds = 0.0
 for (j, i) in enumerate(pick)
-    global wind, knots, seconds, changed, rounded, station_starts; r = rows[i]; data = seen(r); g = 1 + Int(r.kind) + 8r.view
+    global wind, knots, seconds, changed, rounded; r = rows[i]; data = seen(r); g = 1 + Int(r.kind) + 8r.view
     seconds += @elapsed f = SF.forecast(model, data, r.issue; known=r.known, wind_run=runs[r.view+1], workspace=ws)
     StormResearch.verify_reported_ranges(f, model.tail, SAME_NT)
     expected = StormResearch.verification_limits(X, j, model.tail)
@@ -39,29 +39,10 @@ for (j, i) in enumerate(pick)
         rounded += StormResearch.rounded_forecast_matches(reconstruction, j, i, x,
             vcat(f.hourly, f.lowest), r.known, expected, SAME_NT)
     end
-    # First verify the unmodified training archive, including any
-    # threshold-rounding check above. Then check the station-only
-    # forecast with the error of its actual hourly start.
-    options = StormResearch.station_forecast_options(estimates,r,data)
-    if options.estimated_dst
-        updated = SF.forecast(model,data,r.issue; options...,wind_run=runs[r.view+1],workspace=ws)
-        updated.hourly==f.hourly && updated.lowest==f.lowest ||
-            error("hourly start error changed the point forecast at row $i")
-        q = [d.values[k] for k in 1:7, d in f.distributions]
-        StormResearch.add_station_error!(q,options.known.level_error,model.tail)
-        maximum(abs(updated.distributions[h].values[k]-q[k,h]) for h in 1:8, k in 1:7)<=SAME_NT ||
-            error("wrong station-only quantiles at row $i")
-        limits = StormResearch.verification_limits(q,model.tail)
-        all(x->x<=SAME_NT,StormResearch.range_differences(updated,limits)) ||
-            error("wrong station-only limits at row $i")
-        StormResearch.verify_reported_ranges(updated,model.tail,SAME_NT)
-        station_starts += 1
-    end
     for m in 1:4; d[m] > largest[m, g] && (largest[m, g] = d[m]; where_[m, g] = i); end
     s = SF.prepare!(ws, data, model.equation, runs[r.view+1], r.issue, r.known); SF.predict_wind!(ws, model, s)
     wind = max(wind, wind_difference(ws.hours, view(driver, :, i), s.size), wind_difference(ws.pressures, view(pressure, :, i), SF.measured_pressure(ws.window)))
 end
-station_starts>0 && println("Checked $station_starts station-only hourly starts")
 println(round(1000 * seconds / length(pick), digits=2), " ms for each forecast"); println("largest difference of the predicted driving and pressure: ", round(wind, sigdigits=2), " of their present values")
 println("Largest difference across all seven quantiles in nT was ",knots)
 println(changed, " of ", length(pick), " forecasts differ by more than $SAME_NT nT; ", rounded, " of them agree when the rounded numbers of the training program are used. Largest differences of the mean, 5%, 50% and 95% values [nT]:")

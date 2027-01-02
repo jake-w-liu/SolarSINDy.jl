@@ -3,37 +3,6 @@ const AGE_NAMES = ("field_age","plasma_age","index_age","dst_age")
 const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","hourly Dst late",
                     "Dst and index late","no storm index")
 
-# The training archive includes the uncertainty of any available minute
-# index. A missing minute feature stays missing even when the hourly
-# station start has its own error. Add only the variance above the part
-# learned in training, once per target, without modifying the archive.
-function station_range_errors!(q,error_sd,ages,ids,rows,e,tail)
-    range_sd = copy(error_sd)
-    for j in eachindex(ids)
-        isnan(error_sd[j]) || continue
-        age = ages[j][4]
-        age==5SF.AGE_LIMIT_BINS && continue
-        r = rows[ids[j]]
-        t = r.issue-age
-        t%60==0 || error("station start does not end on a whole hour at issue $(r.issue)")
-        sd = station_hour_error(e,r,div(t,60)-1)
-        isnothing(sd) && continue
-        range_sd[j] = sd
-        add_station_error!(@view(q[:,:,j]),sd,tail)
-    end
-    return range_sd
-end
-
-function add_station_error!(q,sd,tail)
-    extra = sqrt(max(0.,sd^2-SF.LEVEL_ERROR_LEARNED_NT^2))
-    iszero(extra) && return q
-    for v in eachcol(q)
-        d = SF.ErrorDistribution(ZSCORE,v,tail)
-        v .= SF.with_added_error(d,extra).values
-    end
-    return q
-end
-
 # The saved forecasts of a run with their targets, references and data ages.
 # `:default` is the only mode. Commands and reports name it.
 function replay(dir, firstyear, lastyear, view, mode=:default)
@@ -77,14 +46,6 @@ function replay(dir, firstyear, lastyear, view, mode=:default)
     # otherwise expand the scored interval to both physical limits.
     optional(x) = isnan(x) || 0<=x<Inf
     all(optional,error_sd) || error("invalid starting standard error")
-    range_sd = if view==1 && StationReceipt.harmonic()
-        e = read_estimates()
-        rows = table_rows(e)
-        verify_issue_rows(rows)
-        station_range_errors!(q,error_sd,ages,r,rows,e,z["tail"])
-    else
-        error_sd
-    end
     all(v->0<=v<Inf,driver) || error("invalid current driver")
     all(optional,speed) && all(optional,pressure) || error("invalid speed or pressure")
     offsets = Dict(t=>i for (i,t) in pairs(z["replay_rows"]))
@@ -92,7 +53,7 @@ function replay(dir, firstyear, lastyear, view, mode=:default)
     nominal = permutedims(z["nominal_nt"][ord,:,:],(3,2,1))
     gap = permutedims(z["gap_nt"][ord,:])
     (; dir, s, r, issue, kind, view, arrived, level, last_level, refs, equation, point, y, q,
-       full, ages, error_sd, range_sd, driver, speed, pressure, nominal,
+       full, ages, error_sd, driver, speed, pressure, nominal,
        gap, tail=Float64(z["tail"]), mode, years=firstyear:lastyear)
 end
 
@@ -126,7 +87,7 @@ function interval_replay(d,h;step=.01)
             middle = y[4]
             y .= middle .+ width[j] .* (y .- middle)
         end
-        sd = hasproperty(d,:range_sd) ? d.range_sd[i] : d.error_sd[i]
+        sd = d.error_sd[i]
         extra = isnan(sd) ? 0. : max(sd^2-SF.LEVEL_ERROR_LEARNED_NT^2,0.)
         w = sqrt(1+extra*(2calibration_score(.95)/(y[6]-y[2]))^2)
         low,high = y[4]+w*(y[2]-y[4]),y[4]+w*(y[6]-y[4])

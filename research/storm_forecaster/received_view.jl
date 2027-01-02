@@ -17,10 +17,10 @@ struct Estimates
     moments::Matrix{Int64}        # one pair per estimate
     late::Matrix{Float32}
     before::Vector{Int}           # for each estimate of a row the number of columns of `late` that belong to earlier ones
-    station_hash::Union{Nothing,String}
 end
-Estimates(hourly,rows,first,moments,late,before) = Estimates(hourly,rows,first,moments,late,before,nothing)
-include("station_receipt.jl")
+# Files of the start values and of the displayed hourly Dst
+const START_FILES = ("start_values.f32","start_rows.f32","start_rows.i64","start_late.f32")
+const SHOWN_FILES = ("shown_early.f64","shown_late.f64")
 # The error authorizes access to the current station index. With a
 # missing value and a finite error, the running hour could instead
 # retain the index made at the end of that hour.
@@ -45,8 +45,7 @@ when preparing its preliminary wind and target tables.
 """
 function read_estimates(folder=REALTIME_STORE)
     InputStore.ready(folder)
-    record = StationReceipt.check(folder,SHOWN_STORE)
-    hours, values, times, delayed = StationReceipt.starts()
+    hours, values, times, delayed = START_FILES
     hourly = read_matrix(joinpath(folder,hours), 14)
     path = joinpath(folder,times)
     isfile(path) && filesize(path) > 0 || error("missing or empty $times in $folder")
@@ -57,8 +56,7 @@ function read_estimates(folder=REALTIME_STORE)
     isnothing(first) && error("no hourly start values in $folder")
     late = read_matrix(joinpath(folder,delayed), 14); before = late_columns(moments)
     size(late, 2) == before[end] || error("$delayed in $folder was made for other rows")
-    isnothing(record) || first-1==record.first || error("wrong beginning of the station series")
-    return Estimates(hourly, rows, first - 1, moments, late, before, isnothing(record) ? nothing : record.hash)
+    return Estimates(hourly, rows, first - 1, moments, late, before)
 end
 """
 Hours that ended after the last quick-look values had arrived and before the last finished hour, for a row at `moment` with values that are `late` hours later than usual.
@@ -99,10 +97,8 @@ end
 
 function shown_dst(h::StormHistory, folder=SHOWN_STORE)
     InputStore.ready(folder)
-    StationReceipt.check(REALTIME_STORE,folder)
-    names = StationReceipt.shown()
-    values = received_reader(h,folder,names,1)
-    return displayed_versions(h,values.(names)...)
+    values = received_reader(h,folder,SHOWN_FILES,1)
+    return displayed_versions(h,values.(SHOWN_FILES)...)
 end
 
 function displayed_versions(h,early,late)
@@ -183,17 +179,6 @@ function table_rows(e::Estimates)
     end
 end
 
-# Once station coverage begins, even the older nominally settled
-# observations must be independent of the archive used for scoring.
-function station_history(h,e,s)
-    early,late = copy(s.early),copy(s.late)
-    for t in max(e.first,h.first_hour):h.first_hour+length(late)-1
-        k = t-h.first_hour+1
-        early[k] = late[k] = first_dst(e,t)
-    end
-    return ShownDst(early,late)
-end
-
 "Histories of the received view with the two versions of the shown Dst. The index is the one estimated at the end of each hour."
 function received_history(h::StormHistory, e::Union{Nothing,Estimates}, s::ShownDst=shown_dst(h), folder=REALTIME_STORE)
     InputStore.ready(folder)
@@ -207,12 +192,6 @@ function received_history(h::StormHistory, e::Union{Nothing,Estimates}, s::Shown
         # The live history stores station estimates only. A missing station record
         # after the first available estimate must not reveal the archived index.
         index[12t+1:12t+12] .= isfinite(e.hourly[13, t+1]) ? view(e.hourly, 1:12, t + 1) : NaN
-    end
-    record = StationReceipt.check(folder,SHOWN_STORE)
-    if !isnothing(e)
-        e.station_hash==(isnothing(record) ? nothing : record.hash) ||
-            error("station estimates differ from the selected inputs")
-        isnothing(record) || (s = station_history(h,e,s))
     end
     received = StormHistory(h.origin, (column(k) for k in 1:8)..., index, h.first_hour, s.late)
     return (; early=StormHistory(received, s.early), late=received, first_index)
@@ -294,37 +273,4 @@ function seen_by!(v::ReceivedView, r::TableRow)
         push!(v.hours, last + 1); for b in 1:24; h.index[12last+b] = v.estimates.rows[b, r.estimate]; end
     end
     return h
-end
-
-# In the two station-only experiments even a nominally settled hour is
-# an estimate. Follow the same substitutions as seen_by!, including the
-# estimate made during a page interruption. A displayed Dst is different.
-function station_hour_error(e::Estimates, r::TableRow, hour)
-    r.view==1 && !isnothing(e.station_hash) && hour>=e.first || return nothing
-    last = fld(r.moment,60)-1
-    hour<=min(last,r.known.hour) || error("unavailable station hour at issue $(r.issue)")
-    SF.steps_since(hour,r.issue)<=SF.CARRY_LIMIT_STEPS || return nothing
-    without = hours_without_page(r.moment,r.late)
-    sd = if hour==last && r.estimate>0
-        station_error(e.rows,r.estimate)
-    elseif hour>final_hour(r) && hour in without
-        station_error(e.late,e.before[r.estimate]+hour-first(without)+1)
-    else
-        station_error(e.hourly,hour+1)
-    end
-    isfinite(sd) || error("unavailable station estimate at issue $(r.issue)")
-    return Float64(sd)
-end
-
-# Supply the error of the hour that actually provided the start. Keep
-# the original limits for the wind run, zero level and missing index.
-function station_forecast_options(e::Estimates,r::TableRow,data::StormHistory)
-    normal = (;known=r.known,estimated_dst=false)
-    r.view==1 && !isnothing(e.station_hash) || return normal
-    k = SF.newest_known(data,r.known,r.issue)
-    isfinite(SF.storm_level(data,k).level) && return normal
-    sd = station_hour_error(e,r,k.hour)
-    isnothing(sd) && return normal
-    a = r.known
-    return (;known=SF.KnownUntil(a.field,a.plasma,a.index,a.hour,sd),estimated_dst=true)
 end
