@@ -7,7 +7,9 @@
 # Endpoints:
 #   GET /                -> dashboard (public/index.html)
 #   GET /<static>        -> public/<static>   (whitelisted extensions, traversal-guarded)
-#   GET /api/health      -> log age + complete-cycle health
+#   GET /api/health      -> log age + complete-cycle health, state of the storm service
+#   GET /api/storm       -> newest forecast of the storm service (seven hours, ranges, odds, last two days)
+#   GET /api/outlook     -> chances of a storm in the next three days and the CMEs on their way
 #   GET /api/status      -> current threat status, lead time, calibration
 #   GET /api/forecast    -> latest forecast cycle (point + 90% band per horizon)
 #   GET /api/history?hours=72 -> recent verified track record
@@ -16,6 +18,7 @@
 # Config via environment:
 #   SWM_HOST (default 127.0.0.1)   SWM_PORT (default 8723)
 #   SOLARSINDY_LOG (the live forecast log; if unset, auto-discovered — see default_log)
+#   SOLARSINDY_STORM_DIR (folder of the storm service; default var/storm_service)
 
 using HTTP, JSON, Dates
 
@@ -41,31 +44,27 @@ include(joinpath(@__DIR__, "forecast_api.jl"))
 include(joinpath(@__DIR__, "swpc.jl"))
 include(joinpath(@__DIR__, "geoelectric.jl"))
 include(joinpath(@__DIR__, "dbdt.jl"))
-include(joinpath(@__DIR__, "forecaster.jl"))
 include(joinpath(@__DIR__, "network.jl"))
+include(joinpath(@__DIR__, "storm.jl"))
 
-function dashboard_dbdt_nowcast(; wait_timeout::Real=0.0,
+"""
+    dashboard_dbdt_nowcast(; stations, wait_timeout)
+
+Ground reading for the panel and for the alert: from the first station of `ground_stations()`, or from the next one that has
+current data. The reading of a substitute names the station it stands in for (`stands_in_for`).
+"""
+function dashboard_dbdt_nowcast(; stations=ground_stations(), wait_timeout::Real=0.0,
                                 nowcast_fn=usgs_dbdt, network_fn=usgs_network)
-    first_result = nothing
-    for station in FORECASTER_STATIONS
-        candidate = nowcast_fn(; station=station, wait_timeout=wait_timeout)
-        first_result === nothing && (first_result = candidate)
-        get(candidate, :available, false) && return candidate
-    end
-    # Ground observations do not require a fitted forecast model. Only try fallback locations
-    # with fresh network observations, avoiding eight additional blind requests during an outage.
-    network = network_fn(; wait_timeout=0.0)
-    rows = get(network, :stations, ())
-    isempty(rows) && return first_result
-    current = Set(String(row.station) for row in rows)
-    for station in NET_STATIONS
-        station in FORECASTER_STATIONS && continue
+    chosen = nowcast_fn(; station=first(stations), wait_timeout=wait_timeout)
+    get(chosen, :available, false) && return chosen
+    # Ask only stations from which the map has current data. This avoids blind requests during an outage of the data centre.
+    current = Set(String(row.station) for row in get(network_fn(; wait_timeout=0.0), :stations, []))
+    for station in stations[2:end]
         station in current || continue
         candidate = nowcast_fn(; station=station, wait_timeout=wait_timeout)
-        get(candidate, :available, false) && return merge(candidate,
-            (station_selection="network_fallback", preferred_stations=collect(FORECASTER_STATIONS)))
+        get(candidate, :available, false) && return merge(candidate, (stands_in_for=first(stations),))
     end
-    return first_result
+    return chosen
 end
 
 function claim_audit_status(log_path::AbstractString; reference::DateTime=now(UTC))
@@ -223,25 +222,11 @@ json_response(obj; status::Int=200) =
     hardened_response(status, ["Content-Type" => "application/json; charset=utf-8",
                                "Cache-Control" => "no-store"], JSON.json(obj))
 
-function _dbdt_response(nc)
-    # The retrospective artifact was fit with OMNI HRO drivers time-shifted to the
-    # bow-shock nose. NOAA RTSW supplies unshifted L1 observations. Feeding the newest L1
-    # value into that artifact changes the feature time reference, so the live forecast is
-    # disabled until a tested L1-to-bow-shock alignment is available. The observed ground
-    # nowcast remains valid and independent of this model-transfer boundary.
-    forecast_status = (
-        available=false,
-        reason="disabled: live L1 drivers are not aligned to the bow-shock-shifted training features",
-    )
-    return json_response(merge(nc, (forecast=nothing,
-                                    forecast_status=forecast_status)))
-end
-
 # Prepare the cold-cache replies before accepting polls. These constructors
 # use local values only and never populate a cache or start a feed refresh.
 precompile(Core.kwcall, (NamedTuple{(:station, :wait_timeout),Tuple{String,Float64}},
                           typeof(usgs_dbdt)))
-precompile(_dbdt_response, (typeof(_pending_dbdt("FRD", true)),))
+precompile(json_response, (typeof(_pending_dbdt("FRD", true)),))
 precompile(json_response, (typeof(_cached_network_response(Any[])),))
 precompile(json_response, (typeof(_unavailable_swpc_snapshot()),))
 
@@ -283,16 +268,32 @@ function serve_static(path::AbstractString)
                                    "Cache-Control" => "no-store"], read(resolved))
 end
 
+"Answer of `/api/status`; `snap` is the last snapshot of the NOAA readings."
+function status_payload(log_path::AbstractString, snap)
+    return merge(hourly_status(log_path).status,
+                 (upstream = snap, upstream_status = upstream_assessment(snap),
+                  storm = storm_status(storm_state()),
+                  claim_audit = claim_audit_status(log_path)),
+                 versioned_shadow_status_payload(log_path))
+end
+
+"Answer of `/api/storm`: the forecast and, as `summary`, the fields of the banner, so that the banner does not depend on `/api/status`."
+storm_payload() = (state = storm_state(); merge(state, (summary = storm_status(state),)))
+"Answer of `/api/ground`: the limits for the ground field and, as `warning`, what they mean for the alert."
+ground_payload() = (state = ground_state(); merge(state, (warning = ground_warning(state),)))
+
 function api_handler(path::AbstractString, query::AbstractString, log_path::AbstractString)
     # The log is loaded lazily, only inside the branches that use it. /api/swpc, /api/dbdt,
     # /api/network, and /api/storm_replay have no log dependency and must stay up (and degrade
     # to their own available=false payloads) even when the forecast log is missing.
     if path == "/api/status"
-        snap = swpc_snapshot_cached_or_refresh()
-        return json_response(merge(build_status(get_log(log_path)),
-                                   (upstream = snap, upstream_status = upstream_assessment(snap),
-                                    claim_audit = claim_audit_status(log_path)),
-                                   versioned_shadow_status_payload(log_path)))
+        return json_response(status_payload(log_path, swpc_snapshot_cached_or_refresh()))
+    elseif path == "/api/storm"
+        return json_response(storm_payload())
+    elseif path == "/api/outlook"
+        return json_response(outlook_state())
+    elseif path == "/api/ground"
+        return json_response(ground_payload())
     elseif path == "/api/swpc"
         # Dashboard requests must not inherit third-party latency. A cold or expired cache starts
         # exactly one background refresh and returns the last snapshot (or unavailable) immediately;
@@ -304,19 +305,18 @@ function api_handler(path::AbstractString, query::AbstractString, log_path::Abst
             (available=false, error="malformed query"); status=400,
         )
         requested_station = get(q, "station", nothing)
-        station = uppercase(requested_station === nothing ? first(FORECASTER_STATIONS) : requested_station)
+        station = uppercase(requested_station === nothing ? first(ground_stations()) : requested_station)
         # Whitelist against the known observatory set: bounds the _DBDT_CACHE and the outbound
         # USGS request rate against arbitrary station codes. The bundled front-end never sends a
-        # station param, and NET_STATIONS covers both forecaster models (FRD, CMO) and the map.
-        if requested_station !== nothing && !(station in NET_STATIONS)
+        # station param.
+        if requested_station !== nothing && !(station in network_stations())
             return json_response((available=false, error="unsupported station"); status=400)
         end
-        # Prefer FRD/CMO; when both are unavailable, use a separately identified location
-        # with fresh network observations. An explicit station query never substitutes locations.
+        # Without a query, another station of the list can stand in and is named. A query for one station never gets another one.
         nc = requested_station === nothing ?
              dashboard_dbdt_nowcast(; wait_timeout=0.0) :
              usgs_dbdt(; station=station, wait_timeout=0.0)
-        return _dbdt_response(nc)
+        return json_response(nc)
     elseif path == "/api/network"
         return json_response(usgs_network(; wait_timeout=0.0))
     elseif path == "/api/forecast"
@@ -342,22 +342,23 @@ function api_handler(path::AbstractString, query::AbstractString, log_path::Abst
         end
         return json_response(build_history(get_log(log_path), hours))
     elseif path == "/api/alerts"
-        df = _alert_log(log_path)
+        hourly = hourly_status(log_path)
         snap = swpc_snapshot_cached_or_refresh()
-        status = _alert_status(df)
+        status = primary_status(hourly.status, storm_status(storm_state()))
         # An active outage sentinel forces the stale/unknown flag and adds an explicit reason, so a
         # dead or unloaded daemon (which the live layers cannot report) is not read as "quiet".
         # `compose_alert_state` is the same rule the webhook loop delivers on, so the endpoint and
         # the notification cannot disagree about whether the monitor is blind. The persisted
         # first-data marker is restored once per process for the same reason: without it a restart
         # into an outage would report the cycle-less log as a deployment that never served data.
-        ctx = _load_alert_state!(_default_alert_state_path(log_path))
-        outage = outage_state(log_path)
-        combined = compose_alert_state(status, upstream_assessment(snap),
-                                       dashboard_dbdt_nowcast(; wait_timeout=0.0), outage; ctx)
-        return json_response(merge(build_alerts(df, status),
+        _load_alert_state!(_default_alert_state_path(log_path))
+        outage = outage_state(log_path); notice = outlook_notice(outlook_state()); ahead = ground_warning(ground_state())
+        composed = compose_alert_state(status, upstream_assessment(snap),
+                                       dashboard_dbdt_nowcast(; wait_timeout=0.0), outage, notice, ahead)
+        combined = _with_held_inputs(composed, now(UTC))          # the same held readings as in the messages
+        return json_response(merge(build_alerts(hourly.table, status, notice),
                                    (overall_level = combined.level,
-                                    overall_reasons = String[combined.reasons...],
+                                    overall_reasons = filter(!isempty, String[combined.reasons..., composed.cause]),
                                     overall_stale = combined.stale, overall_outage = outage)))
     else
         return json_response((error="unknown endpoint", path=path); status=404)
@@ -434,6 +435,7 @@ function make_handler(log_path::AbstractString)
                     nothing
                 end : nothing
                 cycle_complete = ok && readable && superseded !== true && _valid_live_cycle(cycle)
+                storm, outlook = storm_state(), outlook_state()
                 cycle_state = ok && nrow(cycle) > 0 ? _cycle_staleness(cycle) : nothing
                 cycle_stale = cycle_state !== nothing && (
                     cycle_state.stale || cycle_state.expired || cycle_state.invalid_future
@@ -464,6 +466,7 @@ function make_handler(log_path::AbstractString)
                 # the complete, internally consistent 1/2/3/6 h product cycle. An active outage
                 # sentinel (dead-man trip, or the watchdog detecting a dead/unloaded process)
                 # dominates: it reports "outage" even when the log file mtime still looks fresh.
+                # All of this is about the hourly monitor. The storm service has its own entry.
                 status = getproperty(outage, :active) ? "outage" :
                          !ok ? "no_log" :
                          !parse_state.readable ? "unreadable" :
@@ -479,6 +482,8 @@ function make_handler(log_path::AbstractString)
                                       cycle_complete=cycle_complete,
                                       superseded_cycle_incomplete=superseded,
                                       outage=outage,
+                                      storm_service=(available=storm.available, reason=storm.reason, age_minutes=storm.age_minutes, in_use=storm.in_use,
+                                                     outlook=(available=outlook.available, reason=outlook.reason, age_minutes=outlook.age_minutes)),
                                       served=served,
                                       server_time_utc=string(now(UTC)) * "Z"))
             elseif startswith(path, "/api/")
@@ -527,9 +532,13 @@ function warmup(log_path::AbstractString)
         # The HTTP adapter specializes on the request body type. Compile the
         # bodyless GET path without dispatching a request or starting any I/O.
         precompile(make_handler(log_path), (typeof(HTTP.Request("GET", "/")),))
+        # Compile the first pending network reply without starting a station refresh.
+        json_response(_cached_network_response(Any[]))
+        json_response(storm_payload())                 # first, because it does not need the log
+        json_response(outlook_state())
         df = get_log(log_path)
+        json_response(status_payload(log_path, _unavailable_swpc_snapshot()))      # without any request to NOAA
         json_response(build_forecast(df, log_path))
-        json_response(build_status(df))
         json_response(build_history(df, 72.0))
         latest_cycle(df)
         outage_state(log_path)
@@ -645,6 +654,7 @@ function start_server(; host::AbstractString = bind_setting_from_env("SWM_HOST",
         notify_timer === nothing || close(notify_timer)
     end
     try
+        ground_stations()                          # a wrong name in the setting stops the start, not the first request
         notify_timer = start_notify_loop(log_path) # no-op unless SWM_WEBHOOK_URL is set
         server = DashboardServer(HTTP.serve!(handler, host, port), shutdown)
         if blocking

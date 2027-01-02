@@ -552,6 +552,12 @@ with an explicit reason. A stalled or unloaded monitor is therefore visible on
 the dashboard even when the monitor process is not running — the case that
 outage detection exists to cover.
 
+While the storm service supplies the forecast, a failure of the hourly monitor
+does not make the alert state unknown. `/api/health` still reports the outage,
+and the watchdog still sends its message. The [page on the storm
+service](storm-service.md) describes what happens when that service itself
+fails.
+
 ### External liveness watchdog
 
 `deploy/watchdog.sh` is a dependency-light periodic probe, independent of both
@@ -648,7 +654,7 @@ build time so the image never depends on an external CDN at runtime.
 versioned run directory (a clean `git archive` export, never the working tree)
 and can repoint the services at it, so a restart cannot silently deploy
 uncommitted state. State is kept outside the release so the locked-live log
-persists across deploys.
+and the folder of the storm service persist across deploys.
 
 ## Interpretation
 

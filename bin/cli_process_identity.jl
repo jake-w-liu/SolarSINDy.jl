@@ -22,7 +22,7 @@ path_key(p) = lowercase(replace(normpath(String(p)), '\\' => '/'))
 function bindings(root, entry; lock=false)
     r, e = realpath(root), realpath(entry)
     allowed = lock ? [joinpath(r, "bin", "solarsindy")] :
-                    [joinpath(r, "examples", "live_monitor.jl"), joinpath(r, "app", "src", "server.jl")]
+                    [joinpath(r, "examples", "live_monitor.jl"), joinpath(r, "app", "storm_service.jl"), joinpath(r, "app", "src", "server.jl")]
     any(p -> path_key(p) == path_key(e), allowed) || unknown("entry point is outside this clone")
     return r, e
 end

@@ -16,6 +16,9 @@
 # Env (all optional except the monitor dir default):
 #   SOLARSINDY_MONITOR_DIR        monitor state dir (default: <clone>/var/monitor)
 #   SOLARSINDY_WATCHDOG_STALE_SEC forecast-log staleness threshold (default 7200 = 2x hourly cadence)
+#   SOLARSINDY_STORM_DIR          folder of the storm service (default: <clone>/var/storm_service); it is watched
+#                                 from its first run on. Delete its service_status.json to end this on purpose.
+#   SOLARSINDY_WATCHDOG_STORM_STALE_SEC  age of the last storm cycle that counts as an outage (default 1200)
 #   SOLARSINDY_WATCHDOG_DASH_URL  dashboard health URL (default http://127.0.0.1:8723/api/health)
 #   SWM_WEBHOOK_URL               webhook (empty = no push, sentinel still written)
 #   SOLARSINDY_WATCHDOG_STREAM_MAX_BYTES  rotate launchd .out/.err over this size (default 2097152)
@@ -27,6 +30,8 @@ MONITOR_DIR="${SOLARSINDY_MONITOR_DIR:-$DEFAULT_MONITOR_DIR}"
 LOG="$MONITOR_DIR/live_forecast_log.csv"
 SENTINEL="$MONITOR_DIR/OUTAGE.md"
 LOGS_DIR="$MONITOR_DIR/logs"
+STORM_DIR="${SOLARSINDY_STORM_DIR:-$(cd "$SELF_DIR/.." && pwd)/var/storm_service}"
+STORM_STALE_SEC="${SOLARSINDY_WATCHDOG_STORM_STALE_SEC:-1200}"
 WD_LOG="$LOGS_DIR/watchdog.log"
 STATE="$LOGS_DIR/watchdog_state"
 STALE_SEC="${SOLARSINDY_WATCHDOG_STALE_SEC:-7200}"
@@ -64,12 +69,13 @@ wd_log() {
 # was never replaced would make `[ "$age" -gt "$STALE_SEC" ]` print "integer expression expected" and
 # evaluate false, silently disabling the freshness probe this job exists for — the worst outcome for
 # a watchdog. Report the bad value and keep watching on the documented default instead.
-for numeric_setting in STALE_SEC STREAM_MAX_BYTES; do
+for numeric_setting in STALE_SEC STORM_STALE_SEC STREAM_MAX_BYTES; do
   case "${!numeric_setting}" in
     ''|*[!0-9]*)
       bad="${!numeric_setting}"
       case "$numeric_setting" in
         STALE_SEC) STALE_SEC=7200; fallback=7200 ;;
+        STORM_STALE_SEC) STORM_STALE_SEC=1200; fallback=1200 ;;
         STREAM_MAX_BYTES) STREAM_MAX_BYTES=2097152; fallback=2097152 ;;
       esac
       wd_log "config error: $numeric_setting='$bad' is not a whole number; using $fallback (replace every placeholder in the watchdog plist, or run deploy/install_launchd.sh)"
@@ -79,7 +85,7 @@ done
 
 # Size-bound the launchd console-capture files (monitor + dashboard) so no stream grows without
 # limit between restarts. O_APPEND makes in-place truncation safe (next append lands at offset 0).
-for f in "$LOGS_DIR"/*.out "$LOGS_DIR"/*.err; do
+for f in "$LOGS_DIR"/*.out "$LOGS_DIR"/*.err "$STORM_DIR"/log/*.out "$STORM_DIR"/log/*.err; do
   [ -f "$f" ] || continue
   if [ "$(_size "$f")" -gt "$STREAM_MAX_BYTES" ]; then
     cp -f "$f" "$f.1" 2>/dev/null || true
@@ -106,6 +112,14 @@ if [ -f "$LOG" ]; then
   fi
 else
   add_problem "forecast log missing at $LOG: daemon has never issued" "no_log"
+fi
+
+# 1b) Storm service liveness: it writes its status after every cycle, also after one that failed.
+if [ -f "$STORM_DIR/service_status.json" ]; then
+  age=$(( now - $(_mtime "$STORM_DIR/service_status.json") ))
+  if [ "$age" -gt "$STORM_STALE_SEC" ]; then
+    add_problem "storm forecast service silent for ${age}s (>${STORM_STALE_SEC}s)" "storm_silent"
+  fi
 fi
 
 # 2) Dashboard/alerting server liveness via its health endpoint.

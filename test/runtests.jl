@@ -11,6 +11,12 @@ using Test
 include("worker_control.jl")
 
 const FILES = [
+    "../app/test/storm_service/test_faults.jl",
+    "../app/test/storm_service/test_ground.jl",
+    "../app/test/storm_service/test_cycle.jl",
+    "../app/test/storm_service/test_outlook.jl",
+    "../app/test/storm_service/test_quick_look.jl",
+    "../app/test/storm_service/test_sources.jl",
     "test_live_forecast_verify.jl",
     "../app/test/runtests.jl",
     "../examples/experiments.jl",
@@ -87,8 +93,8 @@ const FILES = [
     "test_static_stack_projection_precision.jl",
     "test_static_stack_serving.jl",
     "test_storm_forecaster.jl",
-    "test_storm_snapshot.jl",
     "test_storm_lambda_selection.jl",
+    "test_storm_snapshot.jl",
     "test_subhourly_validation.jl",
     "test_superlearner_interval_upgrade.jl",
     "test_superlearner_live_calibration.jl",

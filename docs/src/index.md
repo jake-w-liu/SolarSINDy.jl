@@ -1,10 +1,14 @@
 # SolarSINDy.jl
 
-`SolarSINDy.jl` is a Julia package for sparse equation discovery and operational
-Dst forecasting from solar wind–magnetosphere coupling data.
+`SolarSINDy.jl` forecasts geomagnetic storms from live measurements of the solar wind and of the Earth's magnetic field, and
+discovers equations for them from past measurements.
 
-New in the package: the [storm forecaster](storm-forecaster.md), the [present storm level](present-storm-level.md), the [storm odds of coronal mass ejections](cme-storm-odds.md) and the [limits for the rate of change of the ground
-field](ground-rates.md).
+Operators who want to run the forecasts start with the page [Storm forecast service](storm-service.md). The page
+[Storm forecaster](storm-forecaster.md) explains the method and its use from Julia, and [Present storm level](present-storm-level.md)
+describes the estimate with which each forecast starts. [Storm odds of coronal mass ejections](cme-storm-odds.md) explains the
+outlook for the next days. [Limits for the rate of change of the ground field](ground-rates.md) describes the forecast for the
+next thirty minutes at magnetic observatories. The rest of this page is about the research part of the package and the hourly
+monitor.
 
 It is designed for research workflows around:
 

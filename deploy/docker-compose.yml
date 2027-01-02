@@ -1,10 +1,10 @@
-# Supervised two-process deployment for a Linux/container host (+ a restart-on-unhealthy sidecar).
+# Supervised deployment of three processes for a Linux/container host (+ a restart-on-unhealthy sidecar).
 #
-# The forecast DAEMON (writes the locked-live log) and the read-only DASHBOARD/alerting server share
-# a named volume. Both are restarted when their process exits (`restart: always`), so a non-macOS
+# The STORM SERVICE (a Dst forecast every five minutes) and the hourly forecast DAEMON (writes the locked-live log)
+# each share a named volume with the read-only DASHBOARD/alerting server. All are restarted when their process exits (`restart: always`), so a non-macOS
 # node — or any node without a persistent login session — can run the actual forecaster supervised,
-# not just replay a log produced elsewhere. Both also expose HEALTHCHECKs (defined in their
-# Dockerfiles). A restart policy alone never acts on an `unhealthy` status (it only fires when the
+# not just replay a log produced elsewhere. All have a health check (in the Dockerfiles, for the
+# storm service below). A restart policy alone never acts on an `unhealthy` status (it only fires when the
 # process exits), so the `autoheal` sidecar below restarts a hung-but-alive daemon or dashboard:
 # every AUTOHEAL_INTERVAL_SEC (default 60) it runs deploy/autoheal.sh, which `docker restart -t 30`s
 # each container of this compose project labelled com.solarsindy.autoheal=true whose Docker health
@@ -40,6 +40,29 @@ services:
       - SOLARSINDY_REVIEW_DASH_URL=http://dashboard:8723/api/health
       - JULIA_NUM_THREADS=2
 
+  storm:
+    build:
+      context: ..
+      dockerfile: app/Dockerfile
+    image: swmonitor
+    command: ["julia", "--project=.", "storm_service.jl"]
+    restart: always
+    labels:
+      - com.solarsindy.autoheal=true
+    volumes:
+      - storm-state:/storm
+    environment:
+      - SOLARSINDY_STORM_DIR=/storm
+      - JULIA_NUM_THREADS=2
+      # - SOLARSINDY_STORM_WATCH_CHANCE=0.2
+    # The status file is written after every cycle of five minutes.
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(( $$(date -u +%s) - $$(stat -c %Y /storm/service_status.json 2>/dev/null || echo 0) )) -lt 1200"]
+      interval: 60s
+      timeout: 10s
+      start_period: 600s
+      retries: 3
+
   dashboard:
     build:
       context: ..
@@ -50,15 +73,18 @@ services:
       - com.solarsindy.autoheal=true
     depends_on:
       - monitor
+      - storm
     # Bind to loopback by default; put a TLS-terminating reverse proxy in front for LAN/WAN access.
     ports:
       - "127.0.0.1:8723:8723"
     volumes:
       - monitor-state:/data:ro
+      - storm-state:/storm:ro
     environment:
       - SWM_HOST=0.0.0.0
       - SWM_PORT=8723
       - SOLARSINDY_LOG=/data/live_forecast_log.csv
+      - SOLARSINDY_STORM_DIR=/storm
       # Webhook-dedup state must live on a writable path. The shared monitor-state volume
       # is mounted read-only here, so the default sibling of the log (/data/...) is not
       # writable and every alert transition would fail to persist and re-baseline on
@@ -83,3 +109,4 @@ services:
 
 volumes:
   monitor-state:
+  storm-state:

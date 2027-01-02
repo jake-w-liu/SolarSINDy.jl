@@ -52,10 +52,12 @@ include("superlearner_serving.jl")
 
 include("storm_forecaster/StormForecaster.jl")
 include("dst_now/DstNow.jl")
-include("storm_snapshots/StormSnapshots.jl")
 include("cme_storm_odds/CMEStormOdds.jl")
 include("cme_storm_odds/LiveInputs.jl")
 include("ground_rates/GroundRate.jl")
+export StormForecaster, DstNow, CMEStormOdds, LiveInputs, GroundRate
+
+include("storm_snapshots/StormSnapshots.jl")
 export StormForecaster, StormSnapshots, DstNow, CMEStormOdds, LiveInputs, GroundRate
 
 export # Tables

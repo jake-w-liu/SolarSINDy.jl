@@ -189,6 +189,64 @@ the present storm level. The page `docs/src/storm-forecaster.md` explains the me
 - After the first hour, the wind that decides the outcome has mostly not been measured at the time of issue.
 - In a radiation storm all plasma sensors at L1 can fail together, as on 12 November 2025.
 
+## Storm forecast service (27 December 2026)
+
+The storm service downloads the measurements every five minutes, checks them and makes four products: the storm forecast for seven hours, the outlook for the next days,
+the limits for the ground field, and its own state. The page `docs/src/storm-service.md` describes its use. The dashboard shows the products. The hourly monitor stays as it
+was, and the dashboard uses it when the storm service has no valid forecast.
+
+| File | Content |
+|---|---|
+| `app/storm_service.jl` | the start file |
+| `app/src/storm_service/feeds.jl`, `downloads.jl`, `stores.jl` | sources, downloads, and the stored minutes of the last weeks |
+| `app/src/storm_service/cycle.jl` | one cycle: start value, choice of the wind, forecast |
+| `app/src/storm_service/products.jl`, `outlook.jl`, `ground.jl` | the published files |
+| `app/src/storm_service/verification.jl` | comparison of the forecasts with the values that follow |
+| `app/src/storm_service/service.jl` | the loop, the lock and the restart |
+| `app/src/storm.jl`, `app/public/storm.js`, `app/public/ground.js` | the products on the dashboard and in the messages |
+
+### Rules that the code follows
+
+| Item | Rule |
+|---|---|
+| Start | The storm level comes from the magnetic observatories. When they are silent, the last level is carried forward for up to 24 hours. |
+| Limits | No forecast is made when neither the field at L1 nor the storm level is newer than six hours. The product then says why. |
+| Missing values | Impossible numbers are missing values. So are values that repeat for longer than any real series does. |
+| Failure of a part | A failed source, outlook or ground forecast never stops the storm forecast. |
+| Clock | The computer's clock is trusted. A difference of more than two minutes to the data services is reported. |
+
+### Decisions about the data, and their evidence
+
+| Decision | Evidence |
+|---|---|
+| Ground data that stand still for 5 minutes in the auroral zone, or for 15 minutes elsewhere, are missing. | In the adjusted data of 2025 and 2026 no auroral station repeats its values for 5 minutes, and the longest run elsewhere has 11. With a hanging feed the 90% limits held in 65, 38 and 25% of the storm hours after 10, 30 and 60 minutes, instead of 88%. |
+| The outlook uses the strength of the hourly mean field vector. | The hourly data of its fit hold this quantity (79,315 hours of ACE, median difference 0.000 nT). The mean of the strengths of single minutes is 0.5 to 0.7 nT higher on average, and up to 21 nT higher in single hours. |
+| A quick-look value of Dst counts 125 minutes after the beginning of its hour. | It still changes before that time. |
+
+### Repairs of the monitor and the dashboard made with this change
+
+| Area | Defect | Change |
+|---|---|---|
+| Hourly monitor | Two retry limits were counted from a remembered time. After the clock had been set back they blocked the retries for as long as the clock was behind. | A remembered time that lies in the future no longer counts. |
+| Record lock of the monitor | Its test could fail on a busy computer, and it could not notice an owner that never refreshes the lock. | The test holds the lock longer than the time after which it counts as abandoned. |
+| Page | The banner waited for the hourly status, which took up to 48 s while the server compiled. | The page draws the storm forecast first. |
+| Page | One lost answer of the page's own server withdrew a notice, and the browser told it again a minute later. | The last answer counts until its product ends. |
+| Page | Labels in capitals turned nT and Bz into NT and BZ. | Labels keep the letters of units and symbols. |
+| Status | A damaged record of the hourly forecasts silenced the alert of the storm forecast. | The record is marked as unreadable, and the other sources go on. |
+| Data services | Requests to NOAA and USGS ended after 1 to 5 s, too early while the server compiled. | Limits of 10 and 15 s. The requests run in the background, so the page does not wait. |
+| Stored answers | After the clock had been set back, old answers counted as new. | One rule for all of them: a time in the future is not fresh. |
+| Messages | The storm service failed during a storm, the hourly forecast was quiet, and an all-clear followed. | A service in use without a valid forecast makes the state unknown, and the message says why. |
+| Messages | A stronger class at the same alert level was not told. | A source that names a class not told yet gives a message. |
+| Messages | Single readings of the field and the speed at L1 switched the messages on and off, 342 to 1,585 times a year. | A reading keeps its level for three hours, and these two do not count beside a valid storm forecast: 80 to 168 times a year. |
+| Messages | The state after a start was never told, not even in the middle of a storm. | The first evaluation is silent only when it is quiet. |
+| Ground alert | Only the newest minute counted, once in five minutes. | The largest rate of the last 30 minutes counts. |
+| Ground alert | College in Alaska stood in for Fredericksburg. There, 18 nT/min is reached in a quarter of all half hours. | Only stations at middle latitudes stand in, and the message names the substitute. |
+| Exported ground forecaster | It was never used for live forecasts, because its inputs had another time reference than the live data. | Removed with its models. `GroundRate` replaces it. |
+
+### Known limits
+
+- The Dst values and the data of the INTERMAGNET stations may not be used commercially without permission.
+
 ## Audit of 22 December 2026
 
 A fresh audit covered the core package, the operational validation chain, the

@@ -1932,21 +1932,22 @@ using .SuperlearnerServingFixture
             log_path = joinpath(tmp, "live_forecast_log.csv")
             entered = Channel{Symbol}(2)
             release = Channel{Nothing}(1)
+            # An unrefreshed lock may be taken after 5 * stale_after_sec = 2 s; the owner holds it for longer.
             first_owner = @async _with_forecast_log_lock(
-                log_path; timeout_sec=1.0, stale_after_sec=0.04, poll_sec=0.005,
+                log_path; timeout_sec=1.0, stale_after_sec=0.4, poll_sec=0.005,
             ) do
                 put!(entered, :first)
                 take!(release)
             end
             @test take!(entered) == :first
-            sleep(0.08)
-            @test _forecast_pidfile_has_local_live_owner(log_path * ".lock")
+            sleep(0.5)
+            @test _forecast_pidfile_has_local_live_owner(log_path * ".lock"; stale_after_sec=0.4)
             second_owner = @async _with_forecast_log_lock(
-                log_path; timeout_sec=1.0, stale_after_sec=0.04, poll_sec=0.005,
+                log_path; timeout_sec=20.0, stale_after_sec=0.4, poll_sec=0.005,
             ) do
                 put!(entered, :second)
             end
-            sleep(0.08)
+            sleep(2.0)
             @test !isready(entered)
             put!(release, nothing)
             wait(first_owner)

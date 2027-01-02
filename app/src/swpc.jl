@@ -107,7 +107,12 @@ function _upstream_json(http_get, url, limit; readtimeout, connect_timeout, allo
     return JSON.parse(body; allownan, duplicate_keys=:error)
 end
 
-function _swpc_get(path; readtimeout=1, connect_timeout=1,
+# Limits of one request in seconds. The requests run in one background task and no page waits for
+# them, so the limits only have to end a dead connection. Limits of 1 to 3 s failed on a busy computer.
+const SWPC_CONNECT_LIMIT_S = 10
+const SWPC_SILENCE_LIMIT_S = 15
+
+function _swpc_get(path; readtimeout=SWPC_SILENCE_LIMIT_S, connect_timeout=SWPC_CONNECT_LIMIT_S,
                    http_get::Function=HTTP.get)
     try
         limit = startswith(path,"/json/rtsw/") ? SWPC_MAX_BYTES : UPSTREAM_SMALL_MAX_BYTES
@@ -269,11 +274,8 @@ end
 
 function swpc_solar_wind(; fetch_product=_swpc_get, reference::Union{Nothing,DateTime}=nothing)
     sw = Dict{Symbol,Any}(:available => false)
-    # The RTSW products are ~1-2 MB (the retired 1-day products were KB-scale), so the 1 s default
-    # read timeout is too tight for a cold-connection download + parse; 5 s tolerates it while
-    # still bounding a stalled feed (the snapshot is cached and fetched off the request lock).
-    mag = fetch_product("/json/rtsw/rtsw_mag_1m.json"; readtimeout=5, connect_timeout=3)
-    pls = fetch_product("/json/rtsw/rtsw_wind_1m.json"; readtimeout=5, connect_timeout=3)
+    mag = fetch_product("/json/rtsw/rtsw_mag_1m.json")
+    pls = fetch_product("/json/rtsw/rtsw_wind_1m.json")
     instant = isnothing(reference) ? now(UTC) : reference
     magrow = _rtsw_latest(mag, [:bz_gsm, :bt]; reference=instant,
                           bounds = Dict(:bt => FIELD_MAGNITUDE_RANGE, :bz_gsm => FIELD_COMPONENT_RANGE))
@@ -501,7 +503,7 @@ function swpc_snapshot(; wait_timeout::Real=SWPC_REQUEST_WAIT_S)
         throw(ArgumentError("wait_timeout must be finite and nonnegative"))
     fresh, task = lock(_SWPC_LOCK) do
         c = _received_entry(_SWPC_CACHE[])
-        c !== nothing && (time() - c[1]) <= SWPC_TTL ? (c[2], nothing) :
+        c !== nothing && still_fresh(c[1], SWPC_TTL) ? (c[2], nothing) :
             (nothing, _start_swpc_refresh_locked())
     end
     fresh !== nothing && return fresh
@@ -529,7 +531,7 @@ precompile(Core.kwcall,
 function swpc_snapshot_cached_or_refresh()
     fresh, stale = lock(_SWPC_LOCK) do
         c = _received_entry(_SWPC_CACHE[])
-        if c !== nothing && (time() - c[1]) <= SWPC_TTL
+        if c !== nothing && still_fresh(c[1], SWPC_TTL)
             (c[2], nothing)
         else
             _start_swpc_refresh_locked()
@@ -575,6 +577,7 @@ function upstream_assessment(snap; reference::DateTime=now(UTC))
         value === nothing || freshness.stale ? nothing : Int(alerting(value))
     inputs = (scales = level(g, scf, !=("0")), kp = level(kpv, kpf, >=(5)),
               bz = level(bz, swf.mag, <(-10)), speed = level(sp, swf.plasma, >(600)))
+    # One reason for each raised input, in the order of `inputs`: `compute_alert_state` relies on it.
     inputs.scales === 1 && push!(reasons, "NOAA G$g geomagnetic storm")
     inputs.kp === 1 && push!(reasons, "Kp $(kpv) (storm level)")
     inputs.bz === 1 && push!(reasons, "L1 Bz $(round(bz; digits=1)) nT southward")

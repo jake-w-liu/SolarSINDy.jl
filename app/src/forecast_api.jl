@@ -32,6 +32,9 @@ isdefined(@__MODULE__, :read_table) || include(_shared_source("tables.jl"))
 # Verified against the geomagnetic-storm literature: the widely adopted Dst classification
 # uses primary division points -50 / -100 / -200 nT, with an extended minor tier
 # (-30..-50 nT). Sources recorded in app/README.md. Dst is in nT; more negative = stronger.
+"Whether a value kept at `stored` (seconds, as given by `time()`) still counts. A time in the future is left from before the clock was set back."
+still_fresh(stored::Real, limit::Real) = 0 <= time() - stored <= limit
+
 const THREAT_LABELS = ("Quiet", "Minor storm", "Moderate storm", "Intense storm", "Extreme storm")
 const THREAT_BANDS_NT = (-30.0, -50.0, -100.0, -200.0)   # upper edge of levels 1..4
 const CURRENT_OPERATIONAL_MODEL_VERSION = "inertial_sindy"
@@ -1653,19 +1656,26 @@ function _alert_depth_nt(x::Real)
     return string(Int(rounded))
 end
 
-"""Active alert summary derived from the current threat status."""
-function build_alerts(df::DataFrame, st=build_status(df))
-    getproperty(st, :available) == false && return (active=false, alerts=[], generated_utc=st.generated_utc)
-    th = st.threat
+"Highest storm class that the forecast expects or watches; 0 without a valid forecast."
+expected_class(st) = getproperty(st, :available) == true && get(st, :stale, false) != true ? max(st.threat.level, st.threat.watch ? st.threat.watch_level : 0) : 0
+
+"""Active alert summary derived from the current threat status and the notice of the outlook for the next days."""
+function build_alerts(df::DataFrame, st=build_status(df), notice=nothing)
     alerts = NamedTuple[]
+    notice !== nothing && notice.class > expected_class(st) &&
+        push!(alerts, (severity=notice.label, level=notice.class, kind="outlook", message="There is " * notice.reason * "."))
+    getproperty(st, :available) == false && return (active=!isempty(alerts), alerts=alerts, generated_utc=st.generated_utc)
+    th = st.threat
     if th.level >= 1
-        push!(alerts, (severity=th.label, level=th.level, kind="forecast",
-                       message="Forecast Dst reaches $(_alert_depth_nt(th.point_min_dst_nt)) nT " *
+        pushfirst!(alerts, (severity=th.label, level=th.level, kind="forecast",
+                       message=haskey(th, :reason) ? uppercasefirst(th.reason) * "." :
+                               "Forecast Dst reaches $(_alert_depth_nt(th.point_min_dst_nt)) nT " *
                                "($(th.label)) within the next $(round(something(st.lead_time.forecast_horizon_hours, 0.0); digits=1)) h."))
     end
     if th.watch && th.watch_level > th.level
         push!(alerts, (severity=th.watch_label, level=th.watch_level, kind="watch",
-                       message="The conservative 90% alerting edge reaches " *
+                       message=haskey(th, :watch_reason) ? "There is " * th.watch_reason * "." :
+                               "The conservative 90% alerting edge reaches " *
                                "$(_alert_depth_nt(th.interval_lower_edge_min_dst_nt)) nT " *
                                "($(th.watch_label) range) at one or more horizons."))
     end

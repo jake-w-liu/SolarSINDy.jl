@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+ "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd template for the SolarSINDy storm forecast service (macOS): every five minutes a Dst forecast for the
+  next seven hours.
+
+  Prefer the install script, which fills every placeholder below and creates the folders:
+    deploy/install_launchd.sh <CLONE_DIR> storm
+  Manual install: replace EVERY placeholder in the dict below with a literal value, create __STORM_DIR__/log,
+  copy to ~/Library/LaunchAgents/, then bootstrap with:
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.solarsindy.storm-service.plist
+
+  Complete placeholder list for this template:
+
+    __JULIA_BIN__     absolute path to the julia launcher (the stable juliaup shim, see the live-monitor template)
+    __CLONE_DIR__     absolute path to the SolarSINDy.jl clone
+    __STORM_DIR__     folder of the service (default __CLONE_DIR__/var/storm_service)
+    EXTRA_ENV marker  the commented marker line inside EnvironmentVariables. The install script replaces it
+                      with SOLARSINDY_STORM_MODEL and SOLARSINDY_STORM_WATCH_CHANCE when they are set. A manual
+                      install replaces it with its own <key>/<string> pairs, or deletes it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.solarsindy.storm-service</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__JULIA_BIN__</string>
+    <string>--project=__CLONE_DIR__/app</string>
+    <string>__CLONE_DIR__/app/storm_service.jl</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__CLONE_DIR__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SOLARSINDY_STORM_DIR</key>
+    <string>__STORM_DIR__</string>
+    <key>JULIA_NUM_THREADS</key>
+    <string>2</string>
+    <!-- __EXTRA_ENV__ -->
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+
+  <key>StandardOutPath</key>
+  <string>__STORM_DIR__/log/launchd.out</string>
+
+  <key>StandardErrorPath</key>
+  <string>__STORM_DIR__/log/launchd.err</string>
+</dict>
+</plist>

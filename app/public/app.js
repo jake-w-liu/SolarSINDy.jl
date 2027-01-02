@@ -4,7 +4,8 @@
 // shown with its 90%-target interval, lead time is stated against the physical L1
 // ceiling, and empirical live performance is reported on matched comparator rows.
 
-const WONG = { obs: "#e69f00", fcst: "#0072b2", band: "rgba(0,114,178,0.20)" };
+// Observed orange and forecast blue, the same as in storm.js.
+const INK = { obs: "#e76624", fcst: "#338ced", band: "rgba(51,140,237,0.22)", surface: "#151d33" };
 const TIER_COLORS = ["#2e9e6b", "#c9a227", "#d55e00", "#c0392b", "#8e44ad"];
 const PULK = [18, 42, 66, 90];   // Unit-converted Pulkkinen et al. (2013) threshold magnitudes [nT/min]
 const THREAT_CLASSES = ["threat-0","threat-1","threat-2","threat-3","threat-4"];
@@ -80,6 +81,13 @@ async function ensurePlotly() {
   return true;
 }
 
+// A panel without data shows its text only, not an empty plot area.
+function clearPlot(id) {
+  if (window.Plotly) Plotly.purge(id);
+  $(id).classList.add("hidden");
+}
+const showPlot = (id) => $(id).classList.remove("hidden");
+
 async function fetchJSON(path) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -91,6 +99,25 @@ async function fetchJSON(path) {
     clearTimeout(timeout);
   }
 }
+
+// A missed poll keeps the last product through its validity time. While the storm
+// service is in use, losing that forecast must also mark the hourly substitute.
+const lastAnswers = {};
+function orLast(path, answer) {
+  const now = Date.now();
+  if (answer) lastAnswers[path] = { answer, received: now };
+  const last = lastAnswers[path];
+  if (!last) return null;
+  const state = last.answer;
+  const product = state.available ? state.forecast || state.outlook : null;
+  if (!product) return now < last.received + 15 * 60000 ? state : null;
+  if (now <= Date.parse(product.valid_until)) return state.outlook ? currentOutlook(state, now) : state;
+  if (path === "/api/storm" && state.in_use && now <= Date.parse(product.issued) + 24 * 3600000) {
+    return { available: false, in_use: true, reason: "The last storm forecast has expired and no newer one was received." };
+  }
+  return null;
+}
+const NO_ANSWER = "The server of this page does not answer. It is asked again every minute.";
 
 function relTime(iso) {
   if (!iso) return "—";
@@ -219,8 +246,8 @@ function renderThreat(st) {
   el.classList.remove("threat-unknown");
   if (!st || st.available === false) {
     el.classList.add("threat-unknown");
-    $("threat-level").textContent = "—";
-    $("threat-label").textContent = st && st.message ? st.message : "awaiting forecast data";
+    $("threat-level").textContent = "UNKNOWN";      // no valid forecast is not the same as quiet
+    $("threat-label").textContent = st && st.message ? st.message : "no valid forecast at the moment";
     $("cur-dst").textContent = "—";
     $("cur-dst-time").textContent = "";
     $("worst-dst").textContent = "—";
@@ -235,6 +262,8 @@ function renderThreat(st) {
   el.classList.add(`threat-${th.level}`);
   $("threat-level").textContent = th.label.toUpperCase();
   $("threat-label").textContent = th.basis;
+  $("cur-dst-key").textContent = "Dst used at issue (nT)";
+  $("worst-dst-key").textContent = "Conservative 90% alerting edge (nT)";
   $("cur-dst").textContent = fmt(st.latest_observation ? st.latest_observation.dst_nt : null, 0);
   const anchorTime = st.latest_observation && st.latest_observation.time_utc;
   $("cur-dst-time").textContent = anchorTime ? `hour tag ${anchorTime}` : "hour tag unavailable";
@@ -386,9 +415,10 @@ async function renderForecast(forecast, history, status) {
   const cap = $("forecast-caption");
   $("interval-badge").textContent = forecast && forecast.interval_source ? `interval: ${forecast.interval_source}` : "—";
   if (!forecast || !forecast.horizons || forecast.horizons.length === 0) {
-    Plotly.purge("forecast-plot"); renderSeverityLine(null);
+    clearPlot("forecast-plot"); renderSeverityLine(null);
     cap.textContent = "No active forecast cycle in the log yet."; return;
   }
+  showPlot("forecast-plot");
   const H = forecast.horizons;
   const product = productName(forecast) || productName(status);
   const anchorT = forecast.anchor_dst_time_utc, anchorY = forecast.anchor_dst_nt;
@@ -433,15 +463,15 @@ async function renderForecast(forecast, history, status) {
   // calibration panel (coverage) rather than a per-hour band here, which mixes leads and
   // reads as visual noise; the dotted past-forecast line below carries the prediction.
   traces.push({ x: fx, y: hi, mode:"lines", line:{width:0}, hoverinfo:"skip", showlegend:false });
-  traces.push({ x: fx, y: lo, mode:"lines", line:{width:0}, fill:"tonexty", fillcolor:WONG.band,
+  traces.push({ x: fx, y: lo, mode:"lines", line:{width:0}, fill:"tonexty", fillcolor:INK.band,
     name:"90% interval", hoverinfo:"skip" });
   // previously issued product forecasts for verified hours (dotted), drawn under the observed reality
   if (track.x.length) traces.push({ x: track.x, y: track.y, mode:"lines",
-    name:"Verified issued", line:{color:WONG.fcst, width:1.6, dash:"dot"}, opacity:0.9,
+    name:"Verified issued", line:{color:INK.fcst, width:1.6, dash:"dot"}, opacity:0.9,
     hovertemplate:"issued %{y:.0f} nT<extra></extra>" });
   // observed reality (on top)
   if (ox.length) traces.push({ x: ox, y: oy, mode:"lines+markers", name:"Observed Dst",
-    line:{color:WONG.obs, width:2}, marker:{size:5} });
+    line:{color:INK.obs, width:2}, marker:{size:5} });
   // The served product is issued only at the scored target hours. Connect those centers to the anchor as
   // a guide to the eye; do not substitute the legacy inertial-SINDy 15-minute diagnostic trajectory.
   const fcx = px;
@@ -452,11 +482,11 @@ async function renderForecast(forecast, history, status) {
   const plotProduct = escPlot(product);
   const lineName = `${plotProduct} forecast`;
   traces.push({ x: fcx, y: fcy, mode:"lines", name:lineName,
-    line:{color:WONG.fcst, width:2.2},
+    line:{color:INK.fcst, width:2.2},
     hovertemplate:`${lineName} %{y:.1f} nT<extra></extra>` });
-  // markers at the issued hourly horizons (the scored targets): darker + larger to flag the scored points.
+  // markers at the issued hourly horizons (the scored targets)
   traces.push({ x: px, y: opY, mode:"markers", name:`issued horizons (${plotProduct})`,
-    marker:{size:7, color:"#004e7a", line:{color:"#cfe3f5", width:1}},
+    marker:{size:9, color:INK.fcst, line:{color:INK.surface, width:2}},
     hovertemplate:"issued %{y:.1f} nT<extra></extra>" });
 
   const layout = Object.assign(PLOT_LAYOUT(), { shapes, annotations: anns });
@@ -473,21 +503,19 @@ async function renderForecast(forecast, history, status) {
     h.superlearner_cal_shadow_status === "ok" || String(h.superlearner_cal_shadow_status || "").startsWith("warmup:"));
   const shadowReady = shadowCollecting && H.every(h => h.superlearner_cal_shadow_status === "ok");
   const shadowNote = shadowCollecting
-    ? ` A separately identified calibration shadow is being logged prospectively${shadowReady ? "" : "; some internal steps are still warming up"}; it is not drawn, served, or used for alerts.`
+    ? ` A second method for the ranges is logged as a trial${shadowReady ? "" : " and is still warming up"}. It is not drawn or used for alerts.`
     : "";
-  cap.innerHTML = `Dark markers: ${esc(product)} issued <span data-reltime="${esc(forecast.issue_time_utc)}">${esc(relTime(forecast.issue_time_utc))}</span> from solar wind through `
-    + `<span data-reltime="${esc(forecast.latest_solar_wind_utc)}">${esc(relTime(forecast.latest_solar_wind_utc))}</span>. L1 look-ahead drives target hours already measured upstream; beyond the L1-known window, Bz/By relax toward quiet with a longer timescale during rapid Dst deepening. `
-    + `Solid blue connects the anchor observation and the ${esc(product)} issued centers as a visual guide; no sub-hour ${esc(product)} values are claimed. `
-    + `Shaded: the served 90% target interval (${esc(src)}); served-center coverage is assessed empirically and no distribution-free guarantee is claimed. A watch appears when the conservative alerting edge—the deepest 90% lower edge across the served and predecessor safety stages—enters a stronger Dst range than the point forecast. `
-    + `Dotted blue: previously issued forecasts for hours that now have observed Dst (orange). `
-    + `The vertical dashed line marks the latest issue time; horizontal dotted lines mark Dst storm tiers. Genuine new-disturbance lead is the L1 transit (~30–60 min).${shadowNote}`;
+  cap.innerHTML = `${esc(product)}, issued <span data-reltime="${esc(forecast.issue_time_utc)}">${esc(relTime(forecast.issue_time_utc))}</span> from solar wind measured up to `
+    + `<span data-reltime="${esc(forecast.latest_solar_wind_utc)}">${esc(relTime(forecast.latest_solar_wind_utc))}</span>. The dots are the forecast hours. The line between them guides the eye, and no sub-hour values are claimed. `
+    + `The shaded range is meant to hold nine of ten outcomes (method: ${esc(src)}). Dotted blue shows earlier forecasts for hours whose Dst is known by now (orange). `
+    + `A watch appears when the lower end of the ranges reaches a stronger storm level than the forecast itself.${shadowNote}`;
 }
 
 async function renderHistory(history) {
   const cap = $("history-caption");
   if (!history || !Array.isArray(history.rows)) {
     $("cov-badge").textContent = "—";
-    if (window.Plotly) Plotly.purge("history-plot");
+    clearPlot("history-plot");
     cap.textContent = "Forecast history is currently unavailable.";
     return;
   }
@@ -495,18 +523,19 @@ async function renderHistory(history) {
   const rows = (history.rows || []).filter(r => r.observed_dst_nt != null && r.pred_dst_nt != null);
   $("cov-badge").textContent = history.coverage_90 != null
     ? `empirical coverage ${fmt(history.coverage_90,3)} · n ${rows.length}` : "—";
-  if (rows.length === 0) { Plotly.purge("history-plot"); cap.textContent = "No verified forecasts in this window yet."; return; }
+  if (rows.length === 0) { clearPlot("history-plot"); cap.textContent = "No verified forecasts in this window yet."; return; }
 
+  showPlot("history-plot");
   const obs = observedSeries(history);
   const inside = rows.filter(r => r.inside_90ci === true);
   const outside = rows.filter(r => r.inside_90ci === false);
-  const pt = (rs, color, name) => ({ x: rs.map(r=>r.target_utc), y: rs.map(r=>r.pred_dst_nt),
-    mode:"markers", name, marker:{size:5, color, opacity:0.8} });
+  const pt = (rs, color, symbol, name) => ({ x: rs.map(r=>r.target_utc), y: rs.map(r=>r.pred_dst_nt),
+    mode:"markers", name, marker:{size:symbol === "x" ? 7 : 5, color, symbol, opacity:0.85} });
 
   const traces = [
-    { x: obs.x, y: obs.y, mode:"lines", name:"Observed Dst", line:{color:WONG.obs, width:2} },
-    pt(inside, "rgba(46,158,107,0.85)", "forecast · inside 90%"),
-    pt(outside, "rgba(192,57,43,0.9)", "forecast · outside 90%"),
+    { x: obs.x, y: obs.y, mode:"lines", name:"Observed Dst", line:{color:INK.obs, width:2} },
+    pt(inside, INK.fcst, "circle", "forecast · inside 90%"),
+    pt(outside, "#e2574c", "x", "forecast · outside 90%"),
   ];
   const ally = [...obs.y, ...rows.map(r=>r.pred_dst_nt)].filter(v=>v!=null && !Number.isNaN(v));
   const ymin = ally.length ? Math.min(...ally) : -50, ymax = ally.length ? Math.max(...ally) : 20;
@@ -516,7 +545,7 @@ async function renderHistory(history) {
   await Plotly.react("history-plot", traces, layout, {displayModeBar:"hover", displaylogo:false, scrollZoom:true, responsive:true});
 
   cap.innerHTML = `Last ${fmt(history.hours,0)} h of issued forecasts, scored after observation (n=${rows.length}). `
-    + `Green = observation fell inside the 90% interval, red = outside. `
+    + `Dots: the observation fell inside the 90% interval; crosses: outside. `
     + `Empirical coverage ${fmt(history.coverage_90,3)} vs target 0.90; small samples are provisional.`;
 }
 
@@ -556,9 +585,9 @@ function renderCalib(status) {
   const best = mature && vals.length ? Math.min(...vals) : null;
 
   let html = `<div class="big">
-      <div class="stat"><div class="v">${fmt(opCov,3)}</div><div class="k">empirical coverage (90% target)</div></div>
-      <div class="stat"><div class="v">${bse(opRmse)}</div><div class="k">served RMSE nT</div></div>
-      <div class="stat"><div class="v">${opN}</div><div class="k">verified forecasts</div></div>
+      <div class="stat"><div class="v">${opCov == null ? "—" : fmt(100 * opCov, 1) + "%"}</div><div class="k">Outcomes inside the 90% range</div></div>
+      <div class="stat"><div class="v">${bse(opRmse)}</div><div class="k">RMSE of the served forecast (nT)</div></div>
+      <div class="stat"><div class="v">${opN}</div><div class="k">Verified forecasts</div></div>
     </div>
     <table><thead><tr><th>matched point forecast (n=${matchedN})</th><th>RMSE [nT]</th></tr></thead><tbody>`;
   for (const [name, v] of rows) {
@@ -575,16 +604,14 @@ function renderCalib(status) {
   const nLive = c.n_verified_current_source != null ? c.n_verified_current_source : 0;
   const remaining = Math.max(0, minN - matchedN);
   const targetNoun = matchedN === 1 ? "target" : "targets";
-  const remainingNoun = remaining === 1 ? "row is" : "rows are";
+  const remainingNoun = remaining === 1 ? "target is" : "targets are";
   const nServed = c.n_verified_current_served_model != null ? c.n_verified_current_served_model : 0;
-  let note = `<strong>Product forecast: ${esc(product)}.</strong> The RMSE table uses only the ${matchedN} ${targetNoun} shared by every listed method. `;
-  note += `Verified rows accumulate across served pipelines, so they are counted per served label: `
-    + `${nServed} ${nServed === 1 ? "row has" : "rows have"} matured under the current label out of ${opN} in total. `;
-  if (!mature) note += `<strong>Provisional live evidence:</strong> ${remaining} more matched ${remainingNoun} required before the ${minN}-row live-skill reporting threshold; no best method is highlighted. `;
-  else note += `The ${minN}-row minimum reporting threshold is met; regime coverage still governs interpretation. `;
-  note += `Live intervals use <strong>${esc(liveSrc)}</strong> and target 90% coverage. The served-center shift and bounded online update do not retain a distribution-free coverage guarantee, so coverage is empirical. `;
-  if (nLive === 0) note += `No forecast from ${liveSrcNoun} has matured yet. `;
-  else note += `${nLive} verified ${nLive === 1 ? "forecast has" : "forecasts have"} matured from ${liveSrcNoun}. `;
+  let note = `The table compares all methods on the same ${matchedN} ${targetNoun}. The first row is the hourly forecast as it was issued. `;
+  if (nServed !== opN) note += `${nServed} of the ${opN} checked forecasts come from its present version, the others from earlier ones. `;
+  if (!mature) note += `<strong>The record is still short:</strong> ${remaining} more shared ${remainingNoun} needed before the best method is marked. `;
+  note += `The ranges are meant to hold nine of ten outcomes (method: ${esc(liveSrc)}). The method does not guarantee this, so the share is counted here. `;
+  if (nLive === 0) note += `No forecast from ${liveSrcNoun} has been checked yet. `;
+  else if (nLive !== opN) note += `${nLive} of the checked forecasts used ${liveSrcNoun}. `;
   // n_storm_verified counts distinct verified target hours with observed Dst <= -50 nT.
   if (c.deepest_obs_dst_nt != null && c.n_storm_verified === 0) note += `This live period has been geomagnetically quiet — deepest observed Dst `
     + `${fmt(c.deepest_obs_dst_nt,0)} nT, no verified target hour at or below −50 nT — so storm-time performance is not yet stress-tested.`;
@@ -592,6 +619,8 @@ function renderCalib(status) {
     + `${c.n_storm_verified} distinct target ${c.n_storm_verified === 1 ? "hour" : "hours"} at or below −50 nT ${c.n_storm_verified === 1 ? "has" : "have"} been verified.`;
   html += `<div class="note">${note}</div>`;
 
+  // What only the development of the hourly forecast needs stays folded.
+  const overview = html; html = "";
   if (c.by_served_model && c.by_served_model.length > 1) {
     html += `<table><thead><tr><th>served pipeline</th><th>n</th><th>empirical coverage</th><th>RMSE [nT]</th></tr></thead><tbody>`;
     for (const b of c.by_served_model) html += `<tr><td>${esc(b.product || b.served_model_version)}</td><td>${esc(b.n)}</td><td>${fmt(b.coverage_90,3)}</td><td>${bse(b.rmse_nt)}</td></tr>`;
@@ -633,7 +662,7 @@ function renderCalib(status) {
     }
   }
   html += renderVersionedShadowTrial(status.calibration_shadow_trial);
-  el.innerHTML = html;
+  el.innerHTML = overview + (html ? `<details><summary>Records of earlier versions and of the calibration trial</summary>${html}</details>` : "");
 }
 
 function renderVersionedShadowTrial(trial) {
@@ -697,7 +726,7 @@ function renderUpstream(status) {
     stat(fmt(plasmaCurrent ? sw.speed_kms : null, 0), "L1 wind", " km/s") +
     stat(fmt(bz, 1), "Bz GSM", " nT", bzStyle) +
     stat(fmt(magCurrent ? sw.bt_nt : null, 1), "Bt", " nT") +
-    stat(fmt(plasmaCurrent ? sw.density_cm3 : null, 1), "density", " cm⁻³") +
+    stat(fmt(plasmaCurrent ? sw.density_cm3 : null, 1), "Density", " cm⁻³") +
     stat(fmt(kp, 1), "Kp", "") +
     stat(g == null ? "—" : "G" + g, "NOAA scale", "");
 
@@ -726,15 +755,16 @@ async function renderDbdt(dbdt) {
     const stale = dbdt && dbdt.stale;
     const pending = dbdt && dbdt.refresh_in_progress;
     badge.textContent = pending ? (stale ? "stale · refreshing" : "refreshing") : (stale ? "stale" : "unavailable"); badge.style.color = "var(--ink-mute)";
-    stats.innerHTML = ""; $("dbdt-forecast").innerHTML = "";
+    stats.innerHTML = "";
     stn.textContent = "";
-    if (window.Plotly) Plotly.purge("dbdt-plot");
+    clearPlot("dbdt-plot");
     cap.textContent = stale
       ? "The latest USGS ground-magnetometer sample is too old or future-dated for a live dB/dt assessment."
       : "No current usable USGS ground-magnetometer data; this panel retries automatically. The Dst forecast above is unaffected.";
     if (pending) cap.textContent += " A refresh is in progress.";
     return;
   }
+  showPlot("dbdt-plot");
   const variation = dbdt.data_type === "variation";
   stn.textContent = "· USGS " + dbdt.station + (variation ? " variation (uncorrected)" : " adjusted (provisional)");
   const ct = dbdt.current_tier, mt = dbdt.max30_tier;
@@ -743,30 +773,13 @@ async function renderDbdt(dbdt) {
   const stat = (v, k, unit, color) =>
     `<div class="ustat"><span class="v" style="color:${color}">${v == null ? "—" : esc(v)}${unit}</span><span class="k">${k}</span></div>`;
   let statsHtml =
-    stat(fmt(dbdt.current_dbdt, 1), "current dB/dt", " nT/min", col(ct.level)) +
-    stat(fmt(dbdt.max30_dbdt, 1), "30-min max", " nT/min", col(mt.level));
+    stat(fmt(dbdt.current_dbdt, 1), "Current dB/dt", " nT/min", col(ct.level)) +
+    stat(fmt(dbdt.max30_dbdt, 1), "Largest of 30 min", " nT/min", col(mt.level));
   const ge = dbdt.geoelectric;
   if (ge) {
-    statsHtml += stat(fmt(ge.max_vkm, 2), "estimated |E| (30-min max)", " V/km", "var(--accent)");
+    statsHtml += stat(fmt(ge.max_vkm, 2), "Estimated |E|, largest of 30 min", " V/km", "var(--accent)");
   }
   stats.innerHTML = statsHtml;
-
-  // Fixed-historical-residual next-30-min forecast, when both feeds are live.
-  const fcEl = $("dbdt-forecast"), fc = dbdt.forecast;
-  if (fc) {
-    const exc = fc.exceedance.map(e => {
-      const lvl = Math.min(PULK.indexOf(e.threshold) + 1, 4);
-      const col = e.empirical_score >= 0.5 ? TIER_COLORS[lvl] : "var(--ink-mute)";
-      return `<span class="exc"><b style="color:${col}">${esc(Math.round(e.empirical_score * 100))}%</b> &gt;${esc(e.threshold)}</span>`;
-    }).join("");
-    fcEl.innerHTML = `<span class="fc-label">forecast · next ${esc(fc.horizon_min)} min</span>`
-      + `<span class="fc-pt">${fmt(fc.point_dbdt, 1)} nT/min</span>`
-      + `<span class="fc-ub">historical 90% upper estimate ≤ ${fmt(fc.ub90_dbdt, 1)}</span>`
-      + `<span class="fc-exc">historical exceedance score: ${exc}</span>`
-      + (fc.stale_inputs
-          ? `<span class="fc-stale" style="color:var(--t2)">⚠ L1 inputs ${fmt(fc.input_age_min, 0)} min old — unreliable</span>`
-          : "");
-  } else { fcEl.innerHTML = ""; }
 
   if (await ensurePlotly() && dbdt.series && dbdt.series.length) {
     const x = dbdt.series.map(s => s.t), y = dbdt.series.map(s => s.dbdt).filter(v => v != null && !Number.isNaN(v));
@@ -786,34 +799,33 @@ async function renderDbdt(dbdt) {
     + (variation ? `Adjusted measurements are unavailable; this is the same station's uncorrected variation product, in the sensor reference frame. Calibration, alignment, and instrument artifacts can affect the indicator. No geoelectric estimate or calibrated forecast is produced from it. `
                  : `The adjusted near-real-time product is provisional and can be revised during archival quality control. `)
     + `Dotted lines are the four unit-converted Pulkkinen et al. (2013) threshold magnitudes (18/42/66/90 nT/min); this display does not reproduce that study's nonoverlapping 20-min validation protocol. `
-    + `The plotted series is an observed <strong>nowcast</strong> and a GIC-hazard indicator, not a GIC measurement or grid-impact forecast.`;
-  if (dbdt.station_selection === "network_fallback") capHtml += ` FRD and CMO are unavailable; this is a separate observed location, not a replacement measurement for either station.`;
+    + `The plotted series is <strong>measured</strong>. It indicates a hazard of induced currents and is no measurement of such currents.`;
+  if (dbdt.stands_in_for) capHtml += ` ${esc(dbdt.stands_in_for)} gives no current data, so ${esc(dbdt.station)} stands in for it. The field can differ between the two places.`;
   if (ge) capHtml += ` Estimated <i>E</i> uses a 1-D uniform reference ground (ρ = ${fmt(ge.rho_ohm_m, 0)} Ω·m); `
     + `it is not a site-specific field measurement, GIC estimate, or grid-risk category.`;
-  if (fc) capHtml += ` The next-30-min forecast combines a ridge point model trained on archival USGS quasi-definitive data with a fixed historical normalized-residual distribution, while the live input is the provisional adjusted product; `
-    + `its upper estimate and empirical exceedance scores are not per-issue probabilities or online-updated coverage guarantees.`;
-  else capHtml += ` The retrospective 30-min model is not served live because its OMNI training drivers are time-shifted to the bow-shock nose whereas the available real-time feed is measured at L1; the observed nowcast remains available.`;
   if (dbdt.current_time_utc) capHtml += ` Observation: ${esc(dbdt.current_time_utc)} (<span data-reltime="${esc(dbdt.current_time_utc)}">${esc(relTime(dbdt.current_time_utc))}</span>).`;
   cap.innerHTML = capHtml;
 }
 
-function renderPipeline(status, dbdt) {
+function renderPipeline(status, dbdt, outlook, ground) {
   const sw = (status && status.upstream && status.upstream.solar_wind) || {};
   const us = (status && status.upstream_status) || {};
   const l1 = us.available ? `Bz ${fmt(us.mag_stale === false ? sw.bz_gsm_nt : null, 1)} nT · ${fmt(us.plasma_stale === false ? sw.speed_kms : null, 0)} km/s` : "L1 readings unavailable";
-  const dbdtIndicator = (dbdt && dbdt.available) ? `${fmt(dbdt.current_dbdt, 1)} nT/min · ${dbdt.current_tier.label}` : "USGS ground mag";
+  const limits = ground && ground.available ? ground.forecast.stations.find(s => s.station === ground.station) : null;
+  const dbdtIndicator = limits ? `up to ${rate(limits.limit90)} nT/min in the next 30 min at ${limits.name} (90% limit)` : (dbdt && dbdt.available) ? `${fmt(dbdt.current_dbdt, 1)} nT/min · ${dbdt.current_tier.label}` : "USGS magnetometers";
   const hasForecastIdentity = status && (status.served_product || status.served_model_version || status.model_version);
-  const forecastLabel = hasForecastIdentity ? `${productName(status)} forecast` : "forecast identity unavailable";
+  const forecastLabel = !hasForecastIdentity ? "no valid forecast" : productName(status) === "storm forecaster" ? "Seven-hour storm forecast" : `${productName(status)} forecast`;
   const l1Live = us.available && (us.mag_stale === false || us.plasma_stale === false);
   const dstLive = status && status.available !== false && !status.stale && !status.expired && hasForecastIdentity;
   const groundLive = dbdt && dbdt.available && !dbdt.stale;
+  const days = outlook && outlook.available ? outlook.outlook : null, cmesKnown = !!days && ["ok", "quiet"].includes(days.catalogue);
   const stages = [
-    { ic:"☉", nm:"Eruption", ds:"Flare / CME launch", tag:"future", tl:"not in this system (T2)" },
-    { ic:"🪐", nm:"CME transit", ds:"Heliosphere → arrival", tag:"future", tl:"CME models (T2)" },
+    { ic:"☉", nm:"Eruption", ds:cmesKnown ? `${days.cmes.length || "no"} CME${days.cmes.length === 1 ? "" : "s"} under way to the Earth` : "CMEs near the Sun", tag:cmesKnown ? "live" : "future", tl:cmesKnown ? "live (DONKI)" : "unavailable" },
+    { ic:"🪐", nm:"Next three days", ds:"Storm odds before the arrival", tag:days ? "live" : "future", tl:days ? "live outlook" : "unavailable" },
     { ic:"🛰", nm:"L1 solar wind", ds:l1, tag:l1Live ? "live" : "future", tl:l1Live ? "live (SWPC)" : "unavailable" },
     { ic:"🧲", nm:"Dst (ring current)", ds:forecastLabel, tag:dstLive ? "live" : "future", tl:dstLive ? "live nowcast" : "unavailable" },
-    { ic:"📈", nm:"dB/dt indicator", ds:dbdtIndicator, tag:groundLive ? "live" : "future", tl:groundLive ? "live (USGS)" : "unavailable" },
-    { ic:"⚡", nm:"GIC / grid", ds:"Transformer stress", tag:"future", tl:"T3/T4" },
+    { ic:"📈", nm:"Ground dB/dt", ds:dbdtIndicator, tag:limits || groundLive ? "live" : "future", tl:limits ? "live forecast" : groundLive ? "live (USGS)" : "unavailable" },
+    { ic:"⚡", nm:"Power grid", ds:"Currents in transformers", tag:"future", tl:"not forecast here" },
   ];
   const tagClass = { live:"tag-live", research:"tag-research", future:"tag-future" };
   $("pipeline").innerHTML = stages.map(s =>
@@ -825,11 +837,12 @@ async function renderNetwork(net) {
   const badge = $("network-badge"), cap = $("network-caption");
   if (!net || !net.stations || net.stations.length === 0) {
     badge.textContent = "unavailable"; badge.style.color = "var(--ink-mute)";
-    if (window.Plotly) Plotly.purge("network-plot");
+    clearPlot("network-plot");
     cap.textContent = "No current usable USGS network data; the map retries automatically. The single-station panel above is independent.";
     return;
   }
   if (!(await ensurePlotly())) return;
+  showPlot("network-plot");
   const S = net.stations;
   const maxLvl = Math.max(...S.map(s => s.tier.level || 0));
   badge.textContent = `${net.n_stations} stations`; badge.style.color = TIER_COLORS[maxLvl];
@@ -864,73 +877,89 @@ async function renderNetwork(net) {
     + (times.length ? ` Latest station observations span ${esc(times[0])} to ${esc(times[times.length - 1])}. Stations and the single-station panel refresh independently.` : "");
 }
 
-// Browser desktop notification on threat escalation (client-side; complements the server
-// webhook). Requests permission once; fires only when the level rises above the last seen.
-let _lastNotifiedLevel = null;
-function browserNotify(status) {
+// Desktop notification when the level rises, or when the forecast, the watch or the notice names a stronger storm than told so far
+// at this level: the rule of the webhook (notify.jl), without a message for a falling level. Requests permission once.
+// `notice`: null when the outlook gives none, undefined when there is no valid outlook. What was told then stays as it is.
+// `lost`: why a storm service that is in use has no forecast. The hourly forecast then stands in, and its quiet ends no danger.
+let _told = null;
+function browserNotify(status, notice, lost = null) {
   if (!("Notification" in window)) return;
   if (Notification.permission === "default") Notification.requestPermission().catch(() => {});
-  // An unavailable forecast is not quiet: keep the last level, so that its return is no escalation.
+  const say = (body) => {
+    if (Notification.permission !== "granted") return;
+    try { new Notification("⛬ Space-Weather alert", { body }); } catch (e) { /* notifications best-effort */ }
+  };
+  if (lost && _told && !_told.lost) { say(`The storm service gives no forecast. ${lost}`); _told.lost = true; }
+  // An unavailable forecast is not quiet: keep what was told, so that its return is no new danger.
   if (!status || !status.available) return;
-  const th = status.threat;
-  const pointLevel = th && Number.isFinite(th.level) ? th.level : 0;
-  const watchLevel = th && th.watch && Number.isFinite(th.watch_level) ? th.watch_level : pointLevel;
-  const lvl = Math.max(pointLevel, watchLevel);
-  if (Notification.permission === "granted" && _lastNotifiedLevel !== null && lvl > _lastNotifiedLevel) {
-    try {
-      const alertLabel = watchLevel > pointLevel ? th.watch_label : th.label;
-      const body = watchLevel > pointLevel
-        ? `The conservative 90% alerting edge reaches ${fmt(intervalLowerEdge(th), 0)} nT (${alertLabel} range).`
-        : `The point forecast reaches the ${alertLabel} range.`;
-      new Notification("⛬ Space-Weather alert", {
-        body,
-      });
-    } catch (e) { /* notifications best-effort */ }
+  const th = status.threat || {}, number = (x) => Number.isFinite(x) ? x : 0;
+  const expected = number(th.level), watched = th.watch ? Math.max(expected, number(th.watch_level)) : expected;
+  const named = { forecast: expected, watch: watched > expected ? watched : 0, notice: notice === undefined ? (_told ? _told.named.notice : 0) : notice && notice.class > watched ? notice.class : 0 };
+  // A storm that may come on one of the next days counts two steps less than an expected one, as in the webhook.
+  const level = Math.max(expected, Number.isFinite(th.watch_priority) ? th.watch_priority : watched, named.notice - 2);
+  const before = _told, same = before !== null && level === before.level;
+  if (lost && before && level <= before.level) return;
+  const isNew = (source) => named[source] >= level && named[source] > before.named[source];
+  if (before && (level > before.level || same && Object.keys(named).some(isNew))) {
+    const texts = {
+      forecast: th.reason ? `${th.reason}.` : `The point forecast reaches the ${th.label} range.`,
+      watch: th.watch_reason ? `There is ${th.watch_reason}.` : `The conservative 90% alerting edge reaches ${fmt(intervalLowerEdge(th), 0)} nT (${th.watch_label} range).`,
+      notice: notice && named.notice ? `There is ${noticeText(notice)}.` : "",
+    };
+    say(Object.keys(named).filter(source => named[source] > 0 && texts[source]).map(source => texts[source]).join(" "));
   }
-  _lastNotifiedLevel = lvl;
+  const kept = (source) => same ? Math.max(named[source], before.named[source]) : named[source];
+  _told = { level, named: { forecast: kept("forecast"), watch: kept("watch"), notice: kept("notice") }, lost: !!lost };
 }
 
 // ---- main refresh loop -----------------------------------------------------------------
-async function refresh() {
-  // Every endpoint is fetched independently (.catch → null) so a single failed/500 fetch can never reject
-  // the whole batch and blank the dashboard. Each panel then renders inside its own guard, so one panel's
-  // error does not stop the others. The header banner reflects only whether the core status loaded.
-  const [health, status, forecast, history, dbdt, network] = await Promise.all([
-    fetchJSON("/api/health").catch(() => null),
-    fetchJSON("/api/status").catch(() => null),
-    fetchJSON("/api/forecast").catch(() => null),
-    fetchJSON("/api/history?hours=72").catch(() => null),
-    fetchJSON("/api/dbdt").catch(() => null),
-    fetchJSON("/api/network").catch(() => null),
-  ]);
-  $("health-dot").className = "dot " + (health && health.status === "ok" ? "dot-ok" : "dot-bad");
-  if (status) {
-    setError(null);
+// Banner, browser notification and outlook. `main` is the forecast in use: the storm forecast (`fromStorm`) or the status of the hourly one.
+async function renderMain(main, fromStorm, storm, outlook, health) {
+  const usable = !!main && main.available !== false, hourlyAvailable = !fromStorm && !!main && main.available === true;
+  const upd = $("updated");
+  $("earlier-role").textContent = fromStorm ? "· for comparison" : hourlyAvailable ? "· in use, because the storm service has no forecast" : "";
+  // A storm service that is in use and has failed: the hourly forecast stands in, and the banner says so.
+  const lost = !fromStorm && storm && storm.available === false && storm.in_use ? storm.reason : null;
+  $("lost-flag").classList.toggle("hidden", !lost);
+  $("lost-flag").textContent = !lost ? "" : `NO STORM FORECAST · ${lost} ${usable ? "This level comes from the hourly forecast." : "There is no hourly forecast either."}`;
+  $("health-dot").className = "dot " + (usable && !lost && (fromStorm || (health && health.status === "ok")) ? "dot-ok" : "dot-bad");
+  if (usable) {
     // Show forecast ISSUE age, not the status generation time: a stale cycle would otherwise
     // read "updated seconds ago" because generated_utc is always now.
-    const upd = $("updated");
-    if (status.available === false) {
-      delete upd.dataset.reltime; delete upd.dataset.relprefix;
-      upd.textContent = "forecast unavailable";
-    } else {
-      const issued = status.forecast_issue_utc || status.generated_utc;
-      upd.dataset.reltime = issued; upd.dataset.relprefix = "forecast issued ";
-      upd.textContent = "forecast issued " + relTime(issued);
-    }
-    try { renderThreat(status); browserNotify(status); renderUpstream(status); renderCalib(status); renderPipeline(status, dbdt); }
-    catch (e) { console.error(e); }
-    if (status.available === false) $("health-dot").className = "dot dot-bad";
+    const issued = main.forecast_issue_utc || main.generated_utc;
+    upd.dataset.reltime = issued; upd.dataset.relprefix = "forecast issued ";
+    upd.textContent = "forecast issued " + relTime(issued);
   } else {
-    renderThreat(null);
-    renderUpstream(null);
-    renderCalib(null);
-    renderPipeline(null, dbdt);
-    const upd = $("updated");
     delete upd.dataset.reltime; delete upd.dataset.relprefix;
     upd.textContent = "forecast unavailable";
-    setError("Backend status unavailable; other panels may still update.");
-    $("health-dot").className = "dot dot-bad";
   }
+  try { if (fromStorm) renderStormThreat(main); else renderThreat(main); } catch (e) { console.error(e); }
+  try { browserNotify(main, outlook && outlook.available ? outlook.outlook.notice : undefined, lost); } catch (e) { console.error(e); }
+  const threat = usable && !main.stale && main.threat || {};
+  try { renderOutlook(outlook, Math.max(threat.level || 0, threat.watch && threat.watch_level || 0)); } catch (e) { console.error(e); }
+  try { await renderStorm(storm, hourlyAvailable, fromStorm); } catch (e) { console.error(e); }
+}
+
+async function refresh() {
+  // Every endpoint is fetched independently (failure → null) so a single failed/500 fetch can never reject
+  // the whole batch and blank the dashboard. Each panel then renders inside its own guard, so one panel's
+  // error does not stop the others.
+  const get = (path) => fetchJSON(path).catch(() => null);
+  const others = Promise.all(["/api/health", "/api/status", "/api/forecast", "/api/history?hours=72", "/api/dbdt", "/api/network"].map(get));
+  const [storm, outlook, ground] = await Promise.all(["/api/storm", "/api/outlook", "/api/ground"].map(path => get(path).then(answer => orLast(path, answer))));
+  // The storm service supplies the main forecast, and its picture does not wait for the other answers.
+  let main = storm && storm.summary && storm.summary.available ? storm.summary : null;
+  const early = main !== null;
+  if (early) await renderMain(main, true, storm, outlook, null);
+  try { await renderGround(ground); } catch (e) { console.error(e); }
+  const [health, status, forecast, history, dbdt, network] = await others;
+  // Without a storm forecast the hourly forecast takes its place.
+  if (!early) main = status && status.storm && status.storm.available ? status.storm : status;
+  const fromStorm = main !== status;
+  if (!early) await renderMain(main, fromStorm, storm, outlook, health);
+  setError(status ? null : fromStorm ? "The status of the hourly forecast and of the NOAA readings is not available. The storm forecast is not affected."
+    : "Backend status unavailable; other panels may still update.");
+  try { renderUpstream(status); renderCalib(status); renderPipeline(fromStorm ? { ...status, ...main } : status, dbdt, outlook, ground); } catch (e) { console.error(e); }
   try { await renderForecast(forecast, history, status); } catch (e) { console.error(e); }
   try { await renderHistory(history); } catch (e) { console.error(e); }
   try { await renderDbdt(dbdt); } catch (e) { console.error(e); }

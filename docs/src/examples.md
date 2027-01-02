@@ -107,3 +107,32 @@ command:
 julia --project=validation -e 'using Pkg; Pkg.instantiate()'
 julia --project=validation validation/canonical_figure_generation.jl
 ```
+
+## Checks of the Hourly Monitor
+
+Two scripts compute the stored forecasts of the monitor's method again and compare them with the forecasts that the
+deployed files give:
+
+```bash
+julia --project=. validation/operational/superlearner_serving_identity.jl
+julia --project=. validation/operational/static_stack_served_identity.jl
+```
+
+A third one checks a running monitor and its record:
+
+```bash
+julia --project=. validation/operational/operational_readiness_audit.jl \
+  --write-report --require-api --require-fresh
+```
+
+They read tables that the repository does not contain. The scripts that write these tables are also in
+`validation/operational/`. Most of them read an OMNI extraction, whose path `SOLARSINDY_OMNI_EXTRACTED` gives. Run them in
+this order:
+
+1. `analog_base_table.jl`, for both identity checks. Set `SOLARSINDY_ANALOG_STATIC_STACK=deploy/static_stack.csv`, because the
+   script stops without the weights of the static stack.
+2. `superlearner_rolling.jl`, `superlearner_learn.jl` and `superlearner_build_deploy.jl --folds=2025`, each with
+   `JULIA_NUM_THREADS=8`, for the first check.
+3. `operational_replay.jl`, `operational_broad_replay.jl`, `operational_gscale_replay.jl`, `noaa_kp_forecast_replay.jl`,
+   `temerin_dst_archive_replay.jl` and `inertial_sindy_issue_identity.jl`, for the check of the running monitor. It also needs
+   the logs of this monitor.

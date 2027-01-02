@@ -5,8 +5,7 @@
 # validation. Ground dB/dt is an indicator of potential GIC hazard, not a GIC measurement or
 # a universal grid-impact scale.
 #
-# This is an observed ground-dB/dt *nowcast*, distinct from the retrospective offline-replay
-# model in `forecaster.jl`.
+# This is the measured rate. Limits for the next thirty minutes come from the storm service, see `ground_state` in storm.jl.
 # Robust: graceful degradation if USGS is unreachable; short-TTL cache so frequent dashboard
 # polls do not hammer the public service.
 #
@@ -23,6 +22,9 @@ const DBDT_TTL = 55.0
 const DBDT_MAX_AGE_MIN = 10.0
 const DBDT_CACHE_MAX = 32
 const USGS_REFRESH_WAIT_S = 4.0
+# Requests run in the background, so that nobody waits for them. A busy computer may need several seconds to open a connection.
+const USGS_CONNECT_LIMIT_S = 10
+const USGS_SILENCE_LIMIT_S = 15
 const _DBDT_CACHE = Dict{Tuple{String,Int},Any}()  # (station, window_minutes) => (fetch_time, nowcast)
 const _DBDT_REFRESH_TASKS = Dict{Tuple{String,Int},Task}()
 const _DBDT_LOCK = ReentrantLock()
@@ -123,7 +125,7 @@ function _fetch_usgs(station::AbstractString, minutes::Int; http_get::Function=H
         # Valid USGS responses can exceed a few seconds. Retrieval runs behind the bounded
         # background worker; API callers retain their separate, nonblocking wait budget.
         return _upstream_json(http_get, url, UPSTREAM_SMALL_MAX_BYTES;
-                              readtimeout=15, connect_timeout=5)
+                              readtimeout=USGS_SILENCE_LIMIT_S, connect_timeout=USGS_CONNECT_LIMIT_S)
     catch e
         e isa InterruptException && rethrow()
         @warn "USGS dB/dt fetch failed" station exception=e
@@ -473,7 +475,7 @@ function usgs_dbdt(; station::AbstractString = "FRD", minutes::Int = 120,
         task = get(_DBDT_REFRESH_TASKS, key, nothing)
         (_received_entry(get(_DBDT_CACHE, key, nothing)), task !== nothing && !istaskdone(task))
     end
-    if cached_entry !== nothing && (time() - cached_entry[1]) <= DBDT_TTL
+    if cached_entry !== nothing && still_fresh(cached_entry[1], DBDT_TTL)
         return merge(_current_dbdt_result(cached_entry[2]; reference, cached=true),
                      (refresh_in_progress=refreshing,))
     end

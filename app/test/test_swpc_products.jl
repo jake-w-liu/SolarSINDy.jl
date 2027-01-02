@@ -128,8 +128,7 @@ end
         return _build_swpc_snapshot(; fetch_product=product, reference=t)
     end
     observe(snap) = upstream_assessment(snap; reference=t)
-    state(snap) = compute_alert_state((available=false,),observe(snap),nothing;
-                                       ctx=_new_alert_context())
+    state(snap) = (reset_notify!(); compute_alert_state((available=false,),observe(snap),nothing))
     @test !snapshot().available
     for (field,plasma) in ((mag,nothing),(nothing,wind),(reverse(mag),wind))
         snap = snapshot(;field,plasma)

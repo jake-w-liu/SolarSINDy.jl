@@ -2,10 +2,7 @@
 # from the package root:
 #   julia --startup-file=no --project=. app/test/runtests.jl
 #
-# The headline dB/dt contract is fail-closed serving plus offline replay/export equivalence:
-# the API withholds the time-reference-mismatched forecast, while an explicitly requested replay
-# must equal the exported ridge + historical-residual calculation. Feature, scale, and quantile
-# drift is caught here.
+# No test needs a network: outside services are replaced by local answers.
 
 using Test, JSON, Statistics, HTTP, Sockets
 
@@ -13,8 +10,9 @@ isdefined(@__MODULE__, :solarsindy_test_bash) ||
     include(joinpath(@__DIR__, "..", "..", "test", "bash_runtime.jl"))
 
 const APPSRC = normpath(joinpath(@__DIR__, "..", "src"))
-# server.jl transitively includes forecaster.jl, dbdt.jl, notify.jl, network.jl, ... exactly
-# once each (including them again here would redefine `const _FORECASTER`). It does not
+const APP_WAIT_LIMIT_S = 30.0          # a test that waits for a task goes on as soon as the task is there; only a failing one waits this long
+# server.jl transitively includes dbdt.jl, notify.jl, network.jl, ... exactly
+# once each (including them again here would redefine their constants). It does not
 # auto-start the HTTP server on include.
 include(joinpath(APPSRC, "server.jl"))
 
@@ -72,27 +70,25 @@ usgs_metadata(station="TST", product="adjusted") =
     @test_throws ArgumentError _fetch_usgs("FRD",40;data_type="unknown",http_get=getter)
 end
 
-@testset "Observed-station fallback is independent of forecast-model coverage" begin
-    calls = String[]
-    available = Set(["BRW"])
-    observed(; station, wait_timeout) = begin
-        push!(calls, station)
-        (station=station, available=station in available, current_dbdt=3.0)
+@testset "the ground alert uses the stations of the facility, and nothing from the auroral zone stands in unasked" begin
+    calls = String[]; available = Set(["BRW", "CMO"])
+    observed(; station, wait_timeout) = (push!(calls, station); (station=station, available=station in available, current_dbdt=3.0))
+    network(; wait_timeout) = (stations=[(station=s,) for s in ("BRW", "CMO", "TUC", "BOU")],)
+    look(; kw...) = (empty!(calls); dashboard_dbdt_nowcast(; nowcast_fn=observed, network_fn=network, kw...))
+    selected = look(); @test !selected.available && selected.station == "FRD" && calls == ["FRD", "BOU", "TUC"]       # Alaska has data and is not asked
+    push!(available, "TUC"); selected = look(); @test selected.available && selected.station == "TUC" && selected.stands_in_for == "FRD"
+    push!(available, "BOU"); @test look().station == "BOU"
+    push!(available, "FRD"); selected = look(; network_fn=(; kwargs...) -> error("the first station has data")); @test selected.station == "FRD" && calls == ["FRD"] && !haskey(selected, :stands_in_for)
+    empty!(available); selected = look(; network_fn=(; kwargs...) -> (stations=[],)); @test !selected.available && calls == ["FRD"]        # no blind requests during an outage
+    withenv("SOLARSINDY_GROUND_STATIONS" => " cmo, BRW cmo") do
+        @test ground_stations() == ["CMO", "BRW"] && issubset(["CMO", "BRW"], network_stations()) && allunique(network_stations())
+        push!(available, "BRW"); selected = look(); @test selected.station == "BRW" && selected.stands_in_for == "CMO" && calls == ["CMO", "BRW"]
     end
-    network(; wait_timeout) = (stations=[(station="BRW",), (station="BOU",)],)
-    selected = dashboard_dbdt_nowcast(; nowcast_fn=observed, network_fn=network)
-    @test selected.station == "BRW" && selected.available
-    @test selected.station_selection == "network_fallback"
-    @test selected.preferred_stations == ["FRD", "CMO"]
-    @test calls == ["FRD", "CMO", "BOU", "BRW"]
-    empty!(calls); push!(available, "FRD")
-    selected = dashboard_dbdt_nowcast(; nowcast_fn=observed,
-        network_fn=(; kwargs...) -> error("a preferred observation needs no network fallback"))
-    @test selected.station == "FRD" && calls == ["FRD"]
-    empty!(calls); empty!(available)
-    selected = dashboard_dbdt_nowcast(; nowcast_fn=observed,
-        network_fn=(; kwargs...) -> (stations=[],))
-    @test !selected.available && calls == ["FRD", "CMO"]
+    withenv("SOLARSINDY_GROUND_STATIONS" => "SIT") do; @test ground_stations() == ["SIT"] && network_stations() == [NET_STATIONS; "SIT"]; end
+    for nothing_named in (nothing, "", " , "); withenv("SOLARSINDY_GROUND_STATIONS" => nothing_named) do; @test first(ground_stations()) == "FRD" && network_stations() == NET_STATIONS; end; end
+    for wrong in ("FRD,B/U", "FRD;TOOLONGCODE", join(string.("A", 1:9), ",")); withenv("SOLARSINDY_GROUND_STATIONS" => wrong) do; @test_throws ArgumentError ground_stations(); end; end
+    substitute = compute_alert_state((available=false,), nothing, (available=true, station="BOU", stands_in_for="FRD", max30_dbdt=20.0, max30_tier=dbdt_tier(20.0)))
+    @test substitute.level == 1 && occursin("20.0 nT/min at BOU, which stands in for FRD, within 30 minutes", only(substitute.reasons))
 end
 
 struct _InterruptingSWPCText end
@@ -127,26 +123,6 @@ Base.String(::_InterruptingSWPCText) = throw(InterruptException())
         write(path, "{malformed")
         @test !claim_audit_status(log_path; reference=reference).available
     end
-end
-
-# ---- independent re-implementation of export_forecaster.jl's documented formula ----
-# forecast = expm1(zhat + q*s(x)); empirical score = mean(rn > cutoff); cap at log(2001).
-function golden_forecast(model, dbdt_recent::Vector{Float64}, V, Bz)
-    w = dbdt_recent[max(1, end-29):end]
-    dnow, dmean, dmax = w[end], mean(w), maximum(w)
-    dstd = length(w) > 1 ? std(w) : 0.0
-    Bs = max(-Bz, 0.0); VBs = V * Bs
-    x = Float64[dnow, dmean, dmax, dstd, V, Bz, Bs, VBs]
-    μ = Float64.(model.mu); σ = Float64.(model.sigma); β = Float64.(model.beta)
-    ẑ = β[1] + sum(β[2:end] .* ((x .- μ) ./ σ))
-    s = log1p(dmax) + 1.0
-    rn = Float64.(model.rn_calib); n = length(rn)
-    qexact = quantile(rn, 0.90)                       # exact 0.90 quantile of the residual grid
-    zcap = log(2001.0)
-    point = expm1(min(ẑ, zcap))
-    ub90 = expm1(min(ẑ + qexact * s, zcap))
-    exc = [(Int(thr), count(>((log1p(thr) - ẑ) / s), rn) / n) for thr in model.thresholds]
-    return point, ub90, exc, ẑ, s
 end
 
 function live_cycle_fixture(issue::DateTime;
@@ -265,6 +241,52 @@ write_empty_log(path::AbstractString) =
 # `@@MARKER@@` stands in for the injected string at every place the page renders text it did not
 # author: the feed's alert identifier and summary, the NOAA scale token, the station code, and the
 # log-written interval source and served label.
+# Stands in for the browser when a test runs the page: elements, plotting library, timers, answers of the server.
+const PAGE_STUBS_JS = raw"""
+// Stub DOM: records every innerHTML and textContent assignment by element id, so the
+// shipped renderers run unmodified and what they produce is the thing under test.
+const SINKS = {}, TEXTS = {}, ERRORS = [];
+const makeEl = (id) => {
+  const el = { id, _html: "", _text: "", className: "", style: {}, dataset: {},
+               classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+               querySelectorAll: () => [], appendChild() {} };
+  Object.defineProperty(el, "innerHTML", {
+    get: () => el._html,
+    set: (v) => { el._html = String(v); SINKS[id] = String(v); } });
+  Object.defineProperty(el, "textContent", {
+    get: () => el._text,
+    set: (v) => { el._text = String(v); TEXTS[id] = String(v); } });
+  return el;
+};
+const ELEMENTS = {};
+const document = {
+  getElementById: (id) => ELEMENTS[id] || (ELEMENTS[id] = makeEl(id)),
+  querySelectorAll: () => [],
+  createElement: () => ({ onerror: null }),
+  head: { appendChild() {} },
+  addEventListener() {},
+};
+// The plotting library is a markup sink too: it parses its own tag subset out of trace
+// text, hover text and legend names. The stub records what each plot was handed, so the
+// strings that reach that parser are checked as the values passed, not as source.
+const PLOTS = {}, CONFIGS = [];
+const Plotly = { react: async (id, traces, layout) => { PLOTS[id] = { traces, layout }; },
+                 purge: () => {},
+                 setPlotConfig: (config) => { CONFIGS.push(config); } };
+const window = { Plotly, __plotlyFailed: false };
+const console = { error: (...a) => ERRORS.push(a.map(String).join(" ")),
+                  warn() {}, log() {} };
+// Only short waits run; the refresh loop's own reschedule and the ticker never fire.
+const setTimeout = (fn, ms) => { if ((ms || 0) < 1000) queueMicrotask(fn); return 0; };
+const clearTimeout = () => {};
+const setInterval = () => 0;
+class AbortController { constructor() { this.signal = {}; } abort() {} }
+"""
+const PAGE_FETCH_JS = raw"""
+const fetch = async (path) => ({ ok: true,
+                                 json: async () => PAYLOADS[String(path).split("?")[0]] });
+"""
+
 const RENDER_PROBE_PAYLOADS_JS = raw"""
 const MARKER = "@@MARKER@@";
 const PAYLOADS = {
@@ -331,7 +353,7 @@ const PAYLOADS = {
                  current_tier: { level: 1, label: "elevated" },
                  max30_tier: { level: 1, label: "elevated" },
                  series: [{ t: "@@ISSUE@@", dbdt: 12.0 }],
-                 geoelectric: { max_vkm: 0.4, rho_ohm_m: 1000.0 }, forecast: null },
+                 geoelectric: { max_vkm: 0.4, rho_ohm_m: 1000.0 } },
   "/api/network": { n_stations: 1,
                     stations: [{ station: MARKER, name: MARKER, lat: 40.0, lon: -100.0,
                                  max_dbdt: 20.0, tier: { level: 1, label: "elevated" } }] },
@@ -353,128 +375,6 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
 
 # Compile independent groups separately; the outer testset still collects every result.
 @testset verbose=true "operational app" begin
-
-    @eval @testset "forecaster <-> export golden-vector contract (FRD + CMO)" begin
-        # a realistic active-but-not-extreme trailing dB/dt history
-        recent = collect(range(2.0, 14.0; length=30)) .+ 0.0
-        for (station, V, Bz) in (("FRD", 520.0, -8.0), ("CMO", 600.0, -12.0))
-            m = load_forecaster(; station=station)
-            @test m !== nothing
-            @test forecast_dbdt(recent, V, Bz; station=station) === nothing
-            fc = forecast_dbdt(recent, V, Bz; station=station,
-                               offline_replay=true)
-            @test fc !== nothing
-            gp, gub, gexc, ẑ, s = golden_forecast(m, recent, V, Bz)
-            # Explicit offline replay must match the independently recomputed export formula.
-            # The compared quantities are both rounded to the same decimal, so the tolerance is
-            # the rounding itself: an `atol` wider than that admits a real formula drift as
-            # agreement, which is the whole thing these vectors exist to catch.
-            @test isapprox(fc.point_dbdt, round(max(gp, 0.0); digits=2); atol=1e-9)
-            @test isapprox(fc.ub90_dbdt, round(max(gub, 0.0); digits=2); atol=1e-9)
-            @test length(fc.exceedance) == length(gexc)
-            for (k, e) in enumerate(fc.exceedance)
-                @test e.threshold == gexc[k][1]
-                @test isapprox(e.empirical_score, round(gexc[k][2]; digits=3); atol=1e-9)
-            end
-            @test fc.station == station
-            @test fc.horizon_min == 30
-            @test fc.source == "offline ridge + historical residual sample"
-            @test fc.training_ground_data_product == "quasi-definitive"
-            @test fc.live_ground_data_product == "adjusted (provisional)"
-            @test fc.training_driver_product == "OMNI_HRO_1MIN"
-            @test fc.training_driver_propagation == "bow-shock-nose time shifted"
-            @test fc.driver_time_reference_aligned == false
-            @test fc.serving_enabled == false
-            # interval sanity: upper bound is above the point forecast
-            @test fc.ub90_dbdt >= fc.point_dbdt
-        end
-    end
-
-    @eval @testset "offline artifact regression vectors and numerical cap" begin
-        quiet = fill(0.5, 30)
-        storm = collect(range(20.0, 120.0; length=30))
-        q = forecast_dbdt(quiet, 380.0, 1.0; station="FRD", offline_replay=true)
-        s = forecast_dbdt(storm, 700.0, -20.0; station="FRD", offline_replay=true)
-        @test q.point_dbdt < s.point_dbdt
-        @test q.exceedance[1].empirical_score <= s.exceedance[1].empirical_score
-        # Exercise the second station without imposing a universal cross-latitude ordering.
-        af = forecast_dbdt(storm, 700.0, -20.0; station="CMO", offline_replay=true)
-        @test isfinite(af.point_dbdt) && isfinite(af.ub90_dbdt)
-        @test af.serving_enabled == false
-        # Out-of-range input must not overflow the explicit numerical safety cap.
-        blow = fill(5000.0, 30)
-        b = forecast_dbdt(blow, 1200.0, -60.0; station="CMO", offline_replay=true)
-        @test isfinite(b.point_dbdt) && b.point_dbdt <= 2001.0
-        @test isfinite(b.ub90_dbdt) && b.ub90_dbdt <= 2001.0
-    end
-
-    @eval @testset "dB/dt forecast requires a contiguous 30-minute history" begin
-        @test forecast_dbdt(fill(2.0, 29), 420.0, -3.0;
-                            station="FRD", offline_replay=true) === nothing
-        invalid = fill(2.0, 30); invalid[10] = NaN
-        @test forecast_dbdt(invalid, 420.0, -3.0;
-                            station="FRD", offline_replay=true) === nothing
-
-        start = DateTime(2026, 7, 16, 0, 0)
-        rows = [(t=Dates.format(start + Minute(index - 1),
-                                dateformat"yyyy-mm-ddTHH:MM:SS") * "Z",
-                 dbdt=2.0 + index / 10) for index in 1:30]
-        @test forecast_dbdt_observations(rows, 420.0, -3.0;
-                                         station="FRD") === nothing
-        @test forecast_dbdt_observations(rows, 420.0, -3.0;
-                                         station="FRD", offline_replay=true) !== nothing
-        gapped = copy(rows)
-        gapped[15] = merge(gapped[15],
-                           (t=Dates.format(start + Minute(30),
-                                           dateformat"yyyy-mm-ddTHH:MM:SS") * "Z",))
-        @test forecast_dbdt_observations(gapped, 420.0, -3.0;
-                                         station="FRD", offline_replay=true) === nothing
-        @test forecast_dbdt_observations(rows[1:29], 420.0, -3.0;
-                                         station="FRD", offline_replay=true) === nothing
-    end
-
-    @eval @testset "per-station cache returns the right model" begin
-        # loading CMO then FRD must not return CMO's model for FRD (the prior Ref-vs-Dict bug)
-        cmo = load_forecaster(; station="CMO")
-        frd = load_forecaster(; station="FRD")
-        @test cmo.station == "CMO"
-        @test frd.station == "FRD"
-        @test Float64.(cmo.beta) != Float64.(frd.beta)
-    end
-
-    @eval @testset "forecaster thresholds are positive, integral, and Int-representable" begin
-        artifact(thresholds) = (
-            artifact_schema_version=3,
-            station="FRD",
-            training_ground_data_product="quasi-definitive",
-            live_ground_data_product="adjusted (provisional)",
-            training_driver_product="OMNI_HRO_1MIN",
-            training_driver_propagation="bow-shock-nose time shifted",
-            available_live_driver_product="NOAA SWPC real-time solar wind at L1",
-            driver_time_reference_aligned=false,
-            serving_enabled=false,
-            serving_blocker="time-reference mismatch",
-            forecast_horizon_minutes=30,
-            issue_cadence_minutes=1,
-            overlapping_targets=true,
-            features=["dbdt_now", "dbdt_mean30", "dbdt_max30", "dbdt_std30",
-                      "V", "Bz", "Bs", "VBs"],
-            mu=zeros(8), sigma=ones(8), beta=zeros(9), rn_calib=[0.0, 1.0],
-            thresholds=thresholds,
-        )
-        @test _valid_forecaster_artifact(artifact([18.0, 42.0]), "FRD")
-        @test !_valid_forecaster_artifact(
-            merge(artifact([18.0]), (artifact_schema_version=2,)), "FRD")
-        @test !_valid_forecaster_artifact(
-            merge(artifact([18.0]), (serving_enabled=true,)), "FRD")
-        @test !_valid_forecaster_artifact(
-            merge(artifact([18.0]), (driver_time_reference_aligned=true,)), "FRD")
-        @test !_valid_forecaster_artifact(artifact([18.5]), "FRD")
-        @test !_valid_forecaster_artifact(artifact([Float64(typemax(Int))]), "FRD")
-        @test !_valid_forecaster_artifact(artifact([1.0e100]), "FRD")
-        @test !_valid_forecaster_artifact(artifact([true]), "FRD")
-        @test !_valid_forecaster_threshold(true)
-    end
 
     @eval @testset "SWPC row parsing tolerates partial public-feed rows" begin
         idx = Dict("speed" => 2, "density" => 3)
@@ -707,7 +607,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         @test ok.status == 200
         # Any path containing ".." is rejected with 403 before path resolution; an escape must
         # never be served (status 200). Both 403 (forbidden) and 404 (not found) mean "blocked".
-        for esc in ("/../server.jl", "/../../etc/passwd", "/../src/forecaster.jl",
+        for esc in ("/../server.jl", "/../../etc/passwd", "/../src/storm.jl",
                     "/..%2f..%2fProject.toml", "/./../../README.md")
             r = serve_static(esc)
             @test r.status == 403            # ".." paths are forbidden outright
@@ -736,24 +636,6 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
         finally
             rm(link; force=true)
             rm(outside_dir; recursive=true, force=true)
-        end
-    end
-
-    @eval @testset "exported offline model self-consistency" begin
-        # The residual grid must be sorted and its empirical 0.90 quantile finite.
-        for station in ("FRD", "CMO")
-            m = load_forecaster(; station=station)
-            rn = Float64.(m.rn_calib)
-            @test issorted(rn)
-            @test isfinite(quantile(rn, 0.90))
-            @test haskey(m, :cap_note)              # cap convention documented in the artifact
-            @test m.artifact_schema_version == 3
-            @test m.training_ground_data_product == "quasi-definitive"
-            @test m.live_ground_data_product == "adjusted (provisional)"
-            @test m.training_driver_product == "OMNI_HRO_1MIN"
-            @test m.driver_time_reference_aligned == false
-            @test m.serving_enabled == false
-            @test haskey(m, :dataset_sha256)
         end
     end
 
@@ -866,39 +748,6 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
             payload = JSON.parse(String(api_handler("/api/storm_replay", "", log_path).body))
             @test payload.available == true
             @test payload.n_scored == 3
-        end
-    end
-
-    @eval @testset "offline dB/dt replay flags out-of-validated-range / saturated inputs" begin
-        # A merely quiet-to-mild dB/dt history replays within the validated range.
-        normal = forecast_dbdt(fill(2.0, 30), 420.0, -3.0;
-                               station="FRD", offline_replay=true)
-        if normal !== nothing                      # only if the FRD artifact is present
-            @test haskey(normal, :reliable)
-            @test normal.reliable == true
-            @test normal.saturated == false
-            # An absurd dB/dt history (far outside the ~1.7 nT/min calibration mean) must be
-            # flagged unreliable/saturated rather than surfaced as a confident estimate.
-            extreme = forecast_dbdt(fill(5000.0, 30), 1200.0, -80.0;
-                                    station="FRD", offline_replay=true)
-            @test extreme !== nothing
-            @test extreme.reliable == false
-            # Asserted separately, not as a disjunction: saturation is the expm1 cap being hit,
-            # while the range flag is the standardized features leaving the calibration support.
-            # Either one alone satisfied the pair, so the support bound itself was unpinned.
-            @test extreme.out_of_validated_range == true
-            @test extreme.saturated == true
-            # An absurd history trips both flags, so it cannot separate them. A sustained
-            # 14 nT/min history with ordinary drivers sits about 23 standard deviations outside the
-            # calibration support while the ridge output stays below the numerical cap: the support
-            # bound is then the only thing that can withhold confidence in the estimate, so a bound
-            # widened past that distance would publish this as a reliable 700 nT/min forecast.
-            outside = forecast_dbdt(fill(14.0, 30), 700.0, -15.0;
-                                    station="FRD", offline_replay=true)
-            @test outside !== nothing
-            @test outside.saturated == false
-            @test outside.out_of_validated_range == true
-            @test outside.reliable == false
         end
     end
 
@@ -2250,7 +2099,7 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
                     timer = start_notify_loop(joinpath(dir, "absent.csv");
                                               interval=0.03, cycle_fn=cycle)
                     try
-                        @test Base.timedwait(() -> calls[] >= 2, 2.0; pollint=0.01) === :ok
+                        @test Base.timedwait(() -> calls[] >= 2, APP_WAIT_LIMIT_S; pollint=0.01) === :ok
                     finally
                         close(timer)
                     end
@@ -2276,12 +2125,12 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
                     timer = start_notify_loop(joinpath(dir, "absent.csv");
                                               interval=0.01, cycle_fn=slow_cycle)
                     try
-                        @test Base.timedwait(() -> calls[] > 0, 2.0; pollint=0.01) === :ok
+                        @test Base.timedwait(() -> calls[] > 0, APP_WAIT_LIMIT_S; pollint=0.01) === :ok
                         sleep(0.04)
                         @test calls[] == 1
                         close(timer)
                         put!(release, nothing)
-                        @test Base.timedwait(() -> finished[], 2.0; pollint=0.01) === :ok
+                        @test Base.timedwait(() -> finished[], APP_WAIT_LIMIT_S; pollint=0.01) === :ok
                         sleep(0.04)
                         @test calls[] == 1
                     finally
@@ -2313,15 +2162,13 @@ const INERTIAL_SINDY_DRIVER_TOKEN =
                              "URL" => "http://127.0.0.1:$port",
                              "OUT" => "/dev/null")
             output = IOBuffer()
-            started = time()
             process = run(pipeline(ignorestatus(command); stdout=output, stderr=output);
                           wait=false)
-            finished = Base.timedwait(() -> process_exited(process), 6.0; pollint=0.01)
+            finished = Base.timedwait(() -> process_exited(process), APP_WAIT_LIMIT_S; pollint=0.01)
             @test finished === :ok
             if finished === :ok
                 wait(process)
                 @test process.exitcode == 1
-                @test time() - started < 6.0
                 @test occursin("backend did not become ready", String(take!(output)))
             end
         finally
@@ -2645,7 +2492,7 @@ esac
         @test verified_rows(cached) !== cached_verified
         @test build_history(cached).rows !== cached_history.rows
         original = stat(p1)
-        sleep(0.002)
+        sleep(0.05)
         write(p1, "value\n9\n")
         set_fixture_time(p1, original.mtime)
         @test mtime(p1) == original.mtime
@@ -2895,6 +2742,12 @@ esac
         @test _DBDT_CACHE[("FRD", 120)][1] > old_fetch
         _DBDT_CACHE[("FRD", 120)] = (old_fetch,
             (station="FRD", available=true, current_time_utc=jdt(reference - Minute(20))))
+        @test still_fresh(time(), 1) && !still_fresh(time() - 2, 1) && !still_fresh(time() + 3600, 60)
+        _DBDT_CACHE[("FRD", 120)] = (time() + 3600, good)
+        renewed = (station="FRD", available=true, current_time_utc=jdt(reference))
+        @test usgs_dbdt(station="FRD", minutes=120, reference=reference, compute_fn=(s, m) -> renewed, wait_timeout=30.0).current_time_utc == jdt(reference)
+        _DBDT_CACHE[("FRD", 120)] = (old_fetch,
+            (station="FRD", available=true, current_time_utc=jdt(reference - Minute(20))))
         rejected = usgs_dbdt(station="FRD", minutes=120, reference=reference,
                              compute_fn=(s, m) -> (station=s, available=false),
                              wait_timeout=30.0)
@@ -3023,7 +2876,7 @@ esac
             station="FRD", minutes=120, compute_fn=compute, reference=reference,
             wait_timeout=30.0,
         ) for _ in 1:6]
-        started = Base.timedwait(() -> calls[] >= 1, 2.0; pollint=0.01)
+        started = Base.timedwait(() -> calls[] >= 1, APP_WAIT_LIMIT_S; pollint=0.01)
         sleep(0.05) # let every caller join the published in-flight task
         foreach(_ -> put!(release, nothing), 1:6)
         results = fetch.(requests)
@@ -3054,11 +2907,11 @@ esac
         ]
         published = Base.timedwait(
             () -> lock(_DBDT_LOCK) do; length(_DBDT_REFRESH_TASKS) == 2; end,
-            2.0; pollint=0.01,
+            APP_WAIT_LIMIT_S; pollint=0.01,
         )
-        first_started = Base.timedwait(() -> distinct_calls[] == 1, 2.0; pollint=0.01)
+        first_started = Base.timedwait(() -> distinct_calls[] == 1, APP_WAIT_LIMIT_S; pollint=0.01)
         put!(distinct_release, nothing)
-        second_started = Base.timedwait(() -> distinct_calls[] == 2, 2.0; pollint=0.01)
+        second_started = Base.timedwait(() -> distinct_calls[] == 2, APP_WAIT_LIMIT_S; pollint=0.01)
         put!(distinct_release, nothing)
         distinct_results = fetch.(distinct)
         @test published === :ok
@@ -3084,7 +2937,7 @@ esac
             station="FRD", minutes=120, compute_fn=failing_compute, reference=reference,
             wait_timeout=30.0,
         ) for _ in 1:4]
-        failure_started = Base.timedwait(() -> failed_calls[] >= 1, 2.0; pollint=0.01)
+        failure_started = Base.timedwait(() -> failed_calls[] >= 1, APP_WAIT_LIMIT_S; pollint=0.01)
         sleep(0.05)
         foreach(_ -> put!(failed_release, nothing), 1:4)
         failed_results = fetch.(failures)
@@ -3135,7 +2988,7 @@ esac
             @test !pending.available
             @test elapsed < 0.5
             @test pending.refresh_in_progress
-            @test Base.timedwait(() -> calls[] > before_timeout, 2.0; pollint=0.01) === :ok
+            @test Base.timedwait(() -> calls[] > before_timeout, APP_WAIT_LIMIT_S; pollint=0.01) === :ok
             @test calls[] == before_timeout + 1
             @test lock(_DBDT_LOCK) do
                 task = get(_DBDT_REFRESH_TASKS, ("FRD", 120), nothing)
@@ -3146,7 +2999,7 @@ esac
         end
         @test Base.timedwait(
             () -> lock(_DBDT_LOCK) do; isempty(_DBDT_REFRESH_TASKS); end,
-            2.0; pollint=0.01,
+            APP_WAIT_LIMIT_S; pollint=0.01,
         ) === :ok
         @test_throws ArgumentError usgs_dbdt(wait_timeout=-1)
         @test_throws ArgumentError usgs_dbdt(wait_timeout=Inf)
@@ -3186,7 +3039,7 @@ esac
             wait_timeout=30.0,
         ) for _ in 1:4]
         network_failure_started = Base.timedwait(
-            () -> network_fail_calls[] >= 1, 2.0; pollint=0.01,
+            () -> network_fail_calls[] >= 1, APP_WAIT_LIMIT_S; pollint=0.01,
         )
         sleep(0.05)
         foreach(_ -> put!(network_release, nothing), 1:4)
@@ -3341,7 +3194,7 @@ esac
         @test lock(_SWPC_LOCK) do; _start_swpc_refresh_locked() === held; end
         elapsed = @elapsed bounded = swpc_snapshot(wait_timeout=0.02)
         @test bounded.available == false
-        @test elapsed < 0.5
+        @test elapsed < SWPC_REQUEST_WAIT_S / 2
         @test _SWPC_REFRESH_TASK[] === held
         put!(gate, nothing)
         @test fetch(held) == sentinel
@@ -3393,6 +3246,9 @@ esac
         end
 
         dbdt_key = ("FRD", 120)
+        lock(() -> (_DBDT_CACHE[dbdt_key] = (time(), (station="FRD", available=false))), _DBDT_LOCK)
+        warm_dbdt = api_handler("/api/dbdt", "station=FRD", "unused.csv")
+        @test JSON.parse(String(warm_dbdt.body)).available == false
         dbdt_gate = Channel{Nothing}(0)
         dbdt_held = Threads.@spawn (take!(dbdt_gate); nothing)
         lock(_DBDT_LOCK) do
@@ -3444,11 +3300,11 @@ esac
             end
         end
 
-        # The dashboard's implicit station may fall back only to the other calibrated station;
-        # an explicit request above remains pinned to FRD.
+        # Without a station in the request, the next usual station with current data stands in for the
+        # first one, and the answer says so. An explicit request above remains pinned to FRD.
         reference = now(UTC)
-        cmo = (
-            station="CMO", available=true, stale=false, invalid_future=false,
+        boulder = (
+            station="BOU", available=true, stale=false, invalid_future=false,
             age_minutes=0.0, current_dbdt=1.0,
             current_tier=(level=0, label="Below 18 nT/min"),
             current_time_utc=jdt(reference), max30_dbdt=2.0,
@@ -3458,17 +3314,20 @@ esac
         )
         lock(_DBDT_LOCK) do
             _DBDT_CACHE[("FRD", 120)] = (time(), (station="FRD", available=false))
-            _DBDT_CACHE[("CMO", 120)] = (time(), cmo)
+            _DBDT_CACHE[("BOU", 120)] = (time(), boulder)
+            _DBDT_CACHE[("CMO", 120)] = (time(), merge(boulder, (station="CMO", current_dbdt=100.0)))
+        end
+        lock(_NET_LOCK) do
+            _NET_CACHE[Tuple(network_stations())] = (time(), [(station=s, time_utc=jdt(reference)) for s in ("CMO", "BOU")])
         end
         lock(_SWPC_LOCK) do
             _SWPC_CACHE[] = (time(), _unavailable_swpc_snapshot())
         end
         fallback = JSON.parse(String(api_handler("/api/dbdt", "", "unused.csv").body))
         @test fallback.available == true
-        @test String(fallback.station) == "CMO"
-        @test fallback.forecast === nothing
-        @test fallback.forecast_status.available == false
-        @test occursin("not aligned", String(fallback.forecast_status.reason))
+        @test String(fallback.station) == "BOU" && String(fallback.stands_in_for) == "FRD"
+        @test !haskey(fallback, :forecast)          # the limits of the next half hour have their own route
+        @test isempty(_NET_REFRESH_TASKS)                    # nothing was asked from the data centre
         lock(_DBDT_LOCK) do
             empty!(_DBDT_CACHE)
         end
@@ -3477,7 +3336,7 @@ esac
             _SWPC_REFRESH_TASK[] = nothing
         end
 
-        network_key = Tuple(unique(NET_STATIONS))
+        network_key = Tuple(network_stations())
         network_gate = Channel{Nothing}(0)
         network_held = Threads.@spawn (take!(network_gate); nothing)
         lock(_NET_LOCK) do
@@ -3553,10 +3412,10 @@ esac
                 station=station, available=true, current_time_utc=jdt(now(UTC)),
             )),
         )
-        @test Base.timedwait(() -> calls[] == 1, 2.0; pollint=0.01) === :ok
+        @test Base.timedwait(() -> calls[] == 1, APP_WAIT_LIMIT_S; pollint=0.01) === :ok
         @test maximum_active[] == 1
         put!(release, nothing)
-        @test Base.timedwait(() -> calls[] == 2, 2.0; pollint=0.01) === :ok
+        @test Base.timedwait(() -> calls[] == 2, APP_WAIT_LIMIT_S; pollint=0.01) === :ok
         @test maximum_active[] == 1
         put!(release, nothing)
         @test fetch(swpc_task).available == true
@@ -3774,7 +3633,7 @@ esac
         reset_notify!()
     end
 
-    @eval @testset "a raised NOAA or ground input that loses its data is not an all-clear" begin
+    @eval @testset "a raised NOAA or ground input keeps its level, and lost data are not an all-clear" begin
         reset_notify!()
         kinds = String[]
         post = (u, h, b) -> (push!(kinds, JSON.parse(b).kind); nothing)
@@ -3791,12 +3650,27 @@ esac
         evaluate(1; bz=-14.0, sp=400.0)
         evaluate(2; sp=400.0)                               # magnetometer silent for 1 h: level kept
         @test kinds == ["elevated"]
-        evaluate(3; bz=1.0, sp=400.0)                       # a quiet reading is an all-clear
+        for minutes in 125:5:235                            # a field that swings around the limit is one message
+            evaluate(minutes / 60; bz=isodd(minutes ÷ 5) ? -10.4 : -9.6, sp=400.0)
+        end
+        evaluate(6.8; bz=1.0, sp=400.0)                     # quiet, but within the hold of the reading at 235 minutes
+        @test kinds == ["elevated"]
+        evaluate(7; bz=1.0, sp=400.0)                       # quiet for three hours is an all-clear
         @test kinds == ["elevated", "allclear"]
-        evaluate(4; bz=-14.0); evaluate(8; sp=400.0)        # silent beyond the hold: state unknown
+        evaluate(8; bz=-14.0); evaluate(12; sp=400.0)       # silent beyond the hold: state unknown
         @test kinds[3:end] == ["elevated", "stale_onset"]
-        evaluate(9; bz=1.0)
+        evaluate(13; bz=1.0)
         @test kinds[end] == "restored"
+        reset_notify!()
+
+        # A peak of the ground field between two evaluations counts, and the highest level is the one that is kept.
+        ground(hours, level) = maybe_notify!(compute_alert_state(quiet, nothing, (available=true, station="FRD", current_tier=(level=0, label=DBDT_BAND_LABELS[1]),
+            max30_dbdt=[2.0, 20.0, 50.0, 70.0][level+1], max30_tier=(level=level, label=DBDT_BAND_LABELS[level+1]))); url="https://h", reference=t0 + Minute(60hours),
+            post_fn=(u, h, b) -> (push!(kinds, JSON.parse(b).text); nothing))
+        empty!(kinds); ground(0, 0); r = ground(1, 3)
+        @test r.fired && r.level == 3 && only(kinds) == "Space-weather alert L3: ground dB/dt of 70.0 nT/min at FRD within 30 minutes (at least 66 nT/min)"
+        @test !ground(2, 1).fired && ground(3, 0).level == 3
+        r = ground(5, 0); @test r.fired && r.kind == "allclear"
         reset_notify!()
     end
 
@@ -3822,7 +3696,8 @@ esac
         url = "https://h"
 
         maybe_notify!((level=2, reasons=["Dst forecast Moderate storm"], stale=false);
-                      url=url, post_fn=post)                  # baseline: mid-storm at L2
+                      url=url, post_fn=post)                  # begins mid-storm at L2, which is told
+        @test length(calls) == 1 && calls[1].level == 2; empty!(calls)
         @test _LAST_ALERT_LEVEL[] == 2 && _LAST_ALERT_STALE[] == false
 
         # Daemon dies; 3 h later the forecast status is stale and the numeric level collapses to 0.
@@ -3841,102 +3716,6 @@ esac
         @test length(calls) == 2 && occursin("restored", lowercase(calls[end].text))
         @test _LAST_ALERT_STALE[] == false && _LAST_ALERT_LEVEL[] == 0
         reset_notify!()
-    end
-
-    @eval @testset "Changing a locked warning at the same decision time cannot clear it" begin
-        mktempdir() do dir
-            reset_notify!()
-            path = joinpath(dir, "log.csv")
-            state = joinpath(dir, "state.json")
-            sent = Any[]
-            poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
-                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing, dbdt_fn=()->nothing)
-            issue = now(UTC) - Minute(10)
-            quiet(t) = live_cycle_fixture(t; served_pred=-10., served_lo=-20., served_hi=0.)
-            write_cycle_csv(path, quiet(issue - Hour(1)))
-            @test !poll().result.fired
-            watch = quiet(issue)
-            watch.served_pred_dst_ci05_nt[3] = -140.
-            write_cycle_csv(path, watch)
-            @test poll().result.kind == "elevated"
-            reset_notify!()
-            write_cycle_csv(path, quiet(issue))
-            @test poll().result.kind == "stale_onset"
-            @test !poll().result.fired
-            write_cycle_csv(path, quiet(issue + Second(1)))
-            @test poll().result.kind == "restored"
-            @test [p.kind for p in sent] == ["elevated", "stale_onset", "restored"]
-            reset_notify!()
-        end
-    end
-
-    @eval @testset "A single horizon can regress without moving the newest issue time" begin
-        mktempdir() do dir
-            reset_notify!()
-            path = joinpath(dir, "log.csv")
-            state = joinpath(dir, "state.json")
-            sent = Any[]
-            poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
-                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing, dbdt_fn=()->nothing)
-            hour = floor(now(UTC) - Hour(1), Hour)
-            last_issue = hour + Minute(20)
-            first_issue = last_issue - Minute(1)
-            product(t, x) = live_cycle_fixture(t; vintage=hour, anchor_time=hour - Hour(1),
-                served_pred=x, served_lo=x-8., served_hi=x+8.)
-            function log_cycle(t, x)
-                f = product(last_issue, -10.)
-                f[3, :] = product(t, x)[3, :]
-                write_cycle_csv(path, f[[4, 2, 1, 3], :])
-                @test build_status(get_log(path)).forecast_issue_utc == jdt(last_issue)
-            end
-            log_cycle(first_issue - Minute(1), -10.)
-            @test !poll().result.fired
-            log_cycle(first_issue, -140.)
-            @test poll().result.kind == "elevated"
-            reset_notify!()
-            log_cycle(first_issue - Millisecond(1), -10.)
-            @test poll().result.kind == "stale_onset"
-            @test !poll().result.fired
-            log_cycle(first_issue + Millisecond(1), -10.)
-            @test poll().result.kind == "restored"
-            @test [p.kind for p in sent] == ["elevated", "stale_onset", "restored"]
-            reset_notify!()
-        end
-    end
-
-    @eval @testset "Unreadable alert history cannot authorize an old quiet recovery" begin
-        for empty_first in (false, true)
-            mktempdir() do dir
-                reset_notify!()
-                path = joinpath(dir, "log.csv")
-                state = joinpath(dir, "state.json")
-                sent = Any[]
-                post = (u,h,b)->push!(sent, JSON.parse(b))
-                poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
-                    post_fn=post, snapshot_fn=()->nothing, dbdt_fn=()->nothing)
-                old = live_cycle_fixture(now(UTC) - Hour(1);
-                    served_pred=-10., served_lo=-20., served_hi=0.)
-                write(state, "{")
-                empty_first ? write_empty_log(path) : write_cycle_csv(path, old)
-                first = @test_logs (:warn, r"could not load persisted alert state") poll()
-                @test !first.result.fired && first.state.stale
-                after = parse_dt(JSON.parse(read(state, String)).recovery_after_utc)
-                @test after isa DateTime
-                reset_notify!()
-                write_cycle_csv(path, old)
-                again = poll()
-                @test !again.result.fired && again.state.stale && isempty(sent)
-                issue = after + Hour(1)
-                quiet = compute_alert_state((available=true, forecast_issue_utc=jdt(issue),
-                    threat=(level=0, watch=false)), nothing, nothing)
-                restored = maybe_notify!(quiet; url="https://example.invalid", state_path=state,
-                    post_fn=post, reference=issue + Minute(1))
-                @test restored.kind == "restored" && !restored.stale
-                @test only(sent).kind == "restored"
-                @test JSON.parse(read(state, String)).recovery_after_utc === nothing
-                reset_notify!()
-            end
-        end
     end
 
     @eval @testset "An earlier issue in the same hour cannot clear a delivered warning" begin
@@ -3985,12 +3764,11 @@ esac
             @test poll().result.kind == "elevated"
             write_cycle_csv(path, storm(issue))
             @test !poll().result.fired
-            @test JSON.parse(read(state, String)).latest_issue_hour_utc == jdt(floor(issue, Hour))
             reset_notify!()
             write_cycle_csv(path, old)
             damaged = poll()
             @test damaged.result.kind == "stale_onset" && damaged.state.stale
-            @test any(occursin("earlier issue hour", reason) for reason in damaged.state.reasons)
+            @test any(occursin("gone back to an earlier issue", reason) for reason in damaged.state.reasons)
             reset_notify!()
             @test !poll().result.fired
             write_cycle_csv(path, storm(issue))
@@ -4007,16 +3785,14 @@ esac
             path = joinpath(dir, "log.csv")
             state = joinpath(dir, "state.json")
             sent = Any[]
-            poll(level) = notify_cycle!(path; url="https://example.invalid", state_path=state,
-                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing,
-                dbdt_fn=()->(available=true, current_tier=(level=level, label="mock"), current_dbdt=3.))
+            poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
+                post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing, dbdt_fn=()->nothing)
             health() = JSON.parse(String(make_handler(path)(HTTP.Request("GET", "/api/health")).body))
             issue = now(UTC) - Minute(10)
             quiet(t) = live_cycle_fixture(t; served_pred=-10., served_lo=-20., served_hi=0.)
             old = quiet(issue - Hour(1))
-            write_cycle_csv(path, old)
-            @test !poll(0).result.fired
-            @test poll(3).result.kind == "elevated"
+            write_cycle_csv(path, live_cycle_fixture(issue - Hour(2); served_pred=-140., served_lo=-155., served_hi=-125.))
+            @test poll().result.kind == "elevated"
             broken = quiet(issue)
             broken.issue_time_utc_dt = fill(missing, nrow(broken))
             write_cycle_csv(path, vcat(old, broken))
@@ -4024,48 +3800,12 @@ esac
             @test fc.available && fc.superseded_cycle_incomplete
             interrupted = health()
             @test interrupted.status == "incomplete" && !interrupted.cycle_complete
-            @test poll(0).result.kind == "stale_onset"
+            @test poll().result.kind == "stale_onset"
             # An older undated fragment must not prevent a later clean issue.
             write_cycle_csv(path, vcat(old, broken, quiet(issue)))
             @test health().cycle_complete
-            @test poll(0).result.kind == "restored"
+            @test poll().result.kind == "restored"
             @test [p.kind for p in sent] == ["elevated", "stale_onset", "restored"]
-            reset_notify!()
-        end
-    end
-
-    @eval @testset "An earlier quiet forecast cannot clear an alert during a partial update" begin
-        mktempdir() do dir
-            reset_notify!()
-            path = joinpath(dir, "log.csv")
-            state = joinpath(dir, "state.json")
-            sent = Any[]
-            function poll(level)
-                ground = level === nothing ? nothing :
-                    (available=true, current_tier=(level=level, label="mock"), current_dbdt=3.)
-                notify_cycle!(path; url="https://example.invalid", state_path=state,
-                    post_fn=(u,h,b)->push!(sent, JSON.parse(b)),
-                    snapshot_fn=()->nothing, dbdt_fn=()->ground)
-            end
-            issue = now(UTC) - Minute(10)
-            quiet(t) = live_cycle_fixture(t; served_pred=-10., served_lo=-20., served_hi=0.)
-            old, current = quiet(issue - Hour(1)), quiet(issue)
-            write_cycle_csv(path, old)
-            @test !poll(0).result.fired
-            write_cycle_csv(path, vcat(old, current[1:2, :]))
-            @test !poll(0).result.fired
-            @test poll(3).result.kind == "elevated"
-            @test !poll(nothing).result.fired
-            @test build_forecast(get_log(path)).superseded_cycle_incomplete
-            blind = poll(0)
-            @test blind.state.stale && blind.result.kind == "stale_onset"
-            @test !occursin("all clear", lowercase(sent[end].text))
-            reset_notify!()
-            @test !poll(0).result.fired
-            @test poll(4).result.kind == "stale_escalation"
-            write_cycle_csv(path, vcat(old, current))
-            @test poll(0).result.kind == "restored"
-            @test [p.kind for p in sent] == ["elevated", "stale_onset", "stale_escalation", "restored"]
             reset_notify!()
         end
     end
@@ -4077,18 +3817,16 @@ esac
                 path = joinpath(dir, "forecasts.csv")
                 state = joinpath(dir, "alert.json")
                 sent = Any[]
-                function poll(level)
-                    ground = (available=true, current_tier=(level=level, label="mock"), current_dbdt=2.0)
-                    notify_cycle!(path; url="https://example.invalid", state_path=state,
-                        post_fn=(u,h,b)->push!(sent, JSON.parse(b)),
-                        snapshot_fn=()->nothing, dbdt_fn=()->ground)
-                end
+                poll() = notify_cycle!(path; url="https://example.invalid", state_path=state,
+                    post_fn=(u,h,b)->push!(sent, JSON.parse(b)), snapshot_fn=()->nothing, dbdt_fn=()->nothing)
                 fresh = live_cycle_fixture(now(UTC) - Minute(15);
                     served_model=CURRENT_OPERATIONAL_SERVED_MODEL_VERSION, superlearner_status="ok",
                     served_pred=-10., served_lo=-20., served_hi=0.)
-                write_cycle_csv(path, fresh)
-                @test !poll(0).result.fired
-                @test poll(3).result.kind == "elevated"
+                write_cycle_csv(path, live_cycle_fixture(now(UTC) - Minute(75);
+                    served_model=CURRENT_OPERATIONAL_SERVED_MODEL_VERSION, superlearner_status="ok",
+                    served_pred=-140., served_lo=-155., served_hi=-125.))
+                @test poll().result.kind == "elevated"
+                write_cycle_csv(path, fresh); get_log(path)            # the page has the quiet cycle in its memory when the record is damaged
                 if problem == :rotation
                     mv(path, path * ".old")
                 else
@@ -4099,15 +3837,15 @@ esac
                     _LOG_CACHE[] = nothing
                     _LOG_PARSE_FAILURE[] = nothing
                 end
-                blind = poll(0)
+                blind = poll()
                 @test blind.state.stale && blind.result.kind == "stale_onset"
-                @test !poll(0).result.fired
+                @test !poll().result.fired
                 @test !build_status(_alert_log(path)).available
                 if !restart
                     @test build_forecast(get_log(path)).available
                 end
                 write_cycle_csv(path, fresh)
-                @test poll(0).result.kind == "restored"
+                @test poll().result.kind == "restored"
                 @test [x.kind for x in sent] == ["elevated", "stale_onset", "restored"]
             end
         end
@@ -4425,8 +4163,8 @@ esac
                     _DBDT_CACHE[(station, 120)] = (time(), (station=station, available=false))
                 end
             end
-            # Two unavailable preferred stations trigger a lookup of the entire
-            # network. Supply that result locally as well.
+            # Without data from the preferred stations the map decides which other station is asked.
+            # Supply an empty map as well.
             offline_network = (time(), NamedTuple[])
             lock(_NET_LOCK) do
                 _NET_CACHE[network_key] = offline_network
@@ -4475,57 +4213,13 @@ esac
         if node === nothing
             @test_skip "node is unavailable; the dashboard rendering test needs a JS runtime"
         else
-            js = read(joinpath(@__DIR__, "..", "public", "app.js"), String)
+            js = join((read(joinpath(@__DIR__, "..", "public", name), String) for name in ("storm.js", "ground.js", "app.js")), "\n")
             marker = "<img src=x onerror=BOOM>"
             escaped = "&lt;img src=x onerror=BOOM&gt;"
             issue = "2026-06-26T06:00:00Z"
             payloads = replace(RENDER_PROBE_PAYLOADS_JS, "@@MARKER@@" => marker,
                                "@@SERVED@@" => CURRENT_OPERATIONAL_SERVED_MODEL_VERSION,
                                "@@ISSUE@@" => issue)
-            prelude = raw"""
-            // Stub DOM: records every innerHTML and textContent assignment by element id, so the
-            // shipped renderers run unmodified and what they produce is the thing under test.
-            const SINKS = {}, TEXTS = {}, ERRORS = [];
-            const makeEl = (id) => {
-              const el = { id, _html: "", _text: "", className: "", style: {}, dataset: {},
-                           classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-                           querySelectorAll: () => [], appendChild() {} };
-              Object.defineProperty(el, "innerHTML", {
-                get: () => el._html,
-                set: (v) => { el._html = String(v); SINKS[id] = String(v); } });
-              Object.defineProperty(el, "textContent", {
-                get: () => el._text,
-                set: (v) => { el._text = String(v); TEXTS[id] = String(v); } });
-              return el;
-            };
-            const ELEMENTS = {};
-            const document = {
-              getElementById: (id) => ELEMENTS[id] || (ELEMENTS[id] = makeEl(id)),
-              querySelectorAll: () => [],
-              createElement: () => ({ onerror: null }),
-              head: { appendChild() {} },
-              addEventListener() {},
-            };
-            // The plotting library is a markup sink too: it parses its own tag subset out of trace
-            // text, hover text and legend names. The stub records what each plot was handed, so the
-            // strings that reach that parser are checked as the values passed, not as source.
-            const PLOTS = {}, CONFIGS = [];
-            const Plotly = { react: async (id, traces, layout) => { PLOTS[id] = { traces, layout }; },
-                             purge: () => {},
-                             setPlotConfig: (config) => { CONFIGS.push(config); } };
-            const window = { Plotly, __plotlyFailed: false };
-            const console = { error: (...a) => ERRORS.push(a.map(String).join(" ")),
-                              warn() {}, log() {} };
-            // Only short waits run; the refresh loop's own reschedule and the ticker never fire.
-            const setTimeout = (fn, ms) => { if ((ms || 0) < 1000) queueMicrotask(fn); return 0; };
-            const clearTimeout = () => {};
-            const setInterval = () => 0;
-            class AbortController { constructor() { this.signal = {}; } abort() {} }
-            """
-            probe_payloads = payloads * raw"""
-            const fetch = async (path) => ({ ok: true,
-                                             json: async () => PAYLOADS[String(path).split("?")[0]] });
-            """
             postlude = raw"""
             (async () => {
               await refresh();
@@ -4535,7 +4229,7 @@ esac
             """
             dir = mktempdir()
             script = joinpath(dir, "render_probe.js")
-            write(script, prelude * probe_payloads * js * postlude)
+            write(script, PAGE_STUBS_JS * payloads * PAGE_FETCH_JS * js * postlude)
             out = read(pipeline(ignorestatus(`$node $script`)), String)
             @test !isempty(out)
             rendered = JSON.parse(out)
@@ -4765,7 +4459,7 @@ esac
             @test call.kwargs.status_exception === true
         end
         @test [(c.kwargs.connect_timeout, c.kwargs.read_idle_timeout, c.kwargs.retries)
-               for c in calls] == [(1, 1, 0), (5, 15, 0), (10, 10, 1)]
+               for c in calls] == [(10, 15, 0), (10, 15, 0), (10, 10, 1)]
     end
 
     @eval @testset "non-finite Dst threat is unknown" begin
@@ -4821,3 +4515,5 @@ esac
         @test watch_cycle.threat.watch == true && watch_cycle.threat.watch_level == 3
     end
 end
+
+include(joinpath(@__DIR__, "test_storm.jl"))

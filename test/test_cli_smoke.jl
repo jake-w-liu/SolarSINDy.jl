@@ -12,6 +12,7 @@ isdefined(@__MODULE__, :solarsindy_test_bash) || include(joinpath(@__DIR__, "bas
         environment = merge(ENV, Dict(
             "SOLARSINDY_IGNORE_SERVICE" => "1",
             "SOLARSINDY_MONITOR_DIR" => replace(dir, '\\' => '/'),
+            "SOLARSINDY_STORM_DIR" => replace(joinpath(dir, "storm"), '\\' => '/'),
             "SOLARSINDY_ENV_FILE" => replace(config, '\\' => '/'),
             "SOLARSINDY_NO_OPEN" => "1",
             "SWM_HOST" => "127.0.0.1",
@@ -40,6 +41,11 @@ isdefined(@__MODULE__, :solarsindy_test_bash) || include(joinpath(@__DIR__, "bas
         @test status.code == 2
         @test occursin("monitor:   stopped", status.out)
         @test occursin("dashboard: stopped", status.out)
+        @test occursin("storm:     stopped", status.out) && occursin("storm forecast: none yet", status.out)
+        mkpath(joinpath(dir, "storm")); write(joinpath(dir, "storm", "storm_forecast.json"), "{}")
+        @test occursin("storm forecast: made 0 min ago", capture_cli("status").out)
+        @test capture_cli("stop", "storm").code == 0 && capture_cli("start", "sun").code != 0 && capture_cli("once", "dashboard").code != 0
+        @test capture_cli("logs", "storm").code != 0                                 # no log yet
 
         # A broken optional setting must not prevent recovery commands.
         write(config, "SWM_WEBHOOK_URL='unterminated\nSWM_PORT=65200\n")

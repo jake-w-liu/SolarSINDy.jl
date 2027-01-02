@@ -13,13 +13,16 @@
 #   SOLARSINDY_MONITOR_DIR  canonical state dir shared across releases
 #                           (default: ~/.solarsindy/var/monitor). Keep this OUTSIDE the release so
 #                           the locked-live forecast log persists across deploys.
+#   SOLARSINDY_STORM_DIR    data, forecasts and logs of the storm service, also outside the release
+#                           (default: ~/.solarsindy/var/storm_service)
 #   SOLARSINDY_INSTANTIATE=0  skip `Pkg.instantiate` of the snapshot
 #   SOLARSINDY_ACTIVATE=1     after snapshotting, run install_launchd.sh against the release
 #   SOLARSINDY_ENV_FILE       operator config (default: <source clone>/solarsindy.env), loaded like
 #                             bin/solarsindy does; variables already set in the environment win
 #
 # The release is a clean `git archive` export: it contains only committed content at REVISION, never
-# the working tree. State (var/monitor) is intentionally not copied; it stays at the canonical dir.
+# the working tree. State (var/monitor, var/storm_service) is intentionally not copied; it stays at the
+# canonical dirs.
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,6 +78,7 @@ RELEASES_ROOT="${2:-$HOME/.solarsindy/releases}"
 mkdir -p "$RELEASES_ROOT"
 RELEASES_ROOT="$(cd "$RELEASES_ROOT" && pwd -P)"
 MONITOR_DIR="${SOLARSINDY_MONITOR_DIR:-$HOME/.solarsindy/var/monitor}"
+STORM_DIR="${SOLARSINDY_STORM_DIR:-$HOME/.solarsindy/var/storm_service}"
 
 command -v git >/dev/null || { echo "error: git not found" >&2; exit 1; }
 cd "$SRC_CLONE"
@@ -86,9 +90,9 @@ REL_DIR="$RELEASES_ROOT/$SHA"
 echo "source     = $SRC_CLONE"
 echo "revision   = $REVISION ($FULL_SHA)"
 echo "release    = $REL_DIR"
-echo "state dir  = $MONITOR_DIR"
+echo "state dirs = $MONITOR_DIR, $STORM_DIR"
 
-mkdir -p "$REL_DIR" "$MONITOR_DIR/logs"
+mkdir -p "$REL_DIR" "$MONITOR_DIR/logs" "$STORM_DIR"
 # Clean export of committed content only (no uncommitted/working-tree files).
 git archive "$REVISION" | tar -x -C "$REL_DIR"
 # Record provenance in the release for auditability.
@@ -120,10 +124,10 @@ echo "current -> $REL_DIR"
 
 if [ "${SOLARSINDY_ACTIVATE:-0}" = "1" ]; then
   echo "activating launchd services against the release ..."
-  SOLARSINDY_MONITOR_DIR="$MONITOR_DIR" "$REL_DIR/deploy/install_launchd.sh" "$REL_DIR"
+  SOLARSINDY_MONITOR_DIR="$MONITOR_DIR" SOLARSINDY_STORM_DIR="$STORM_DIR" "$REL_DIR/deploy/install_launchd.sh" "$REL_DIR"
 else
   echo
   echo "Release staged (not activated). To point the services at it (export the solarsindy.env"
   echo "keys first, or re-run with SOLARSINDY_ACTIVATE=1, which loads $CONFIG):"
-  echo "  SOLARSINDY_MONITOR_DIR='$MONITOR_DIR' '$REL_DIR/deploy/install_launchd.sh' '$REL_DIR'"
+  echo "  SOLARSINDY_MONITOR_DIR='$MONITOR_DIR' SOLARSINDY_STORM_DIR='$STORM_DIR' '$REL_DIR/deploy/install_launchd.sh' '$REL_DIR'"
 fi

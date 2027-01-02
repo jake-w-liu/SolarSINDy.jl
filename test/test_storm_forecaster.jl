@@ -876,9 +876,12 @@ end
     a.bz[9] = b.bz[9] = NaN
     m = SF.merge_sensors([a,b];look_ahead=false)
     @test m.contradiction == 3
+    # Empty bins at the end, as after the time of issue, are no such gap.
     a.bz[end] = b.bz[end] = NaN
     m = SF.merge_sensors([a,b];look_ahead=false)
-    @test m.contradiction == 0 && m.field_used == [1,2]
+    @test m.contradiction == 2 && m.field_used == [1,2]
+    a.bz[10:12] = b.bz[10:12] = fill(3., 3)
+    @test SF.merge_sensors([a,b];look_ahead=false).contradiction == 0
 end
 
 @testset "a wrong direction or density within the hour" begin

@@ -2,23 +2,29 @@
 # solarsindy — one-command control of the SolarSINDy live forecast system.
 #
 #   bin/solarsindy setup              one-time: check Julia, instantiate + precompile both environments
-#   bin/solarsindy start              start forecast daemon + dashboard in the background
+#   bin/solarsindy start              start the hourly monitor, the storm service and the dashboard in
+#                                     the background
 #                                     (interactive terminals auto-open the dashboard;
 #                                     SOLARSINDY_NO_OPEN=1 disables)
 #   bin/solarsindy status             process/health/freshness summary
-#                                     (exit: 0 both up, 1 exactly one up, 2 neither)
+#                                     (exit: 0 all up, 1 some up, 2 none)
 #                                     (exit 3: a process identity could not be verified)
 #   bin/solarsindy open               (re)open the dashboard in a browser
 #   bin/solarsindy stop               stop the background daemons
 #   bin/solarsindy restart            stop, then start
-#   bin/solarsindy once               run a single forecast cycle in the foreground, then exit
-#   bin/solarsindy logs [t] [-f]      tail (or follow) the monitor/dashboard logs
+#   bin/solarsindy once [t]           make one forecast in the foreground, then exit (monitor or storm)
+#   bin/solarsindy logs [t] [-f]      tail (or follow) the log of a target
 #   bin/solarsindy install-service    switch to the supervised production mode (macOS launchd)
 #   bin/solarsindy uninstall-service  remove the installed launchd services
 #   bin/solarsindy help               this text
 #
-# Targets: `start`, `stop`, `restart` accept an optional target — `monitor`, `dashboard`,
-# or `all` (default). `logs` takes `monitor` (default) or `dashboard`, plus `-f` to follow.
+# Targets: `start`, `stop`, `restart` accept an optional target:
+#   storm      the storm forecast service: a Dst forecast for the next seven hours every five minutes, the
+#              chances of a storm for the next three days every half hour
+#   monitor    the hourly monitor, whose forecast the dashboard shows when the storm service is silent
+#   dashboard  the web page and the alerts
+#   all        all three (default)
+# `logs` takes `monitor` (default), `storm` or `dashboard`, plus `-f` to follow.
 #
 # This CLI manages ad-hoc background processes with pidfiles inside the instance state
 # dir (var/monitor/run/ by default). It is the "downloaded the package, want it running
@@ -32,6 +38,13 @@
 # re-running it; until then `status` probes the installed plist's port, not the file's.
 #   SWM_HOST / SWM_PORT          dashboard bind (default 127.0.0.1:8723)
 #   SOLARSINDY_MONITOR_DIR       monitor state dir (default <clone>/var/monitor)
+#   SOLARSINDY_STORM_DIR         data, forecasts and logs of the storm service (default <clone>/var/storm_service)
+#   SOLARSINDY_STORM_WATCH_CHANCE  chance of a storm class from which on a watch is given (default 0.2)
+#   SOLARSINDY_STORM_MODEL       folder of the trained storm model (default <clone>/deploy/storm_forecaster)
+#   SOLARSINDY_OUTLOOK_MODEL     parameters of the outlook for three days (default <clone>/deploy/cme_storm_odds/model_live.toml;
+#                                "none": no outlook)
+#   SOLARSINDY_GROUND_MODEL      model of the limits for the ground field (default <clone>/deploy/ground_rates/model.txt;
+#                                "none": no such limits)
 #   SWM_WEBHOOK_URL              enable push alerts (Slack/Discord/generic JSON POST)
 #   JULIA                        julia launcher (default: ~/.juliaup/bin/julia, else `julia`)
 #   SOLARSINDY_JULIA_PKGIMAGES    CLI package-image mode: yes/no/existing; no uses source/JIT loading
@@ -114,6 +127,7 @@ MONITOR_DIR="${SOLARSINDY_MONITOR_DIR:-$ROOT/var/monitor}"
 # SOLARSINDY_MONITOR_DIR (e.g. production + staging) cannot clobber each other.
 RUN_DIR="$MONITOR_DIR/run"
 LOG_DIR="$MONITOR_DIR/logs"
+STORM_DIR="${SOLARSINDY_STORM_DIR:-$ROOT/var/storm_service}"
 # Probe/browse via loopback when binding all interfaces: http://0.0.0.0:port is not a
 # usable browser/curl destination even though it is a valid bind address.
 BROWSE_HOST="$HOST"
@@ -148,8 +162,10 @@ fi
 
 MON_PID="$RUN_DIR/monitor.pid"
 DASH_PID="$RUN_DIR/dashboard.pid"
+STORM_PID="$RUN_DIR/storm.pid"
 MON_LOG="$LOG_DIR/cli-monitor.log"
 DASH_LOG="$LOG_DIR/cli-dashboard.log"
+STORM_LOG="$LOG_DIR/cli-storm.log"
 # Substrings that must appear in `ps -o command=` before this CLI will signal a PID from a
 # pidfile. Guards against PID reuse: a recycled PID whose command line is not this clone's
 # daemon entry point is treated as a stale pidfile and never signaled. (This is an
@@ -157,6 +173,7 @@ DASH_LOG="$LOG_DIR/cli-dashboard.log"
 # from this clone matches too, which is the desired "adopt it" behavior.)
 MON_MARK="$ROOT/examples/live_monitor.jl"
 DASH_MARK="$ROOT/app/src/server.jl"
+STORM_MARK="$ROOT/app/storm_service.jl"
 
 # ---------- helpers ---------------------------------------------------------------------
 
@@ -418,9 +435,14 @@ process_alive() {
   fi
 }
 
+# Name of a target in launchd labels and systemd units.
+service_suffix() {
+  case "$1" in monitor) echo live-monitor ;; storm) echo storm-service ;; *) echo "$1" ;; esac
+}
+
 # Detect the supervised service mode so the CLI does not run a second copy under it.
 service_mode_active() {
-  # $1 = launchd label suffix (live-monitor|dashboard) / systemd stem (solarsindy-<stem>)
+  # $1 = launchd label suffix (live-monitor|storm-service|dashboard) / systemd stem (solarsindy-<stem>)
   # SOLARSINDY_IGNORE_SERVICE=1 skips the guard for a deliberate second instance
   # (separate SWM_PORT + SOLARSINDY_MONITOR_DIR, e.g. staging or tests).
   [ "${SOLARSINDY_IGNORE_SERVICE:-0}" = "1" ] && return 1
@@ -814,6 +836,62 @@ _start_monitor_locked() {
   return 0
 }
 
+start_storm() {
+  acquire_start_lock storm || { err "storm: another start is already in progress, or lock ownership is unknown (lock: $RUN_DIR/.storm.start.lock; preserve and inspect it)."; return 1; }
+  local rc=0
+  _start_storm_locked || rc=$?
+  release_start_lock || rc=1
+  return $rc
+}
+
+_start_storm_locked() {
+  if service_mode_active storm-service; then
+    say "storm: managed by the installed service (launchd/systemd) — not starting a second copy."
+    return 0
+  fi
+  local pid rc=0
+  if pid="$(pid_of "$STORM_PID" "$STORM_MARK")"; then
+    say "storm: already running (pid $pid)."
+    return 0
+  else
+    rc=$?; [ "$rc" -eq 1 ] || { err "storm service identity unknown; refusing another start."; return 1; }
+  fi
+  mkdir -p "$STORM_DIR" "$LOG_DIR" "$RUN_DIR" || { err "storm: could not prepare state directories; refusing start."; return 1; }
+  rotate_cli_log "$STORM_LOG" || { err "storm: log rotation failed; refusing start."; return 1; }
+  say "storm: starting the storm forecast service (one forecast every five minutes)…"
+  local newpid
+  if [ "$WINDOWS_PROCESS" -eq 1 ]; then
+    newpid="$(SOLARSINDY_STORM_DIR="$STORM_DIR" JULIA_NUM_THREADS="${SOLARSINDY_JULIA_THREADS:-2}" \
+      windows_spawn "$STORM_PID" "$STORM_MARK" "$ROOT/app" "$STORM_LOG")" || return 1
+  else
+  SOLARSINDY_STORM_DIR="$STORM_DIR" \
+  JULIA_NUM_THREADS="${SOLARSINDY_JULIA_THREADS:-2}" \
+    unix_spawn "$STORM_PID" "$STORM_MARK" "$ROOT/app" "$STORM_LOG" || return 1
+  newpid="$UNIX_NEW_PID"
+  fi
+  # Bounded readiness wait, as for the monitor: the service prints "storm service:" when its model is loaded.
+  local i=0 readiness_started=$SECONDS
+  while [ $i -lt 60 ] && [ $((SECONDS - readiness_started)) -lt 120 ]; do
+    rc=0; process_alive "$newpid" "$STORM_PID" "$STORM_MARK" || rc=$?
+    if [ "$rc" -gt 1 ]; then
+      err "storm service identity query failed during startup; preserving state."; return 1
+    elif [ "$rc" -eq 1 ]; then
+      err "storm service exited during startup; last log lines:"
+      tail -n 25 "$STORM_LOG" >&2 || true
+      [ "$WINDOWS_PROCESS" -eq 1 ] || rm -f "$STORM_PID"
+      return 1
+    fi
+    if grep -q "storm service:" "$STORM_LOG" 2>/dev/null; then
+      say "storm: RUNNING (pid $newpid) — the first forecast follows when the data of the last weeks are collected (about two minutes)."
+      return 0
+    fi
+    i=$((i + 1)); sleep 2
+  done
+  say "storm: process alive (pid $newpid) but still initializing after 120 s."
+  note "Watch it with: bin/solarsindy logs storm -f"
+  return 0
+}
+
 start_dashboard() {
   acquire_start_lock dashboard || { err "dashboard: another start is already in progress, or lock ownership is unknown (lock: $RUN_DIR/.dashboard.start.lock; preserve and inspect it)."; return 1; }
   local rc=0
@@ -845,12 +923,13 @@ _start_dashboard_locked() {
   # launchd deployment (deploy/*.dashboard.plist).
   local newpid
   if [ "$WINDOWS_PROCESS" -eq 1 ]; then
-    newpid="$(SWM_HOST="$HOST" SWM_PORT="$PORT" SOLARSINDY_LOG="${SOLARSINDY_LOG:-$MONITOR_DIR/live_forecast_log.csv}" \
+    newpid="$(SWM_HOST="$HOST" SWM_PORT="$PORT" SOLARSINDY_LOG="${SOLARSINDY_LOG:-$MONITOR_DIR/live_forecast_log.csv}" SOLARSINDY_STORM_DIR="$STORM_DIR" \
       JULIA_NUM_THREADS="${SOLARSINDY_JULIA_THREADS:-4}" \
       windows_spawn "$DASH_PID" "$DASH_MARK" "$ROOT/app" "$DASH_LOG")" || return 1
   else
   SWM_HOST="$HOST" SWM_PORT="$PORT" \
   SOLARSINDY_LOG="${SOLARSINDY_LOG:-$MONITOR_DIR/live_forecast_log.csv}" \
+  SOLARSINDY_STORM_DIR="$STORM_DIR" \
   JULIA_NUM_THREADS="${SOLARSINDY_JULIA_THREADS:-4}" \
     unix_spawn "$DASH_PID" "$DASH_MARK" "$ROOT/app" "$DASH_LOG" || return 1
   newpid="$UNIX_NEW_PID"
@@ -897,7 +976,7 @@ _stop_one() {
   local label="$1" file="$2" mark="$3" pid rc=0
   if pid="$(pid_of "$file" "$mark")"; then :; else
     rc=$?; [ "$rc" -eq 1 ] || { err "$label identity unknown; refusing to signal and preserving state."; return 1; }
-    if service_mode_active "$([ "$label" = monitor ] && echo live-monitor || echo dashboard)"; then
+    if service_mode_active "$(service_suffix "$label")"; then
       say "$label: running under the installed service — this CLI will not stop it."
       note "macOS: launchctl bootout gui/$(id -u)/com.<org>.solarsindy.…  |  Linux: systemctl stop solarsindy-…"
     else
@@ -934,7 +1013,7 @@ _stop_one() {
 }
 
 cmd_status() {
-  local rc_mon=1 rc_dash=1 pid description url="$URL" installed_port query_rc=0 unknown_state=0
+  local rc_mon=1 rc_storm=1 rc_dash=1 pid description url="$URL" installed_port query_rc=0 unknown_state=0
   say "SolarSINDy live forecast system — $ROOT"
   if description="$(process_description "$MON_PID" "$MON_MARK")"; then
     pid="${description%% *}"
@@ -949,6 +1028,20 @@ cmd_status() {
     rc_mon=0
   else
     say "monitor:   stopped"
+  fi
+  fi
+  if description="$(process_description "$STORM_PID" "$STORM_MARK")"; then
+    say "storm:     RUNNING (pid ${description%% *}, up ${description#* })  [CLI]"
+    rc_storm=0
+  else
+  query_rc=$?
+  if [ "$query_rc" -ne 1 ]; then
+    say "storm:     UNKNOWN (identity query failed; state preserved)"; unknown_state=1
+  elif service_mode_active storm-service; then
+    say "storm:     RUNNING  [installed service]"
+    rc_storm=0
+  else
+    say "storm:     stopped"
   fi
   fi
   if description="$(process_description "$DASH_PID" "$DASH_MARK")"; then
@@ -986,14 +1079,29 @@ cmd_status() {
   else
     say "forecasts: no log yet at $log (first cycle pending)"
   fi
+  local product="$STORM_DIR/storm_forecast.json"
+  if [ -f "$product" ]; then
+    say "storm forecast: made $(file_age_min "$product") min ago ($product)"
+  else
+    say "storm forecast: none yet at $product"
+  fi
   [ "$unknown_state" -eq 0 ] || return 3
-  [ $rc_mon -eq 0 ] && [ $rc_dash -eq 0 ] && return 0
-  [ $rc_mon -ne 0 ] && [ $rc_dash -ne 0 ] && return 2
-  return 1
+  case "$rc_mon$rc_storm$rc_dash" in
+    000) return 0 ;;
+    111) return 2 ;;
+    *) return 1 ;;
+  esac
 }
 
 cmd_once() {
   need_julia
+  if [ "$1" = storm ]; then
+    mkdir -p "$STORM_DIR"
+    say "Making one storm forecast in the foreground (needs network access; the first one takes about two minutes)…"
+    SOLARSINDY_STORM_DIR="$STORM_DIR" JULIA_NUM_THREADS="${SOLARSINDY_JULIA_THREADS:-2}" \
+      "$JULIA" "${JULIA_START_FLAGS[@]}" --project="$ROOT/app" "$STORM_MARK" --once
+    return
+  fi
   mkdir -p "$MONITOR_DIR" "$LOG_DIR"
   say "Running one forecast cycle in the foreground (needs network access to NOAA SWPC)…"
   SOLARSINDY_MONITOR_DIR="$MONITOR_DIR" \
@@ -1005,14 +1113,16 @@ cmd_logs() {
   local target=monitor follow="" file
   while [ $# -gt 0 ]; do
     case "$1" in
-      monitor|dashboard) target="$1" ;;
+      monitor|storm|dashboard) target="$1" ;;
       -f) follow="-f" ;;
-      *) err "unknown logs argument '$1' (usage: logs [monitor|dashboard] [-f])"; return 1 ;;
+      *) err "unknown logs argument '$1' (usage: logs [monitor|storm|dashboard] [-f])"; return 1 ;;
     esac
     shift
   done
   if [ "$target" = monitor ]; then
     file="$MON_LOG"; [ -f "$file" ] || file="$LOG_DIR/monitor.log"
+  elif [ "$target" = storm ]; then
+    file="$STORM_LOG"; [ -f "$file" ] || file="$STORM_DIR/log/launchd.err"
   else
     file="$DASH_LOG"; [ -f "$file" ] || file="$LOG_DIR/dashboard.out"
   fi
@@ -1039,8 +1149,8 @@ cmd_install_service() {
       ;;
     Linux)
       say "Linux: install the systemd templates (edit the paths inside first):"
-      note "sudo cp $ROOT/deploy/solarsindy-live-monitor.service $ROOT/deploy/solarsindy-dashboard.service /etc/systemd/system/"
-      note "sudo systemctl daemon-reload && sudo systemctl enable --now solarsindy-live-monitor solarsindy-dashboard"
+      note "sudo cp $ROOT/deploy/solarsindy-live-monitor.service $ROOT/deploy/solarsindy-storm-service.service $ROOT/deploy/solarsindy-dashboard.service /etc/systemd/system/"
+      note "sudo systemctl daemon-reload && sudo systemctl enable --now solarsindy-live-monitor solarsindy-storm-service solarsindy-dashboard"
       ;;
     *) err "no service installer for $(uname -s); run 'bin/solarsindy start' instead." ; return 1 ;;
   esac
@@ -1050,7 +1160,7 @@ cmd_uninstall_service() {
   case "$(uname -s)" in
     Darwin)
       local org="${SOLARSINDY_ORG:-empire}" removed=0 label plist suffix org_try
-      for suffix in live-monitor dashboard watchdog l1-receipt-collector; do
+      for suffix in live-monitor storm-service dashboard watchdog l1-receipt-collector; do
         for org_try in "$org" example; do
           label="com.$org_try.solarsindy.$suffix"
           plist="$HOME/Library/LaunchAgents/$label.plist"
@@ -1065,7 +1175,7 @@ cmd_uninstall_service() {
       [ $removed -eq 1 ] || say "no installed solarsindy launchd services found."
       ;;
     Linux)
-      say "Linux: sudo systemctl disable --now solarsindy-live-monitor solarsindy-dashboard; then remove the unit files from /etc/systemd/system/."
+      say "Linux: sudo systemctl disable --now solarsindy-live-monitor solarsindy-storm-service solarsindy-dashboard; then remove the unit files from /etc/systemd/system/."
       ;;
     *) err "no service uninstaller for $(uname -s)."; return 1 ;;
   esac
@@ -1083,28 +1193,32 @@ case "$cmd" in
     need_julia
     case "$target" in
       monitor)   start_monitor ;;
+      storm)     start_storm ;;
       dashboard) start_dashboard ;;
-      all)       # The daemons are independent: a monitor failure must not skip the dashboard
-                 # (which can still serve the existing forecast log). Attempt both, then report
+      all)       # The daemons are independent: a failure of one must not skip the others (the
+                 # dashboard can still serve the existing forecasts). Attempt all, then report
                  # the worst outcome instead of aborting on the first under set -e.
                  rc=0
                  start_monitor || rc=1
+                 start_storm || rc=1
                  start_dashboard || rc=1
                  [ "$rc" -eq 0 ] || exit "$rc" ;;
-      *) err "start target must be monitor|dashboard|all"; exit 1 ;;
+      *) err "start target must be monitor|storm|dashboard|all"; exit 1 ;;
     esac
     ;;
   stop)
     case "$target" in
       monitor)   stop_one monitor "$MON_PID" "$MON_MARK" ;;
+      storm)     stop_one storm "$STORM_PID" "$STORM_MARK" ;;
       dashboard) stop_one dashboard "$DASH_PID" "$DASH_MARK" ;;
-      all)       # Attempt to stop both even if one refuses to die, then report the worst
+      all)       # Attempt to stop all even if one refuses to die, then report the worst
                  # outcome instead of aborting on the first under set -e.
                  rc=0
                  stop_one monitor "$MON_PID" "$MON_MARK" || rc=1
+                 stop_one storm "$STORM_PID" "$STORM_MARK" || rc=1
                  stop_one dashboard "$DASH_PID" "$DASH_MARK" || rc=1
                  [ "$rc" -eq 0 ] || exit "$rc" ;;
-      *) err "stop target must be monitor|dashboard|all"; exit 1 ;;
+      *) err "stop target must be monitor|storm|dashboard|all"; exit 1 ;;
     esac
     ;;
   restart)
@@ -1114,7 +1228,13 @@ case "$cmd" in
     exec "${BASH:-bash}" "${BASH_SOURCE[0]}" start "$target"
     ;;
   status)  cmd_status ;;
-  once)    cmd_once ;;
+  once)
+    case "$target" in
+      monitor|all) cmd_once monitor ;;
+      storm)       cmd_once storm ;;
+      *) err "once target must be monitor|storm"; exit 1 ;;
+    esac
+    ;;
   logs)    cmd_logs "$@" ;;
   open)    cmd_open ;;
   install-service)   cmd_install_service "$@" ;;

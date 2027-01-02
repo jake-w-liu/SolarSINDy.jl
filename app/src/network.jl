@@ -17,6 +17,21 @@ const _NET_LOCK = ReentrantLock()
 # Latitude-spread US/territory observatories (low-lat -> auroral); missing ones are skipped.
 const NET_STATIONS = ["SJG", "FRD", "BSL", "TUC", "BOU", "NEW", "CMO", "BRW"]
 
+# The station of the ground panel and of the ground alert, and in this order those that stand in for it. All lie at middle
+# latitudes. Near the auroral zone the field passes 18 nT/min on ordinary days: on about 120 days of 2021 to 2024, in a quarter of
+# all half hours at College (Alaska), against 0.7% at Fredericksburg. As a substitute, such a station would raise false alarms.
+const USUAL_GROUND_STATIONS = ["FRD", "BOU", "NEW", "BSL", "TUC"]
+
+"Stations of the facility from SOLARSINDY_GROUND_STATIONS, for example \"SIT,NEW\". The first one with data is used."
+function ground_stations(text::AbstractString = get(ENV, "SOLARSINDY_GROUND_STATIONS", ""))
+    codes = unique(_checked_station.(split(text, r"[\s,;]+"; keepempty=false)))
+    length(codes) <= 8 || throw(ArgumentError("SOLARSINDY_GROUND_STATIONS can name at most 8 stations"))
+    return isempty(codes) ? copy(USUAL_GROUND_STATIONS) : String.(codes)
+end
+
+"Stations of the map: the usual ones and those of the facility."
+network_stations() = union(NET_STATIONS, ground_stations())
+
 # Parse a fetched USGS JSON into a station brief (separated from the fetch so the parse logic
 # is unit-testable when USGS is unreachable). Returns nothing on missing/short/gappy data.
 function _station_parse(station::AbstractString, d; reference::DateTime=now(UTC))
@@ -160,7 +175,7 @@ function _cached_network_response(st)
             stations=st)
 end
 
-function usgs_network(; stations::Vector{String} = NET_STATIONS,
+function usgs_network(; stations::Vector{String} = network_stations(),
                       brief_fn=_station_brief, reference::Union{Nothing,DateTime}=nothing,
                       wait_timeout::Real=USGS_REFRESH_WAIT_S)
     isempty(stations) && throw(ArgumentError("stations must not be empty"))
@@ -181,7 +196,7 @@ function _network_request(key::Tuple, codes, brief_fn::F, reference, wait_timeou
     end
     st = cached_entry === nothing ? nothing :
          _current_stations(cached_entry[2]; reference=reference)
-    cached_fresh = cached_entry !== nothing && (time() - cached_entry[1]) <= NET_TTL
+    cached_fresh = cached_entry !== nothing && still_fresh(cached_entry[1], NET_TTL)
     if cached_fresh
         return _cached_network_response(st)
     end

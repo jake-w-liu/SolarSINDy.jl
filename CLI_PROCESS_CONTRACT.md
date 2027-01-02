@@ -3,6 +3,10 @@
 Scope: `bin/solarsindy`, its shipped stdlib-only process helper, and network-free inert
 process tests. No monitor/dashboard numerical source or live instance is exercised.
 
+The command manages three processes: the hourly monitor (`examples/live_monitor.jl`), the storm service
+(`app/storm_service.jl`) and the dashboard (`app/src/server.jl`). Every rule below holds for each of them. Their PID
+records are `monitor.pid`, `storm.pid` and `dashboard.pid`, and each target has its own start lock.
+
 Windows uses native PID + creation FILETIME + executable identity. Numeric legacy
 pidfiles have an ambiguous PID domain and are UNKNOWN, preserved, and never adopted.
 Julia on Windows drops its OS-visible arguments after startup, as probes of the native
@@ -14,7 +18,7 @@ OS argv and not protection against a malicious same-user writer.
 Windows process queries return 0 for verified running, 1 for confirmed absent/stale generation,
 2 for unknown (malformed/pending/wrong clone, unavailable/denied query, read errors).
 All start/stop/status/lock/readiness callers preserve/refuse on unknown. Status adds
-exit 3 for unknown; existing known-state exit codes 0/1/2 remain. An incomplete startup
+exit 3 for unknown; 0 means that all targets run, 1 that some run and 2 that none runs. An incomplete startup
 receipt is deliberately not auto-adopted or discarded. Stop on Windows validates
 creation and executable on the same native handle used for forced termination and
 bounded wait; it does not claim POSIX SIGTERM semantics.

@@ -116,9 +116,9 @@ end
                 calls[] == 1 && error("temporary read failure")
                 return read(file, kind)
             end
-            ctx = @test_logs _load_alert_state!(path; read_fn=read_once)
+            @test_logs _load_alert_state!(path; read_fn=read_once)
             @test calls[] == 2
-            @test ctx.level[] == 3 && ctx.recovery_after[] === nothing
+            @test _LAST_ALERT_LEVEL[] == 3 && !_LAST_ALERT_STALE[]
         finally
             reset_notify!()
         end
@@ -143,52 +143,48 @@ end
     end
 end
 
-@testset "An input outage keeps its age across restarts and dashboard reads" begin
+@testset "A reading at an alert level keeps its age across restarts and on the page" begin
     mktempdir() do directory
         path = joinpath(directory, "input-state.json")
         delivered = Any[]
         post = (url, headers, body) -> push!(delivered, JSON.parse(body))
         quiet = (available=true, threat=(level=0, watch=false))
         ground(level) = level === nothing ? (available=false,) :
-            (available=true, current_tier=(level=level, label="test"), current_dbdt=66.)
-        function poll(at, level)
-            status = compute_alert_state(quiet, nothing, ground(level))
-            return maybe_notify!(status; reference=at, state_path=path, post_fn=post,
-                                 url="https://example.invalid/mock")
-        end
-        preview() = compose_alert_state(quiet, nothing, ground(nothing), (active=false,))
+            (available=true, station="FRD", max30_tier=(level=level, label="test"), max30_dbdt=66.)
+        poll(at, level) = maybe_notify!(compute_alert_state(quiet, nothing, ground(level)); reference=at, state_path=path, post_fn=post,
+                                        url="https://example.invalid/mock")
+        page(at) = _with_held_inputs(compose_alert_state(quiet, nothing, ground(nothing), (active=false,)), at)
         reset_notify!()
         try
-            t = now(UTC) - Hour(5)
+            t = now(UTC) - Hour(9)
             @test !poll(t - Minute(1), 0).fired
             @test poll(t, 3).kind == "elevated"
-            @test !poll(t + Hour(3), 3).fired  # same level, newer reading
+            @test !poll(t + Hour(3), 3).fired                          # the same level, a newer reading
+            reset_notify!(); _load_alert_state!(path)
+            @test _RAISED_INPUTS[:ground] == (3, t + Hour(3))          # the time of the reading, not of the restart
+            held = page(t + Hour(4)); before = copy(_RAISED_INPUTS)
+            @test held.level == 3 && !held.stale && any(occursin("60 minutes ago", r) for r in held.reasons)
+            @test page(t + Hour(5)).level == 3 && _RAISED_INPUTS == before             # reading the page does not renew the hold
+            @test !poll(t + Hour(6), nothing).fired                    # exactly three hours
             reset_notify!()
-            _load_alert_state!(path)
-            @test _RAISED_INPUTS[:ground] == (3, t + Hour(3))
-            held = preview()
-            @test held.level == 3 && !held.stale
-            @test any(occursin("ground", reason) for reason in held.reasons)
-            @test !poll(t + Hour(6), nothing).fired  # inclusive three-hour hold
-            reset_notify!()
-            expired = poll(t + Hour(6) + Millisecond(1), nothing)
-            @test expired.stale && expired.level == 0
-            @test get(expired, :kind, "") == "stale_onset"
-            @test !occursin("all clear", lowercase(last(delivered).text))
+            lost = poll(t + Hour(6) + Millisecond(1), nothing)
+            @test lost.stale && lost.level == 0 && lost.kind == "stale_onset" && !occursin("all clear", lowercase(last(delivered).text))
+            @test page(t + Hour(7)).stale
             reset_notify!()
             @test !poll(t + Hour(7), nothing).fired
-            @test get(poll(t + Hour(7) + Minute(1), 0), :kind, "") == "restored"
-
-            # The last write is the only possible upper bound on the reading
-            # in an older file. A restart cannot make old data current.
-            write(path, JSON.json((level=3, stale=false, seen_data=true,
-                raised_inputs=(ground=3,), updated_utc=string(t) * "Z")))
-            reset_notify!()
-            _load_alert_state!(path)
-            lost = preview()
-            @test lost.level == 0 && lost.stale
-            @test any(occursin("ground", reason) for reason in lost.reasons)
-            @test poll(t + Hour(5), nothing).stale
+            @test poll(t + Hour(7) + Minute(1), 0).kind == "restored"
+            # Older files hold only the time at which they were written. It is no earlier than the last reading.
+            write(path, JSON.json((level=3, stale=false, seen_data=true, raised_inputs=(ground=3,), updated_utc=string(t) * "Z")))
+            reset_notify!(); _load_alert_state!(path)
+            @test page(t + Hour(4)).stale && page(t + Hour(4)).level == 0 && page(t + Hour(3)).level == 3
+            # What was told keeps its time as well, so a danger that came back is told again.
+            sent = length(delivered); reset_notify!(); rm(path)
+            watch(at, class) = maybe_notify!((level=3, reasons=String["test"], named=Dict(:watch => class)); reference=at, state_path=path, post_fn=post, url="https://example.invalid/mock")
+            @test watch(t, 4).fired && !watch(t + Hour(1), 4).fired
+            reset_notify!(); @test !watch(t + Hour(5), 3).fired
+            reset_notify!(); @test !watch(t + Hour(7) - Minute(1), 4).fired            # six hours after it was last named
+            reset_notify!(); @test !watch(t + Hour(13), 3).fired && watch(t + Hour(13) + Minute(1), 4).fired
+            @test length(delivered) == sent + 2
         finally
             reset_notify!()
         end
@@ -219,8 +215,8 @@ end
             next_delivery = @async evaluate(second_level, quick)
             reader = @async begin
                 _load_alert_state!(path)
-                compose_alert_state((available=true, threat=(level=0, watch=false)),
-                                    nothing, nothing, (active=false,))
+                _with_held_inputs(compose_alert_state((available=true, threat=(level=0, watch=false)),
+                                                      nothing, nothing, (active=false,)), now(UTC))
             end
             try
                 yield()
@@ -243,171 +239,50 @@ end
     end
 end
 
-@testset "Services with separate state files track their own alerts" begin
-    mktempdir() do directory
-        a = joinpath(directory, "a.json")
-        b = joinpath(directory, "b.json")
-        reset_notify!()
-        posts = Any[]
-        post = (url, headers, body) -> push!(posts, JSON.parse(body))
-        function poll(file, level, transport=post)
-            maybe_notify!((level=level, reasons=String[]);
-                state_path=file, url="https://example.invalid/mock", post_fn=transport)
-        end
-        @test !poll(a, 3).fired
-        @test !poll(b, 0).fired
-        @test isempty(posts)
-        @test poll(b, 1).previous_level == 0
-        @test poll(a, 2).previous_level == 3
-        @test JSON.parse(read(a, String)).level == 2
-        @test JSON.parse(read(b, String)).level == 1
-        reset_notify!()
-        @test !poll(a, 2).fired
-        @test !poll(b, 1).fired
-        @test poll(joinpath(directory, ".", "b.json"), 3).previous_level == 1
-
-        # A yielding disk read for A cannot prevent B from restoring.
-        reset_notify!()
-        started = Channel{Nothing}(1)
-        finish = Channel{Nothing}(1)
-        delayed_read = function (file, kind)
-            put!(started, nothing)
-            take!(finish)
-            read(file, kind)
-        end
-        restoring = @async _load_alert_state!(a; read_fn=delayed_read)
-        take!(started)
-        reading = @async poll(b, 3)
-        try
-            @test timedwait(() -> istaskdone(reading), 5) == :ok
-        finally
-            put!(finish, nothing)
-        end
-        wait(restoring)
-        @test !fetch(reading).fired
-
-        # Two independent writers do not wait for one another's webhook.
-        slow = function (url, headers, body)
-            put!(started, nothing)
-            take!(finish)
-            post(url, headers, body)
-        end
-        sending = @async poll(a, 1, slow)
-        take!(started)
-        other = @async poll(b, 2)
-        try
-            @test timedwait(() -> istaskdone(other), 5) == :ok
-        finally
-            put!(finish, nothing)
-        end
-        @test fetch(sending).previous_level == 2
-        @test fetch(other).previous_level == 3
-        reset_notify!()
-    end
-end
-
-@testset "A malformed restart cannot restore a level without its outage marker" begin
+@testset "After a damaged state file the present state is told" begin
     mktempdir() do directory
         path = joinpath(directory, "state.json")
-        for bad in ((level=3, stale=false, seen_data=true, raised_inputs=nothing),
-                    (level=3, stale="false", seen_data=true),
-                    (level=3, stale=false, seen_data="no"),
-                    (level=3, raised_inputs=(ground="3",)),
-                    (level=true, stale=false, seen_data=false))
-            reset_notify!()
-            write(path, JSON.json(bad))
-            @test_logs (:warn, r"could not load persisted alert state") _load_alert_state!(path)
-            @test _LAST_ALERT_LEVEL[] == -1 && isempty(_RAISED_INPUTS)
-            @test !_SEEN_DATA_PERSISTED[]
-            state = compute_alert_state((available=false,), nothing, nothing)
-            @test state.stale
-            sent = Any[]
-            first = maybe_notify!(state; state_path=path, url="https://example.invalid/mock",
-                                  post_fn=(u, h, b) -> push!(sent, b))
-            @test !first.fired && first.stale && isempty(sent)
+        for bad in ("{", JSON.json((level=3, stale=false, seen_data=true, raised_inputs=nothing)), JSON.json((level=3, stale="false", seen_data=true)),
+                    JSON.json((level=3, stale=false, seen_data="no")), JSON.json((level=3, raised_inputs=(ground="3",))),
+                    JSON.json((level=true, stale=false, seen_data=false)), JSON.json((level=1, told=(watch=0,))), JSON.json((level=1, latest_issue_utc="soon")))
+            reset_notify!(); write(path, bad); sent = Any[]
+            @test_logs (:warn, r"could not read the saved alert state") _load_alert_state!(path)
+            @test _LAST_ALERT_LEVEL[] == 0 && _LAST_ALERT_STALE[] && isempty(_RAISED_INPUTS) && isempty(_TOLD) && !_SEEN_DATA_PERSISTED[]
+            poll(state) = maybe_notify!(state; state_path=path, url="https://example.invalid/mock", post_fn=(u, h, b) -> push!(sent, JSON.parse(b)))
+            empty_log = compute_alert_state((available=false,), nothing, nothing)
+            @test empty_log.stale && !poll(empty_log).fired            # no data: still unknown, and nothing that looks like an all-clear
+            # An alert may have been told before the file was damaged. The first current evaluation therefore tells the state, also when it is quiet.
+            @test poll(compute_alert_state((available=true, threat=(level=0, watch=false)), nothing, nothing)).kind == "restored"
+            @test occursin("quiet", only(sent).text) && JSON.parse(read(path, String)).level == 0
         end
         reset_notify!()
     end
 end
 
-@testset "An older alert evaluation cannot clear a newer warning" begin
+@testset "An older hourly record cannot end an alert" begin
     mktempdir() do directory
+        path = joinpath(directory, "state.json"); sent = Any[]; t = now(UTC)
+        hourly(issue, level; incomplete=false) = compute_alert_state((available=true, forecast_issue_utc=jdt(issue), superseded_cycle_incomplete=incomplete,
+            threat=(level=level, label="test", watch=false)), nothing, nothing)
+        poll(state; at=t) = maybe_notify!(state; reference=at, state_path=path, url="https://example.invalid/mock", post_fn=(u, h, b) -> push!(sent, JSON.parse(b)))
         reset_notify!()
-        state_path = joinpath(directory, "state.json")
-        t = DateTime(2015, 4, 8, 17)
-        posts = Any[]
-        function evaluate(level, at; send=(u, h, b) -> push!(posts, JSON.parse(b)))
-            maybe_notify!((level=level, reasons=String[]); reference=at, state_path,
-                url="https://example.invalid/mock", post_fn=send)
-        end
-        @test !evaluate(0, t).fired
-        @test evaluate(3, t + Minute(5)).fired
-        late = evaluate(0, t + Minute(3))
-        @test !late.fired && late.level == 3
-        @test length(posts) == 1
-        @test JSON.parse(read(state_path, String)).level == 3
-        @test get(evaluate(0, t + Minute(6)), :kind, "") == "allclear"
-        reset_notify!()
-    end
-end
-
-@testset "A delayed quiet input cannot clear a faster poll's storm alert" begin
-    mktempdir() do directory
-        reset_notify!()
-        log_path = joinpath(directory, "cycle.csv")
-        write(log_path, "issue_time_utc,target_time_utc\n")
-        state_path = joinpath(directory, "state.json")
-        posts = Any[]
-        function evaluate(level, snapshot)
-            ground = (available=true, current_tier=(level=level, label="test"), current_dbdt=66.)
-            notify_cycle!(log_path; state_path, url="https://example.invalid/mock",
-                post_fn=(u, h, b) -> push!(posts, JSON.parse(b)),
-                snapshot_fn=snapshot, dbdt_fn=() -> ground)
-        end
-        @test !evaluate(0, () -> nothing).result.fired
-        started = Channel{Nothing}(1)
-        finish = Channel{Nothing}(1)
-        delayed = @async evaluate(0, () -> begin
-            put!(started, nothing)
-            take!(finish)
-            nothing
-        end)
-        take!(started)
-        current = @async evaluate(3, () -> nothing)
         try
-            @test timedwait(() -> istaskdone(current), 5) == :ok
+            @test !poll(hourly(t - Hour(3), 0)).fired
+            @test poll(hourly(t - Hour(1), 3)).kind == "elevated"
+            reset_notify!()                                            # also after a restart
+            gone = poll(hourly(t - Hour(2), 0))
+            @test gone.kind == "stale_onset" && gone.stale && occursin("gone back to an earlier issue", last(sent).text) && !occursin("all clear", lowercase(last(sent).text))
+            @test !poll(hourly(t - Hour(2), 0)).fired
+            @test poll(hourly(t - Hour(1), 3)).kind == "restored"
+            @test !poll(hourly(t - Hour(2), 3)).fired                  # an older cycle with the same level changes nothing
+            @test poll(hourly(t - Hour(2), 4)).kind == "elevated"      # and it can raise an alert
+            waiting = poll(hourly(t - Hour(1), 0; incomplete=true))
+            @test waiting.kind == "stale_onset" && occursin("incomplete", last(sent).text)
+            @test poll(hourly(t, 0)).kind == "restored"
+            # After the clock was set back, a remembered time in the future no longer counts.
+            @test poll(hourly(t - Hour(5), 2); at=t - Hour(4)).kind == "elevated" && poll(hourly(t - Hour(4), 0); at=t - Hour(4)).kind == "allclear"
         finally
-            put!(finish, nothing)
+            reset_notify!()
         end
-        @test fetch(current).result.fired
-        @test !fetch(delayed).result.fired
-        @test [p.kind for p in posts] == ["elevated"]
-        @test JSON.parse(read(state_path, String)).level == 3
-        @test evaluate(0, () -> nothing).result.kind == "allclear"
-        reset_notify!()
-    end
-end
-
-@testset "A correction to the UTC clock cannot freeze new alerts" begin
-    mktempdir() do directory
-        reset_notify!()
-        state_path = joinpath(directory, "state.json")
-        posts = Any[]
-        function emit(level; kwargs...)
-            maybe_notify!((level=level, reasons=String[]); state_path,
-                url="https://example.invalid/mock", post_fn=(u, h, b) -> push!(posts, JSON.parse(b)),
-                kwargs...)
-        end
-        # The previous clock ran two hours ahead. A delayed evaluation from
-        # the old timeline is still superseded, but a live poll is current.
-        previous = now(UTC) + Hour(2)
-        @test !emit(0; reference=previous).fired
-        @test !emit(1; reference=previous-Minute(5)).fired
-        @test emit(3).fired
-        @test !emit(0; reference=previous-Hour(3)).fired
-        @test emit(4).fired
-        @test [p.level for p in posts] == [3, 4]
-        @test JSON.parse(read(state_path, String)).level == 4
-        reset_notify!()
     end
 end

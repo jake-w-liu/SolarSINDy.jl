@@ -5,11 +5,12 @@
 # Usage:
 #   deploy/install_launchd.sh [CLONE_DIR] [service ...]
 #     CLONE_DIR   package clone root (default: the parent of this script's directory)
-#     service     one or more of: monitor dashboard watchdog (default: all three)
+#     service     one or more of: monitor storm dashboard watchdog (default: all four)
 #
 # Env:
 #   SOLARSINDY_ORG        reverse-DNS org segment for the installed Label (default: empire)
 #   SOLARSINDY_MONITOR_DIR  monitor state dir (default: CLONE_DIR/var/monitor)
+#   SOLARSINDY_STORM_DIR  folder of the storm service (default: CLONE_DIR/var/storm_service)
 #   SOLARSINDY_JULIA      julia launcher (default: ~/.juliaup/bin/julia if present, else `which julia`)
 #   SOLARSINDY_LOAD=0     render + install the plists but do not bootstrap them
 #
@@ -28,7 +29,7 @@ set -euo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_CLONE_DIR="$(cd "$SELF_DIR/.." && pwd)"
 case "${1:-}" in
-  monitor|dashboard|watchdog) CLONE_DIR="$DEFAULT_CLONE_DIR" ;;
+  monitor|storm|dashboard|watchdog) CLONE_DIR="$DEFAULT_CLONE_DIR" ;;
   *)
     CLONE_DIR="${1:-$DEFAULT_CLONE_DIR}"
     [ "$#" -eq 0 ] || shift
@@ -40,10 +41,11 @@ esac
 }
 CLONE_DIR="$(cd "$CLONE_DIR" && pwd -P)"
 SERVICES=("$@")
-[ "${#SERVICES[@]}" -eq 0 ] && SERVICES=(monitor dashboard watchdog)
+[ "${#SERVICES[@]}" -eq 0 ] && SERVICES=(monitor storm dashboard watchdog)
 
 ORG="${SOLARSINDY_ORG:-empire}"
 MONITOR_DIR="${SOLARSINDY_MONITOR_DIR:-$CLONE_DIR/var/monitor}"
+STORM_DIR="${SOLARSINDY_STORM_DIR:-$CLONE_DIR/var/storm_service}"
 APP_DIR="$CLONE_DIR/app"
 LA_DIR="$HOME/Library/LaunchAgents"
 DOMAIN="gui/$(id -u)"
@@ -112,9 +114,18 @@ service_env_keys() {
         SOLARSINDY_STATIC_STACK_SHA256 \
         SOLARSINDY_ALLOW_UNPINNED_STACK
       ;;
+    storm)
+      printf '%s\n' \
+        SOLARSINDY_STORM_MODEL \
+        SOLARSINDY_STORM_WATCH_CHANCE \
+        SOLARSINDY_OUTLOOK_MODEL \
+        SOLARSINDY_GROUND_MODEL
+      ;;
     dashboard)
       printf '%s\n' \
         SWM_WEBHOOK_URL \
+        SOLARSINDY_GROUND_STATIONS \
+        SOLARSINDY_STORM_DIR \
         SOLARSINDY_SHADOW_TRIAL_CONFIG \
         SOLARSINDY_SHADOW_TRIAL_SHA256 \
         SOLARSINDY_SHADOW_TRIAL_SEAL_SHA256
@@ -122,6 +133,8 @@ service_env_keys() {
     watchdog)
       printf '%s\n' \
         SWM_WEBHOOK_URL \
+        SOLARSINDY_STORM_DIR \
+        SOLARSINDY_WATCHDOG_STORM_STALE_SEC \
         SOLARSINDY_WATCHDOG_DATA_URL \
         SOLARSINDY_WATCHDOG_DATA_TIMEOUT \
         SOLARSINDY_WATCHDOG_STREAM_MAX_BYTES
@@ -133,6 +146,9 @@ service_env_keys() {
 # Keys the CLI documents in solarsindy.env. Anything here that is set but reaches no selected
 # service is named at install time (some are CLI-only by design).
 KNOWN_CONFIG_KEYS="SWM_HOST SWM_PORT SWM_WEBHOOK_URL SOLARSINDY_MONITOR_DIR SOLARSINDY_LOG
+SOLARSINDY_STORM_DIR SOLARSINDY_STORM_MODEL SOLARSINDY_STORM_WATCH_CHANCE SOLARSINDY_OUTLOOK_MODEL SOLARSINDY_GROUND_MODEL
+SOLARSINDY_WATCHDOG_STORM_STALE_SEC
+SOLARSINDY_GROUND_STATIONS
 SOLARSINDY_OPERATIONAL_OUTPUT_DIR SOLARSINDY_OPERATIONAL_EVIDENCE_DIR
 SOLARSINDY_OPERATIONAL_CALIBRATION LIVE_MONITOR_INTERVAL_SEC LIVE_MONITOR_PHASE_SAMPLING
 LIVE_MONITOR_DEADMAN_CYCLES LIVE_MONITOR_MAX_CYCLES
@@ -149,6 +165,7 @@ SOLARSINDY_NO_OPEN SOLARSINDY_IGNORE_SERVICE"
 service_suffix() {
   case "$1" in
     monitor)   printf '%s' "live-monitor" ;;
+    storm)     printf '%s' "storm-service" ;;
     dashboard) printf '%s' "dashboard" ;;
     watchdog)  printf '%s' "watchdog" ;;
     *) return 1 ;;
@@ -226,7 +243,7 @@ if [ -n "${LIVE_MONITOR_PHASE_SAMPLING+x}" ]; then
   esac
 fi
 
-for input_name in JULIA_BIN CLONE_DIR APP_DIR MONITOR_DIR ORG \
+for input_name in JULIA_BIN CLONE_DIR APP_DIR MONITOR_DIR STORM_DIR ORG \
                   SWM_HOST_VALUE SWM_PORT_VALUE WATCHDOG_DASH_URL_VALUE WATCHDOG_STALE_SEC_VALUE; do
   reject_control_input "$input_name" "${!input_name}"
 done
@@ -236,7 +253,7 @@ esac
 
 for svc in "${SERVICES[@]}"; do
   if ! suffix="$(service_suffix "$svc")"; then
-    echo "error: unknown service '$svc' (want monitor|dashboard|watchdog)" >&2
+    echo "error: unknown service '$svc' (want monitor|storm|dashboard|watchdog)" >&2
     exit 1
   fi
   tmpl="$SELF_DIR/com.example.solarsindy.$suffix.plist"
@@ -260,7 +277,7 @@ UNAPPLIED_KEYS=""
 for known_key in $KNOWN_CONFIG_KEYS; do
   [ -n "${!known_key+x}" ] || continue
   case "$known_key" in
-    SOLARSINDY_MONITOR_DIR) continue ;;
+    SOLARSINDY_MONITOR_DIR|SOLARSINDY_STORM_DIR) continue ;;
   esac
   key_applied=0
   for svc in "${SERVICES[@]}"; do
@@ -303,12 +320,13 @@ case "$LOAD_SERVICES" in
   *) echo "error: SOLARSINDY_LOAD must be 0 or 1" >&2; exit 1 ;;
 esac
 
-mkdir -p "$LA_DIR" "$MONITOR_DIR/logs"
+mkdir -p "$LA_DIR" "$MONITOR_DIR/logs" "$STORM_DIR/log"
 
 JULIA_RENDER="$(xml_sed_escape "$JULIA_BIN")"
 CLONE_RENDER="$(xml_sed_escape "$CLONE_DIR")"
 APP_RENDER="$(xml_sed_escape "$APP_DIR")"
 MONITOR_RENDER="$(xml_sed_escape "$MONITOR_DIR")"
+STORM_RENDER="$(xml_sed_escape "$STORM_DIR")"
 ORG_PREFIX_RENDER="$(xml_sed_escape "com.$ORG.solarsindy")"
 SWM_HOST_RENDER="$(xml_sed_escape "$SWM_HOST_VALUE")"
 SWM_PORT_RENDER="$(xml_sed_escape "$SWM_PORT_VALUE")"
@@ -368,6 +386,7 @@ render() {
       -e "s#__CLONE_DIR__#$CLONE_RENDER#g" \
       -e "s#__APP_DIR__#$APP_RENDER#g" \
       -e "s#__MONITOR_DIR__#$MONITOR_RENDER#g" \
+      -e "s#__STORM_DIR__#$STORM_RENDER#g" \
       -e "s#__SWM_HOST__#$SWM_HOST_RENDER#g" \
       -e "s#__SWM_PORT__#$SWM_PORT_RENDER#g" \
       -e "s#__WATCHDOG_DASH_URL__#$WATCHDOG_DASH_URL_RENDER#g" \
@@ -440,6 +459,7 @@ load_service() {
 echo "clone=$CLONE_DIR"
 echo "julia=$JULIA_BIN"
 echo "monitor_dir=$MONITOR_DIR"
+echo "storm_dir=$STORM_DIR"
 echo "dashboard_bind=$SWM_HOST_VALUE:$SWM_PORT_VALUE"
 echo "watchdog_health_url=$WATCHDOG_DASH_URL_VALUE"
 echo "org=$ORG  services=${SERVICES[*]}  load=$LOAD_SERVICES"

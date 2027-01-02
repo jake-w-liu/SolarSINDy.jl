@@ -37,11 +37,59 @@
         <div class="threat-label" id="threat-label">awaiting data</div>
       </div>
       <div class="threat-right">
-        <div class="metric"><span class="metric-val" id="cur-dst">&mdash;</span><span class="metric-key">Dst used at issue (nT)</span><span class="metric-key" id="cur-dst-time"></span></div>
-        <div class="metric"><span class="metric-val" id="worst-dst">&mdash;</span><span class="metric-key">conservative 90% alerting edge (nT)</span></div>
-        <div class="metric"><span class="metric-val" id="horizon">&mdash;</span><span class="metric-key">forecast horizon</span></div>
+        <div class="metric"><span class="metric-val" id="cur-dst">&mdash;</span><span class="metric-key" id="cur-dst-key">Dst used at issue (nT)</span><span class="metric-key" id="cur-dst-time"></span></div>
+        <div class="metric"><span class="metric-val" id="worst-dst">&mdash;</span><span class="metric-key" id="worst-dst-key">Conservative 90% alerting edge (nT)</span></div>
+        <div class="metric"><span class="metric-val" id="horizon">&mdash;</span><span class="metric-key">Forecast horizon</span></div>
       </div>
-      <div id="watch-flag" class="watch-flag hidden"></div>
+      <div class="flags"><div id="lost-flag" class="watch-flag hidden"></div><div id="watch-flag" class="watch-flag hidden"></div><div id="notice-flag" class="watch-flag hidden"></div><div id="ground-flag" class="watch-flag hidden"></div></div>
+    </section>
+
+    <div id="banner-error" class="error-banner hidden" role="status"></div>
+
+    <!-- Forecast of the storm service, every five minutes -->
+    <section class="card" id="storm-card">
+      <div class="card-head">
+        <h2>Storm forecast for the next seven hours</h2>
+        <span class="src-badge" id="storm-badge">&mdash;</span>
+      </div>
+      <ul class="storm-remarks" id="storm-remarks"></ul>
+      <div class="storm-top">
+        <div class="storm-figures" id="storm-figures"></div>
+        <div id="storm-odds"></div>
+      </div>
+      <div id="storm-plot" class="plot"></div>
+      <details id="storm-details" class="hidden"><summary>Table of the seven hours, with the chance of each storm level</summary><div class="calib" id="storm-table"></div></details>
+      <p class="caption" id="storm-caption"></p>
+    </section>
+
+    <!-- Limits of the storm service for the ground field of the next thirty minutes, every five minutes -->
+    <section class="card" id="ground-card">
+      <div class="card-head">
+        <h2>Ground d<i>B</i>/d<i>t</i> in the next thirty minutes</h2>
+        <span class="src-badge" id="ground-badge">&mdash;</span>
+      </div>
+      <ul class="storm-remarks" id="ground-remarks"></ul>
+      <p class="ground-choice hidden" id="ground-choice"><label for="ground-station">Station</label> <select id="ground-station"></select></p>
+      <div class="storm-top">
+        <div class="storm-figures" id="ground-figures"></div>
+        <div id="ground-odds"></div>
+      </div>
+      <div id="ground-plot" class="plot plot-sm"></div>
+      <div id="ground-thresholds" class="figure-note"></div>
+      <details id="ground-details" class="hidden"><summary>Table of all stations, rates in nT/min</summary><div class="calib" id="ground-table"></div></details>
+      <p class="caption" id="ground-caption"></p>
+    </section>
+
+    <!-- Outlook of the storm service for the next three days, every half hour -->
+    <section class="card" id="outlook-card">
+      <div class="card-head">
+        <h2>Chance of a storm in the next three days</h2>
+        <span class="src-badge" id="outlook-badge">&mdash;</span>
+      </div>
+      <ul class="storm-remarks" id="outlook-remarks"></ul>
+      <div class="outlook-days" id="outlook-days"></div>
+      <div class="calib" id="outlook-cmes"></div>
+      <p class="caption" id="outlook-caption"></p>
     </section>
 
     <!-- Upstream conditions from NOAA SWPC (independent corroboration of our Dst forecast) -->
@@ -55,31 +103,13 @@
       <p class="caption" id="upstream-caption"></p>
     </section>
 
-    <!-- Forecast: past observed Dst + forward forecast with empirically evaluated target band -->
-    <section class="card">
-      <div class="card-head">
-        <h2>Dst forecast &amp; 90% target interval</h2>
-        <span class="src-badge" id="interval-badge">&mdash;</span>
-      </div>
-      <!-- Shown only while the newest issuance has not completed and the forecast below is the
-           most recent cycle that did. Without it the panel presents a forecast as current with no
-           indication that the newest issuance is failing. -->
-      <p class="caption hidden" id="forecast-supersede"></p>
-      <div id="forecast-plot" class="plot"></div>
-      <!-- The alerting numbers the threat tier and the watch are taken on. They are not the served
-           center and band, so they are shown explicitly rather than left implicit in the alert text. -->
-      <p class="caption" id="severity-line"></p>
-      <p class="caption" id="forecast-caption"></p>
-    </section>
-
     <!-- Ground dB/dt — a GIC-hazard indicator, live from USGS magnetometers -->
     <section class="card" id="dbdt-card">
       <div class="card-head">
-        <h2>Ground d<i>B</i>/d<i>t</i> &mdash; GIC-hazard indicator <span id="dbdt-station" class="muted"></span></h2>
+        <h2>Ground d<i>B</i>/d<i>t</i> now <span id="dbdt-station" class="muted"></span></h2>
         <span class="src-badge" id="dbdt-badge">&mdash;</span>
       </div>
       <div class="dbdt-stats" id="dbdt-stats"></div>
-      <div id="dbdt-forecast" class="forecast-strip"></div>
       <div id="dbdt-plot" class="plot plot-sm"></div>
       <p class="caption" id="dbdt-caption"></p>
     </section>
@@ -94,17 +124,34 @@
       <p class="caption" id="network-caption"></p>
     </section>
 
+    <!-- Forecast: past observed Dst + forward forecast with empirically evaluated target band -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Earlier hourly forecast <span class="muted" id="earlier-role"></span></h2>
+        <span class="src-badge" id="interval-badge">&mdash;</span>
+      </div>
+      <!-- Shown only while the newest issuance has not completed and the forecast below is the
+           most recent cycle that did. Without it the panel presents a forecast as current with no
+           indication that the newest issuance is failing. -->
+      <p class="caption hidden" id="forecast-supersede"></p>
+      <div id="forecast-plot" class="plot"></div>
+      <!-- The alerting numbers the threat tier and the watch are taken on. They are not the served
+           center and band, so they are shown explicitly rather than left implicit in the alert text. -->
+      <p class="caption" id="severity-line"></p>
+      <p class="caption" id="forecast-caption"></p>
+    </section>
+
     <div class="grid-2">
       <!-- Verified track record -->
       <section class="card">
-        <div class="card-head"><h2>Verified track record</h2><span class="src-badge" id="cov-badge">&mdash;</span></div>
+        <div class="card-head"><h2>Track record of the hourly forecast</h2><span class="src-badge" id="cov-badge">&mdash;</span></div>
         <div id="history-plot" class="plot plot-sm"></div>
         <p class="caption" id="history-caption"></p>
       </section>
 
       <!-- Calibration / skill -->
       <section class="card">
-        <div class="card-head"><h2>Live evidence: coverage &amp; skill</h2></div>
+        <div class="card-head"><h2>Checks of the hourly forecast</h2></div>
         <div id="calib" class="calib"></div>
       </section>
     </div>
@@ -113,22 +160,24 @@
     <section class="card">
       <div class="card-head"><h2>Warning chain: Sun &rarr; grid</h2></div>
       <div class="pipeline" id="pipeline"></div>
-      <p class="caption">This system nowcasts <strong>Dst</strong> from solar-wind measurements at L1
-        (~30&ndash;60&nbsp;min upstream).</p>
+      <p class="caption">The seven-hour forecast rests on the solar wind measured at L1, 1.5 million km in front of the Earth.
+        This wind arrives after about 15 to 60 minutes, and the hours after that depend on wind that nobody has measured yet.
+        The chances for the next days rest on the coronal mass ejections seen near the Sun.</p>
     </section>
   </main>
 
   <footer class="footer">
     <p>
-      100% open source (MIT). Live data: NOAA SWPC (L1 solar wind), Kyoto WDC (Dst), and USGS (ground dB/dt); NASA OMNI supplies the historical archive.
+      100% open source (MIT). Live data: solar wind at L1 from NOAA SWPC, Dst from WDC Kyoto, ground magnetometers from USGS and INTERMAGNET, and coronal mass ejections from NASA's DONKI catalogue. The forecasts were trained on NASA's OMNI archive.
       Forecasts are <strong>locked when issued and scored only after the target is observed</strong>.
       This is a research tool, not an operational authority &mdash; for official alerts see NOAA SWPC.
     </p>
     <p class="muted" id="model-line"></p>
   </footer>
 
-  <div id="banner-error" class="error-banner hidden"></div>
 
+  <script src="/storm.js"></script>
+  <script src="/ground.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -10,14 +10,15 @@ makedocs(
     checkdocs = :exports,
     doctest = true,
     warnonly = false,
-    format = Documenter.HTML(prettyurls=false, edit_link="main"),
+    format = Documenter.HTML(prettyurls=false, edit_link="main", search_size_threshold_warn=800 * 2^10),    # the search index is loaded only when a reader opens the search
     pages = [
         "Home" => "index.md",
+        "Storm Forecast Service" => "storm-service.md",
         "Storm Forecaster" => "storm-forecaster.md",
-        "Recorded Observations" => "storm-receipts.md",
         "Present Storm Level" => "present-storm-level.md",
         "Storm Odds of Coronal Mass Ejections" => "cme-storm-odds.md",
         "Rate of Change of the Ground Field" => "ground-rates.md",
+        "Recorded Observations" => "storm-receipts.md",
         "API Reference" => [
             "Core API" => "api.md",
             "Storm Forecast API" => "storm-forecast-api.md",

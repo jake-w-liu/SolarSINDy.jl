@@ -580,7 +580,7 @@ believed and agreed over the last hour. Spacecraft that are not marked in `field
 Without `look_ahead` the hour after a bin is not looked at, as at a time of issue right after it. `field_from`, `plasma_from` and `density_from` of the result
 hold the numbers of the spacecraft that were used, 0 without a value and `SEVERAL_SPACECRAFT` for a mean, `turned` the marks of the turned fields, and
 `doubtful` the spacecraft whose speed is in doubt at the end. `field_used` are the numbers of the spacecraft that gave the last field, and `contradiction` counts the bins in a row up to this one
-in which their hour means of Bz contradicted each other. Two spacecraft cannot tell which of them is right. Their mean is still the best choice: it was nearer to the wind at a third spacecraft than either
+in which their hour means of Bz contradicted each other. A gap between two fields ends such a row. Empty bins after the last field do not, because a live series ends with them. Two spacecraft cannot tell which of them is right. Their mean is still the best choice: it was nearer to the wind at a third spacecraft than either
 of them or the more southward one.
 """
 merge_sensors(series::AbstractVector; kwargs...) = merge_sensors_since(series, 1; kwargs...)
@@ -623,7 +623,7 @@ function merge_sensors_since(series::AbstractVector, first_output::Int; field_or
     out = NamedTuple{(:bx, :by, :bz, :b, :v, :n, :t)}(ntuple(_ -> fill(NaN, bins), 7))
     field_from = zeros(Int, bins); plasma_from = zeros(Int, bins); density_from = zeros(Int, bins)
     around(a, j) = (last = look_ahead ? min(j + SENSOR_COMPARISON_BINS, bins) : j; trailing_mean(a, last - j + SENSOR_COMPARISON_BINS + 1, 0, 0.12, last))
-    turned = turned_fields_since(series, field_order, first_output; settled=field_settled); doubts = SpeedDoubts(n); place = invperm(plasma_order); field_used = Int[]; contradiction = 0
+    turned = turned_fields_since(series, field_order, first_output; settled=field_settled); doubts = SpeedDoubts(n); place = invperm(plasma_order); field_used = Int[]; contradiction = field_bin = 0
     # Reuse work arrays across bins. The long replay repeats this
     # calculation for every overlapping three-week window.
     speeds, strengths, norths, densities, newest = ntuple(_ -> Vector{Float64}(undef, n), 5)
@@ -663,9 +663,9 @@ function merge_sensors_since(series::AbstractVector, first_output::Int; field_or
         if !isempty(chosen)
             copy!(field_used, chosen)
             field_from[j] = length(field_used) == 1 ? field_used[1] : SEVERAL_SPACECRAFT; mean_field!(out, series, field_used, j)
-            least, most = extrema(c -> isfinite(norths[c]) ? norths[c] : series[c].bz[j], field_used); contradiction = most - least > allowed ? contradiction + 1 : 0
-        else
-            contradiction = 0
+            least, most = extrema(c -> isfinite(norths[c]) ? norths[c] : series[c].bz[j], field_used)
+            contradiction = most - least <= allowed ? 0 : field_bin == j - 1 ? contradiction + 1 : 1
+            field_bin = j
         end
         # The newest 15 minutes are enough for the speed to go on. For the mean density the last hour must agree: with the others the error of the root of the pressure rose from 0.30 to 0.40 nPa^0.5.
         apart(k) = plasma_from[j] > 0 && isfinite(speeds[k]) && isfinite(speeds[plasma_from[j]]) && !same_speed(speeds[k], speeds[plasma_from[j]])

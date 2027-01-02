@@ -1,22 +1,22 @@
 # Space-Weather Threat Monitor
 
-A 100% open-source dashboard over a live geomagnetic-storm (**Dst**) forecaster. It turns the
-forecast log into an evidence-bounded threat view: current storm level, the Dst
-forecast **with its empirically evaluated 90% target band**, a **rolling forecast-vs-observed track**
-(each issued forecast plotted against the observation that later arrived), an explicit lead-time
-statement, the scored track record, and the Sun → grid warning chain.
+The web page and data interface of [`SolarSINDy.jl`](../). At the top it shows the forecast of the storm service:
+the alert level and the watch, the Dst index of the last two days, and the forecast for the next seven hours with its
+90% ranges and the chances of storm classes. Then follows the outlook for the next three days with the coronal mass
+ejections that are on their way. Below it are the hourly forecast of the monitor with its record of past forecasts and
+outcomes, the rate of change of the ground field, and the state of the space weather between the Sun and the Earth.
 
-This dashboard ships **as part of [`SolarSINDy.jl`](../)** and presents the package's effective
-served forecast. Normal cycles use Operational super-learner; any fallback to static stack or the inertial-SINDy
-predecessor is named explicitly from the row-level served identity. A Julia REST backend (no web
-framework, only `HTTP.jl`) serves a Plotly UI from one origin with no build step.
+The page, the messages and `/api/alerts` use the forecast of the storm service while it is valid, which is 15 minutes
+after its issue. When there is no valid one, they use the hourly forecast of the monitor and say so. The older forecast
+names the method that made it in every row. A Julia backend with `HTTP.jl` serves the page, which needs no build step.
 
 > Research tool, not an operational authority. For official alerts use **NOAA SWPC**.
 
 ## Quick start
 
 ```bash
-bin/solarsindy start dashboard # managed background start from the clone root (stop/status/logs)
+bin/solarsindy start           # storm service, hourly monitor and dashboard, from the root of the clone
+bin/solarsindy start dashboard # the dashboard alone
 # or, attached to the terminal:
 cd app
 ./run.sh                       # → http://127.0.0.1:8723  (open in your browser)
@@ -36,7 +36,9 @@ Configuration via environment variables:
 | `SWM_PORT` | `8723` | port |
 | `SWM_JULIA_THREADS` | `4` | Julia threads used by the shell launchers; one serialized upstream refresh can run while concurrent API requests remain responsive |
 | `JULIA_NUM_THREADS` | `4` in Docker | Julia threads for the Docker or direct-Julia launch path; the shell launchers use `SWM_JULIA_THREADS` |
-| `SOLARSINDY_LOG` | `../var/monitor/live_forecast_log.csv` | path to the live forecast log |
+| `SOLARSINDY_STORM_DIR` | `../var/storm_service` | folder in which the storm service leaves `storm_forecast.json` |
+| `SOLARSINDY_LOG` | `../var/monitor/live_forecast_log.csv` | path to the forecast log of the hourly monitor |
+| `SOLARSINDY_GROUND_STATIONS` | `FRD,BOU,NEW,BSL,TUC` | observatories of the ground panel and the ground alert; the first one with current data is used |
 | `SOLARSINDY_OPERATIONAL_OUTPUT_DIR` | `../validation/output/operational` | regenerated replay artifacts; complete artifacts take priority in the UI |
 | `SOLARSINDY_OPERATIONAL_EVIDENCE_DIR` | (auto) | explicit replay-evidence override; missing artifacts fail closed |
 | `SWM_WEBHOOK_URL` | (none) | optional Slack, Discord or generic JSON destination for alert transitions |
@@ -45,24 +47,21 @@ Configuration via environment variables:
 Offline use: `./vendor-plotly.sh` downloads Plotly locally; otherwise the page falls back to
 the Plotly CDN automatically.
 
-With `SWM_WEBHOOK_URL` set, the server checks the Dst forecast, its watch
-threshold, the upstream measurements and ground dB/dt every five minutes.
-A first poll sets the baseline silently. Later polls send JSON when the
-priority changes, when the forecast becomes stale or when coverage returns.
-The browser can also show desktop notifications with permission.
+Messages: with `SWM_WEBHOOK_URL` set, the server looks at all sources every five minutes: the level and the watch of the
+storm forecast, the notice of the outlook, the reports of the NOAA Space Weather Prediction Center and the rate of change
+of the ground field. It sends a JSON message (`{text, level, reasons, stale, kind, ...}`) when the level that follows from
+them changes, when a stronger storm becomes possible at the same level, and when the forecast fails or returns.
+[The page on the service](../docs/src/storm-service.md) has the rules. A program that receives the messages should read
+`kind` and `stale` together with `level` and `reasons`. While the page is open, the browser also shows a notification when
+the level rises or the storm service fails, if the user has allowed it.
 
-A missing or incomplete log cannot cancel a delivered warning. A retreating
-decision time or a weaker alert for an unexpired target at the same decision
-time also blocks a downgrade. During an interruption the server can still
-report an escalation. A fresh, complete cycle can restore coverage. Use
-`kind` and `stale` together with `level` and `reasons` in webhook consumers.
+A record of the hourly monitor that is missing, incomplete or older than the newest one seen cannot end an alert. The
+state then counts as unknown, and a stronger alert is still sent.
 
-Keep the state file on persistent storage. Use a separate path for each
-forecast log. The server retries an interrupted read once. If a saved file
-remains unreadable, a complete forecast issued after the read failure is
-required before the server can announce recovery. A failed local write is
-retried on a later poll. An abrupt restart before that retry can lose the
-last delivery record.
+Keep the state file on persistent storage, and give each dashboard a file of its own. The server reads it a second time
+when the first attempt fails. If the file is damaged, the state counts as unknown, and the next complete evaluation tells
+the level, also when it is quiet. A failed write is repeated at a later poll. An abrupt end of the program before that can
+lose the last entry.
 
 The combined priority is for routing notifications. Dst storm classes and
 ground dB/dt threshold bands retain their own physical definitions.
@@ -79,9 +78,11 @@ compatibility with older clients.
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/health` | complete-cycle health (`ok`, `no_log`, `unreadable`, `stale` or `incomplete`; an active outage overrides these with `outage`), log age, and server time |
-| `GET /api/status` | Dst threat level, lead time, calibration summary, SWPC upstream snapshot |
-| `GET /api/forecast` | latest forecast cycle: per-horizon point + 90% target band |
-| `GET /api/history?hours=72` | recent scored forecasts (observed vs predicted) |
+| `GET /api/storm` | newest forecast of the storm service, its age, the state of the service, and in `summary` the alert level and the watch with their reasons |
+| `GET /api/outlook` | newest outlook for the next three days and its age |
+| `GET /api/status` | Dst threat level, lead time, calibration summary, SWPC upstream snapshot, and the state of the storm forecast |
+| `GET /api/forecast` | latest cycle of the hourly monitor: forecast and 90% range for each hour |
+| `GET /api/history?hours=72` | recent scored forecasts of the monitor (observed and forecast values) |
 | `GET /api/swpc` | NOAA SWPC upstream: L1 solar wind, Kp, G/S/R scales, alerts |
 | `GET /api/dbdt` | measured ground dB/dt; prefers adjusted data, then labeled uncorrected variation at the same station; chooses FRD/CMO or a separately identified available network location |
 | `GET /api/dbdt?station=FRD` | exact station-specific response, allowing disclosed product fallback but never another station; unsupported stations or malformed query encodings return HTTP 400 |
@@ -100,7 +101,9 @@ panel refresh independently, so their latest observation times can differ.
 
 ## How forecasts are scored
 
-The integrity rules of this project carry into the UI:
+The storm service compares every forecast with the value that Kyoto publishes later. The page shows the errors and the share of outcomes
+inside the ranges for the last 30 days, and [the page on the service](../docs/src/storm-service.md) describes its files. The rest of this section is about
+the hourly monitor:
 
 - **No bare point forecasts.** Every forecast is shown with its served 90% target interval.
   A watch uses the deepest 90% lower edge across the served product and its predecessor
@@ -140,7 +143,9 @@ These thresholds follow the classifications used by
 
 ## Data & provenance
 
-- **Dst forecast**: **Operational super-learner**, a nonnegative ten-expert super learner with a
+- **Storm forecast**: a differential equation for the ring current, driven by the wind measured at L1 and by possible
+  continuations of it, with regression trees that correct it. See [its method](../docs/src/storm-forecaster.md).
+- **Hourly forecast**: **Operational super-learner**, a nonnegative ten-expert super learner with a
   SINDy-family weight floor and depth-stratified split-conformal target intervals. Its inputs
   include two inertial-SINDy predecessor forms, a causal analog forecast, static stack, persistence, three
   physical baselines, direct gradient boosting, and climatological relaxation. Static stack and

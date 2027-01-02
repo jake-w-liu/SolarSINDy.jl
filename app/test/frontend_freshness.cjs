@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const source = fs.readFileSync(require("node:path").join(__dirname, "../public/app.js"), "utf8");
+const page = name => fs.readFileSync(require("node:path").join(__dirname, "../public", name), "utf8");
+const source = page("storm.js") + "\n" + page("ground.js") + "\n" + page("app.js");       // in the order of index.html
 
 function dashboard() {
   const elements = {};
@@ -273,6 +274,63 @@ test("notification escalation is deduplicated and permission-bound", () => {
   assert.equal(notices.length,1);
 });
 
+test("a stronger storm at the same level and a failed storm service are told once", () => {
+  const {context}=dashboard();
+  const notices=[];
+  function Notification(title, options) { notices.push(options.body); }
+  Notification.permission="granted";
+  context.Notification=context.window.Notification=Notification;
+  const storm=(level,watch)=>({available:true,threat:{level,label:"x",reason:`class ${level} expected`,watch:watch>level,watch_level:watch,
+    watch_priority:Math.max(level,watch-1),watch_label:"y",watch_reason:`a chance of class ${watch}`}});
+  const notice={class:4,chance:.1,level_nt:-200,from:"2026-12-21T00:00:00Z",to:"2026-12-22T00:00:00Z",name:"extreme storm"};
+  context.browserNotify(storm(0,0));
+  context.browserNotify(storm(3,3));
+  assert.deepEqual(notices,["class 3 expected."]);
+  context.browserNotify(storm(3,4)); context.browserNotify(storm(3,3)); context.browserNotify(storm(3,4));
+  assert.deepEqual(notices.slice(1),["class 3 expected. There is a chance of class 4."]);   // the level is the same, the storm is stronger
+  // The service fails and the quiet hourly forecast stands in: one message, and none when the same storm comes back.
+  context.browserNotify(storm(0,0),null,"It is out of date."); context.browserNotify(storm(0,0),null,"It is out of date."); context.browserNotify(null,null,"It is out of date.");
+  assert.deepEqual(notices.slice(2),["The storm service gives no forecast. It is out of date."]);
+  context.browserNotify(storm(3,4));
+  assert.equal(notices.length,3);
+  context.browserNotify(storm(0,0)); context.browserNotify(storm(0,0),notice);
+  assert.match(notices[3],/^There is a chance of 10% that Dst falls to −200 nT/);
+  context.browserNotify(storm(2,2),notice);
+  assert.match(notices[4],/^class 2 expected\. There is a chance of 10%/);                     // the storm begins, at the level of the notice
+  assert.equal(notices.length,5);
+});
+
+
+test("one lost answer neither blanks a valid storm forecast nor repeats a notice", async () => {
+  const {context,element}=dashboard();
+  const told=[], drawn=[];
+  function Notification(title, options) { told.push(options.body); }
+  Notification.permission="granted";
+  context.Notification=context.window.Notification=Notification;
+  for (const name of ["renderUpstream","renderCalib","renderPipeline","renderForecast","renderHistory","renderDbdt","renderNetwork","renderStormThreat","renderThreat"]) context[name]=()=>{};
+  context.renderStorm=async(storm)=>{ drawn.push(storm && storm.available ? storm.forecast.issued : null); };
+  const at=(minutes)=>new Date(Date.now()+60000*minutes).toISOString().replace(/\.\d+Z$/,"Z");
+  const forecast=(end)=>({available:true,forecast:{issued:at(-3),valid_until:at(end)},summary:{available:true,forecast_issue_utc:at(-3),threat:{level:0,label:"Quiet"}}});
+  const outlook=(notice,end=150)=>({available:true,outlook:{issued:at(-20),valid_until:at(end),remarks:[],status:"normal",catalogue:"ok",days:[],cmes:[],notice}});
+  const notice={class:4,chance:.1,level_nt:-200,from:at(0),to:at(1440),name:"extreme storm"};
+  let answers={};
+  context.fetch=async(path)=>{ if (!answers[path]) throw new Error("no answer"); return {ok:true,json:async()=>answers[path]}; };
+  const poll=async(storm,odds)=>{ answers={"/api/storm":storm,"/api/outlook":odds,"/api/status":{available:true,threat:{level:0,label:"Quiet"}}}; await context.refresh(); };
+  await poll(forecast(12),outlook(null)); await poll(forecast(12),outlook(notice));
+  assert.equal(told.length,1); assert.match(told[0],/^There is a chance of 10% that Dst falls to −200 nT/);
+  await poll(null,null);                                                                          // one answer is lost
+  assert.match(element("notice-flag").textContent,/^OUTLOOK · a chance of 10%/); assert.ok(drawn.at(-1));
+  await poll(forecast(12),outlook(notice)); assert.equal(told.length,1);                          // and nothing is told again
+  await poll(forecast(12),{available:false,reason:"The newest outlook is out of date."});
+  await poll(forecast(12),outlook(notice)); assert.equal(told.length,1);                          // the outlook was unknown, not withdrawn
+  await poll(forecast(12),outlook(null)); await poll(forecast(12),outlook(notice)); assert.equal(told.length,2);     // withdrawn and issued anew
+  await poll(forecast(-1),outlook(notice,-1)); await poll(null,null);                             // the last products have ended by themselves
+  assert.equal(drawn.at(-1),null); assert.match(element("outlook-remarks").innerHTML,/The server of this page does not answer/);
+  // A failed storm service stays failed while an answer is missing.
+  const failed={available:false,in_use:true,reason:"The newest forecast is out of date."};
+  await poll(failed,outlook(null)); await poll(null,outlook(null));
+  assert.match(element("lost-flag").textContent,/^NO STORM FORECAST · The newest forecast is out of date\./);
+});
 
 test("Dst banner identifies its issuance anchor and clears its hour tag on outage", () => {
   const { context, element } = dashboard();
@@ -334,4 +392,67 @@ test("unverifiable new trial retains sealed findings and escapes displayed ident
   assert.match(html, /No qualification is inferred/);
   assert.ok(!html.includes("<script>"));
   assert.match(html, /&lt;script&gt;/);
+});
+
+test("held notices end at the earlier of their window and hold even across a missed poll", () => {
+  const {context}=dashboard();
+  const t0=Date.parse("2026-12-20T17:00:00Z");
+  const at=m=>new Date(t0+m*60000).toISOString();
+  let now=t0;
+  context.Date=class extends Date { static now(){ return now; } };
+  const event=(k,issued,to,prob)=>({class:k,issued:at(issued),from:at(issued),to:at(to),chance:prob});
+  const earlier={...event(4,-350,600,.08),name:"extreme storm",level_nt:-200,hold_hours:6};
+  const latest=event(3,-10,20,.46);
+  const state={available:true,outlook:{issued:at(0),valid_until:at(180),notice:earlier,
+    held_notices:[earlier,event(3,-25,20,.38),latest]}};
+  const poll=answer=>context.orLast("/api/outlook",answer);
+  assert.equal(poll(state).outlook.notice.class,4);
+  now=t0+10*60000-1;
+  assert.equal(poll(null).outlook.notice.class,4);
+  now+=1;
+  const active=poll(null).outlook.notice;
+  assert.equal(active.class,3);
+  assert.equal(active.level_nt,-100);
+  assert.equal(active.name,"intense storm");
+  assert.equal(active.chance,.46);
+  assert.equal(active.issued,latest.issued);
+  assert.equal(state.outlook.notice.class,4);
+  now=t0+20*60000;
+  assert.equal(poll(null).outlook.notice,null);
+  assert.equal(poll(state).outlook.notice,null);
+  assert.equal(poll(null).available,true);
+  now=t0+180*60000+1;
+  assert.equal(poll(null),null);
+});
+
+test("when a cached forecast lapses the hourly substitute cannot signal an all-clear", async () => {
+  const {context,element}=dashboard();
+  const t0=Date.parse("2026-12-20T17:00:00Z");
+  let now=t0;
+  context.Date=class extends Date { static now(){ return now; } };
+  for (const name of ["renderUpstream","renderCalib","renderPipeline","renderForecast","renderHistory","renderDbdt","renderNetwork","renderStormThreat","renderThreat","renderStorm","renderGround"]) context[name]=()=>{};
+  const status={available:true,threat:{level:0,label:"Quiet"}};
+  const current={available:true,in_use:true,forecast:{issued:new Date(t0).toISOString(),valid_until:new Date(t0+900000).toISOString()},summary:status};
+  let answers={"/api/storm":current,"/api/status":status};
+  context.fetch=async path=>{if (!answers[path]) throw new Error("no answer");return {ok:true,json:async()=>answers[path]};};
+  await context.refresh();
+  answers={"/api/status":status};
+  now=t0+900000;
+  await context.refresh();
+  assert.equal(element("lost-flag").textContent,"");
+  now+=1;
+  await context.refresh();
+  assert.match(element("lost-flag").textContent,/^NO STORM FORECAST/);
+  assert.match(element("lost-flag").textContent,/hourly forecast/);
+  assert.match(element("health-dot").className,/dot-bad/);
+  now+=60000;
+  await context.refresh();
+  assert.match(element("lost-flag").textContent,/^NO STORM FORECAST/);
+  answers["/api/status"]={...status,storm:status};
+  await context.refresh();
+  assert.equal(element("lost-flag").textContent,"");
+  answers["/api/storm"]={available:false,in_use:false};
+  answers["/api/status"]=status;
+  await context.refresh();
+  assert.equal(element("lost-flag").textContent,"");
 });
