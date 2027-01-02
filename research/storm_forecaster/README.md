@@ -7,12 +7,14 @@ operation come from the same code.
 ## The years that stay closed
 
 Development ends on 31 December 2019 UTC. The later years are kept for one final test, because a model that was chosen
-with their help could no longer be judged by them. All programs therefore stop at this date, and this includes the last
-hour of each seven-hour target. Later rows keep their numbers in the tables but have no targets.
+with their help could no longer be judged by them. All programs that train or score therefore stop at this date, and this
+includes the last hour of each seven-hour target. Later rows keep their numbers in the tables but have no targets. Only the
+conversion of the raw files in the first steps below also reads later years.
 
 Two settings control what a program may show. Keep `STORM_ALLOW_POST2019` unset. Its value `1` releases the later years,
-and the plan and the code of the test must be recorded before this is done. `HOLD_SCORES=1` hides all errors on test rows
-and blocks the programs that calculate scores. It releases no year.
+and the plan and the code of the test must be recorded before this is done. Start values, tables and runs have to be made
+again in new folders after that. `HOLD_SCORES=1` hides all errors on test rows and blocks the programs that calculate
+scores. It releases no year.
 
 ## Setup
 
@@ -22,6 +24,7 @@ of them adds anything to the package. Run all commands from the root of the repo
 
 ```sh
 F=research/storm_forecaster
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --startup-file=no "$F/setup_training.jl"
 julia --project="$F/ingestion" -e 'using Pkg; Pkg.instantiate()'
 ```
@@ -36,13 +39,18 @@ julia --project="$F/ingestion" --check-bounds=yes "$F/test/test_ingest.jl"
 julia --project="$F/native" --threads=3 --check-bounds=yes "$F/test/synthetic/pipeline.jl" NEW_FOLDER
 ```
 
-The real data lie in folders that the following variables name.
+The real data lie in folders that the following variables name. The commands below use two of them, so set these first:
+
+```sh
+export STORM_HOME=/absolute/path/of/a/new/folder
+export STORM_ARCHIVE="$STORM_HOME/omni"
+```
 
 | Variable | Default | Content |
 |---|---|---|
 | `STORM_HOME` | present folder | everything below |
-| `STORM_ARCHIVE` | `$STORM_HOME/omni` | OMNI files `omni_5minYYYY.asc` from 1995 on and `omni2_all_years.dat` |
-| `STORM_ARCHIVE_STORE` | `$STORM_HOME/archive` | five-minute archive and hourly Dst |
+| `STORM_ARCHIVE` | `$STORM_HOME/omni` | OMNI files `omni_5minYYYY.asc` of all years from 1995 to 2026 and `omni2_all_years.dat` |
+| `STORM_ARCHIVE_STORE` | `$STORM_HOME/archive` | five-minute archive and hourly Dst; the first program that needs it builds it from the OMNI files |
 | `STORM_ARCHIVE_AXIS` | `virtual_l1` | time axis of this archive, `virtual_l1` or `measured` |
 | `STORM_REALTIME_STORE` | `$STORM_HOME/realtime` | real-time wind and start values as they were received |
 | `STORM_SHOWN_STORE` | `$STORM_HOME/shown` | hourly Dst in the versions that were shown in real time |
@@ -105,8 +113,8 @@ measured upstream. The reader has to undo this shift, and there are two ways to 
   which rounds the end of the measurement up to the next complete bin.
 
 Both ways average values that fall into the same bin and carry a mean forward by at most two bins. Neither of them
-recovers the time of receipt. A model belongs to the axis of its training, so every step has to be repeated in new folders
-after a change of the axis.
+recovers the time of receipt. A model belongs to the axis of its training, so the tables and every run have to be made again
+in new folders after a change of the axis.
 
 ```sh
 export STORM_ARCHIVE_AXIS=measured
@@ -114,9 +122,10 @@ export STORM_ARCHIVE_STORE="$STORM_HOME/measured"
 julia --project="$F/native" "$F/build_measured_archive.jl" "$STORM_ARCHIVE" "$STORM_ARCHIVE_STORE" 2019
 ```
 
-An archive records its axis and its checksums in `archive_axis.toml`, and the table of the wind inputs records them in
-`wind_axis.toml`. Keep these files with the data, because training and evaluation refuse an archive that does not belong
-to the table. An older archive without such a file is read as `virtual_l1`. The measured archive also keeps the timing
+An archive records its axis and its checksums in `archive_axis.toml`. For a measured archive, and for the archive of the
+comparison below, the table of the wind inputs records the checksums as well, in `wind_axis.toml`. Keep these files with the
+data, because training and evaluation then refuse an archive that does not belong to the table. An archive without a record
+is read as `virtual_l1`, and nobody checks whether the table was made from it. The measured archive also keeps the timing
 words of the OMNI file in `omni_timing.i32`. They serve for checks and never enter a forecast.
 
 The two axes can be compared fairly only if both archives end with the same arrivals. The following command builds the
@@ -135,8 +144,8 @@ Work in a new folder on a file system with hard links. The programs write the co
 either complete or refused. If a program was stopped and left the marker `.inputs-pending`, keep the folder for inspection
 and start in a fresh one.
 
-1. Set `STORM_HOME` to an absolute path and convert the downloaded files. Each source folder holds the daily or monthly
-   files of one spacecraft. Put the plasma files of levels 2 and 3 of SOLAR-1 into the same folder.
+1. Convert the downloaded files. Each source folder holds the daily or monthly files of one spacecraft. Put the plasma files
+   of levels 2 and 3 of SOLAR-1 into the same folder. `MINUTES` is a new folder for the converted minutes.
 
    ```sh
    julia --project="$F/ingestion" --threads=4 "$F/ingest.jl" ace DAILY_FOLDER MINUTES/ACE
@@ -149,10 +158,14 @@ and start in a fresh one.
    For the development years leave SOLAR1 out and append `--through=2019-12-31 ACE DSCOVR` to the last command. The
    position of ACE corrects the direction of its field. `latitude-asof` uses only positions that had been published by the
    hour in question. The newest one holds for 48 hours and is then continued with the regular motion of the spacecraft
-   around L1, as far as its earlier positions show one.
+   around L1, as far as its earlier positions show one. The variant `latitude-archive` with the option `--archive-orbit` of
+   the last command also uses later positions. It exists only for a comparison with older results.
 
-2. Write the two versions of the hourly Dst and the minutes of the magnetic stations. `stations-dev` reads the years 2012
-   to 2019 only.
+2. Write the two versions of the hourly Dst and the minutes of the magnetic stations. `STATE_DATA` holds the minutes of
+   each station and year as NumPy archives, which no program of this folder writes: `kmin/STATION_YYYY.npz` up to 2020,
+   `gin/STATION_*_YYYY.npz` from 2021 on, and `usgs/USGS_Dst4_var_YYYY.npz` from 2022 on for the index Dst4. `stations-dev`
+   reads the years 2012 to 2019 only. `stations-archive` moves the earlier years to the level of 2021, so its output must not
+   feed a model.
 
    ```sh
    julia --project="$F/ingestion" "$F/ingest.jl" shown KYOTO_FILE "$F" "$STORM_HOME/shown"
@@ -168,7 +181,8 @@ and start in a fresh one.
    julia --project="$F/native" "$F/start_values.jl" rows src/dst_now "$STORM_HOME/stations" "$STORM_HOME/realtime"
    ```
 
-4. Build the tables that all runs share.
+4. Build the tables that all runs share. The folder must be the one that `STORM_TABLE` names, because the training reads it
+   there.
 
    ```sh
    julia --project="$F/native" --threads=4 "$F/storm.jl" wind "$STORM_HOME/table"
@@ -184,10 +198,11 @@ and start in a fresh one.
 
    At least 168 complete hours must lie between the last target of the training and the first test hour. A run can also
    leave out storms instead of years. It then has the same hours in both entries and one more entry, for example
-   `"leave_out": -200` for Dst in nT or `"leave_out_wind": 10` for the driving in mV/m. The test then consists of the
-   hours beyond this limit and three days on each side of them.
+   `"leave_out": -200` for Dst in nT or `"leave_out_wind": 10` for the speed times the field strength in mV/m. The test then
+   consists of the hours beyond this limit and three days on each side of them.
 
-6. Train the model, write it into a new folder, and compare the packaged model with the files of the run.
+6. Train the model, write it into a new folder, and compare the packaged model with the files of the run. The two numbers of
+   `train` are those of the training in `split.json`.
 
    ```sh
    julia --project="$F/native" --threads=4 "$F/storm.jl" train norm 720 166368
@@ -198,9 +213,10 @@ and start in a fresh one.
    The training has ten stages: split, equation, wind after the last measurement, pressure, distribution of the wind,
    inputs, corrections, share of the second equation, ranges, and the reference forecasts. After each stage it records
    the checksums of all inputs and outputs in `.julia-completed.json`. A training that was stopped therefore continues
-   after the last complete stage. `STOP_AFTER=spread` and `STOP_AFTER=mean` pause it on purpose. A changed input, a stale
-   lock or an unexpected file ends the run. Keep such a folder and begin a new one. `chain.sh NAME FIRST LAST` starts the
-   same training from a shell.
+   after the last complete stage. `STOP_AFTER=spread` and `STOP_AFTER=mean` pause it on purpose. The record also holds the
+   paths, the settings, the code and the Julia version. Resume and package a run without changing any of them, because both
+   commands compare them with the record. A changed input, a stale lock or an unexpected file ends the run. Keep such a
+   folder and begin a new one. `bash "$F/chain.sh" NAME FIRST LAST` starts the same training from a shell.
 
    `verify` compares 4,000 forecasts of the packaged model with the files of the run. The points and all seven quantiles
    must agree to 0.001 nT. A tree can switch its branch when an input is rounded, so a forecast that differs is repeated
@@ -238,12 +254,12 @@ The first three rows of the table use five fits, and each of them leaves out eve
 that leave out pairs of years. A training row gets its prediction from the fit that has not seen its year. Test rows and the
 service use the mean of all fits.
 
-Two conventions belong to a fit and travel with the model, because the trees have learned from inputs that follow them.
-The first is the curve of the wind between the predicted hourly means. The means stand at the middle of their hours and
-are joined by straight lines, and `model.txt` states this with `hourly_curve=midpoints`. A model without this line keeps
-the older rule of its own training. The second is the precision of the scale that turns a predicted ratio into a wind. The
-service takes it from the measurement, so new wind tables keep it in `wind_scales.f64`, with checksums in
-`wind_scales.toml`. Both files are needed together.
+Two conventions belong to a fit, because the trees have learned from inputs that follow them. The first is the curve of the
+wind between the predicted hourly means. The means stand at the middle of their hours and are joined by straight lines, and
+`model.txt` states this with `hourly_curve=midpoints`. A model without this line keeps the older rule of its own training.
+The second is the precision of the scale that turns a predicted ratio into a wind. The service takes it from the
+measurement, so new wind tables keep it in `wind_scales.f64`, with checksums in `wind_scales.toml`. Both files stay in the
+table and are needed together.
 
 ## Reproducibility
 
@@ -283,18 +299,23 @@ is the only choice.
 | `assess` | `full` and `outages` together |
 | `watches` | How often would an alert or a watch be right, and how early would it come? |
 | `fallback` | Which ranges belong to the equations without trees? |
-| `exclusion` | How large are the errors in storms that the run has left out? |
+| `exclusion` | How large are the errors in storms that the run has left out? `NAME` must be a run with `leave_out` or `leave_out_wind`. |
 
-`full`, `outages`, `outages-all` and `assess` end with an error status if a check fails. They always print the whole
-report first.
+`full`, `outages`, `outages-all` and `assess` print their report and end with an error status if a check fails. `full` stops
+without a report if a year has no pairs or a lead has fewer than 50.
 
 ### Full hours
 
-`full` compares the model with two earlier mixtures, whose forecasts were stored year by year. It reads them from
-`BASELINE_ROOT/A/operational/superlearner_rolling/learn_year_YYYY.csv` and from the same path below `C`. If such a folder
-has the checksum file `SHA256SUMS`, each file is compared with it. Two lines for the same hour and lead must agree. The
-mixtures contain fixed parts that were fitted with data until October 2017. Repeat the command with `2018 2019` for years
-that they had not seen.
+`full` compares the model with two earlier mixtures of this package, whose forecasts for 2014 to 2019 were stored year by
+year. They are not part of the repository. The command reads them from
+`BASELINE_ROOT/A/operational/superlearner_rolling/learn_year_YYYY.csv` and from the same path below `C`. If `A` or `C` has a
+file `SHA256SUMS` with the paths below `operational`, each yearly file is compared with it. Two lines for the same hour and
+lead must agree. The mixtures contain fixed parts that were fitted with data until October 2017. Repeat the command with
+`2018 2019` for years that they had not seen.
+
+The references in the checks are the last known level, two published equations with two assumptions about the coming wind,
+and the parts of the mixtures. The mixtures were calculated from the final data, so the checks C2 and C3 leave them out in
+the received view.
 
 - **C2, point forecasts.** Each year must have paired hours, and each lead at least 50 of them. In every group of hours
   with at least 50 pairs the root mean square error must not exceed that of the best reference. Groups with 1,000 or more
@@ -311,7 +332,7 @@ that they had not seen.
 ### Missing data and times between the hours
 
 `outages` covers seven kinds of missing data and the four quarters of an hour. The references are the last known level and
-two published equations with two assumptions about the coming wind.
+the two equations, in both views.
 
 - **C8.** The model must be at least as good as the best reference in every group, even if the group has one observation.
   Groups with 200 or more outcomes also need a coverage of 85%. A loss in a group with fewer than 30 outcomes can rest on a
@@ -322,10 +343,11 @@ two published equations with two assumptions about the coming wind.
 ### Alerts and watches
 
 An alert is given when the level or the forecast minimum reaches a threshold. A watch is given when the probability of
-reaching it within seven hours is at least 5, 10, 20 or 30%. `watches` counts both at −30, −50, −100 and −200 nT. An
-episode is a hit if the threshold is reached in one of its seven-hour windows, and a false alarm only if all these hours
-were observed. For the lead time a storm must follow 24 observed hours above the threshold and seven forecasts. The lead
-is the number of hours without a break in the alert before the onset, up to 48.
+reaching it within seven hours is at least 5, 10, 20 or 30%. `watches` counts both at −30, −50, −100 and −200 nT. The line
+of a watch contains only the hours without an alert, whereas its lead time counts alerts and watches together. An episode is
+a hit if the threshold is reached in one of its seven-hour windows, and a false alarm only if all these hours were observed.
+For the lead time a storm must follow 24 observed hours above the threshold and seven forecasts. The lead is the number of
+hours without a break before the onset, up to 48.
 
 ### Ranges without trees
 
@@ -345,8 +367,9 @@ julia --startup-file=no --project=. "$F/test/latency.jl" MODEL_FOLDER
 
 ### Further tables
 
-These programs describe the same stored forecasts in more detail. They decide nothing and write no model. `RUN1 RUN2`
-stands for runs whose test rows do not overlap.
+These programs describe the same stored forecasts in more detail and write no model. `RUN1 RUN2` stands for runs whose test
+rows do not overlap, and `ext200` for a run that has left out storms. `collection.jl full` and `collection.jl outages` end
+with an error status if a check fails.
 
 ```sh
 julia --project="$F/native" "$F/diagnostics/collection.jl" full 2014 2019 0 BASELINE_ROOT norm
@@ -367,7 +390,7 @@ julia --project="$F/native" "$F/test/anchor_reference.jl" "$STORM_HOME/archive" 
 | `collection.jl` | the tables of `full`, `outages` and `watches` with 95% intervals, for one run or for several together |
 | `regimes.jl` | errors by starting level and wind in the training hours, or in the storms that a run left out |
 | `fit_components.jl` | errors of the predicted wind and pressure, the equation, the corrections and the ranges, one after another |
-| `check_months.jl` | coverage in every month, and six sizes of the slow correction of the ranges |
+| `check_months.jl` | spread of the monthly coverage of the ranges, for six sizes of their slow correction |
 | `size_of_errors.jl` | the factors of the expected error that scale the ranges |
 | `later_wind.jl` | how the wind went on after strong driving |
 | `annual_counts.jl`, `anchor_reference.jl` | rows and time labels of the files of the earlier mixtures |
@@ -383,5 +406,12 @@ first lines.
 | `stored_storm.jl` | writes the storm with which the package tests its model |
 
 `diagnostics/input_quality.jl` belongs to the environment `ingestion`. It prints the coverage and the gaps of one input
-before 2020. Its arguments are the name of the input (`ace`, `spacecraft`, `stations`, `shown` or `latitude`) and the folder
-or file of step 1 or 2. `shown` also needs the folder with `ql_offset.csv` and `ql_jump.csv`.
+before 2020.
+
+```sh
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" ace MINUTES/ACE
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" spacecraft MINUTES/DSCOVR
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" stations "$STORM_HOME/stations"
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" shown KYOTO_FILE "$F"
+julia --project="$F/ingestion" "$F/diagnostics/input_quality.jl" latitude LOCATIONS
+```

@@ -79,8 +79,8 @@ shows the present level and its course over the day. The runs of the forecast st
 1. **Start value.** The mean of a minute-scale index over the last ten minutes, moved to the scale of Dst. If these minutes are missing, the
    equation carries the last known level forward with the wind that has arrived since. Beyond the newest wind measurement the driving returns to its ordinary
    value with a time constant of six hours, and the pressure with ten hours. This is how the wind went on after strong driving in 1995 to 2013.
-2. **Wind that follows.** Boosted trees predict the mean of ``E`` and the pressure for each of the next seven hours, and 64 possible courses of ``E`` are drawn
-   around the prediction.
+2. **Wind that follows.** Boosted trees predict the mean of ``E`` and the pressure for each of the seven hours after the newest measurement, and 64 possible
+   courses of ``E`` are drawn around the prediction.
 3. **Correction.** Boosted trees predict the difference between Dst and the mean of the 64 runs.
 4. **Deep storms.** When Dst has already fallen more than 100 nT below the zero level, a part of the forecast comes from a second, simpler
    equation [(O'Brien and McPherron, 2000)](https://doi.org/10.1029/1998JA000437). Its share is zero in the first hour and grows with the depth of the storm and with the
@@ -221,7 +221,7 @@ Both functions take the same keywords.
 
 | Keyword | Meaning |
 |---|---|
-| `known` | what had arrived at the time of issue, from `known_at` or `KnownUntil`. Without it the usual delays count. |
+| `known` | what had arrived at the time of issue, from `known_at` or `KnownUntil`. Without it, wind and index count as known after five minutes and Dst at the end of its hour. |
 | `widths` | eight factors for the ranges, from `range_widths` of a `RangeControl` |
 | `estimated_dst` | `true` if the newest hourly Dst is an estimate with the standard error `known.level_error` |
 | `wind_run`, `workspace` | the run over the past wind and the working memory. Reuse them for many issues of one unchanged history. |

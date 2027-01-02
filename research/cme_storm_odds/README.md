@@ -60,17 +60,18 @@ more, and writes its results into a **new folder** together with the hashes of a
 
 | Command of `odds.jl` | Result |
 |---|---|
-| `fetch DATE [--refresh]` | The raw files. It keeps complete files and asks only for missing ones. With `--refresh` it asks again. |
+| `fetch DATE [--refresh]` | The raw files. It keeps every file that is there and asks only for missing ones. With `--refresh` it asks for all files again. |
 | `tables DATE FOLDER` | The windows and their CMEs in four pairs of CSV files. Times are hours since 1 January 2000 UTC. |
 | `fit DATE FOLDER` | The weights of version 2.1 in `research_only.toml`, without any approval |
 | `score DATE FOLDER` | Forecasts of every year from 2023 on with weights that have not seen it, and their skill |
 | `historical-score DATE FOLDER` | The same with the time limits of the inputs as in the study of December 2026 |
 | `refit DATE FOLDER [MODEL]` | The yearly refit. It writes `candidate.toml` only if every check passes. |
-| `all DATE FOLDER [MODEL]` | `tables`, `refit` and `score` together |
+| `all DATE FOLDER [MODEL]` | `tables`, `refit` and `score` together; nothing is written if the refit is refused |
 | `rehearse FIRST STOP FOLDER [--step HOURS]` | The record that the service would have kept in a past period |
 | `replay FIRST STOP LOG FOLDER` | The odds of the three frozen versions, computed again from a record of the service |
 
-`MODEL` is the parameter file in use, by default `deploy/cme_storm_odds/model_live.toml`.
+`MODEL` is the parameter file in use, by default `deploy/cme_storm_odds/model_live.toml`. `DATE` must not lie before the end
+of the windows from which this file has learned. For the default file this is 1 December 2026.
 
 A new download replaces an old file only if the readers can use it and if it holds at least nine tenths of the earlier
 values. If a download was interrupted, start it again for the same period. The next run finds the unfinished step and
@@ -88,8 +89,9 @@ julia --project=. "$P/check_results.jl" calibration SCORE_FOLDER
 `check_odds.jl` asks whether the service and these programs give the same odds. It draws 200 windows of each kind, and the
 program of the service has to choose the cones and to find the arrivals and the odds on its own. A difference of one
 millionth or more is an error. `parameters` prints how far two parameter files are apart. `summary` and `calibration` print
-the tables of the section on scores. With `--published TABLES_FOLDER "$P/events_2023_2026.txt"` they use the CMEs of the
-published table.
+the tables of the section on scores. With `--published CSV_FOLDER "$P/events_2023_2026.txt"` they use the CMEs of the
+published table, where `CSV_FOLDER` holds the output of `tables`. The numbers still differ a little from the published ones,
+because those contain the windows with a wrong field that every command now leaves out.
 
 The remaining tests use invented data and no network. Four of them read archives in the format of NumPy, so they need the
 environment of the storm forecaster.
@@ -127,14 +129,14 @@ With this other definition the odds expect 356 instead of 344 storms of 50 nT on
 while 288 occurred.
 
 The sources sometimes correct old values. The file `raw_files.sha256` therefore holds the checksums of our download of
-24 December 2026. This command names every file that is different today:
+24 December 2026. This command names every file that is different today. It passes over 231 files that only `constants.jl`
+and the Python programs of the registered test need:
 
 ```sh
-(cd "$STORM_ODDS_HOME/raw" && sha256sum --check --quiet) < "$P/raw_files.sha256"
+(cd "$STORM_ODDS_HOME/raw" && sha256sum --check --quiet --ignore-missing) < "$P/raw_files.sha256"
 ```
 
-The chapter "Data and their conditions of use" of the manual page `docs/src/storm-service.md` says who may use these data
-and for what.
+Dst and SYM-H come from Kyoto. The page `docs/src/storm-forecaster.md` of the manual states their conditions of use.
 
 ## The windows
 
@@ -240,6 +242,10 @@ chance of an arrival rises and falls at the borders of a window. The program sho
 2023 changes when one of them is moved. The measure is the loss, which is the negative logarithm of the likelihood. A
 change of 2 is the usual limit of a 95 % interval.
 
+The table comes from the windows of December 2026. `constants.jl` reads them with `--archive NPZ_FOLDER`, where
+`NPZ_FOLDER` holds the tables `random.npz`, `catalogue.npz` and `realtime.npz` of that time. Without this option it builds
+the windows anew and leaves the days with a wrong field out.
+
 | Number | Value | Another value | Change of the loss |
 |---|---|---|---|
 | Weight of the simulated arrival | 0.65 | 0.5 | −0.9 |
@@ -252,10 +258,11 @@ belong to them. A later version of the model could fit them.
 
 One more number was chosen by hand. The model uses the measured strength of the magnetic field up to 20 nT and bends
 larger values towards a limit of 50 nT. This limit matters only in the strongest storms. From October 2000 to December
-2022 the three-hour mean of the field exceeded 35 nT in only eight periods, and 77 % of the windows of 24 hours that
-followed contained a storm of 200 nT. With a limit of 40, 50 and 80 nT the model expected such a storm with odds of 53, 56
-and 61 %, whereas the error of its mean depth grew from 108 to 125 and 164 nT. The value of 50 nT is a compromise between
-the two. The programs in this folder do not repeat this comparison, because it needs data from before 2010.
+2022 the three-hour mean of the field exceeded 35 nT in only eight periods. On average over these periods, 77 % of the
+windows of 24 hours that followed contained a storm of 200 nT. With a limit of 40, 50 and 80 nT the model expected such a
+storm with odds of 53, 56 and 61 %. The error of its mean depth, however, grew from 108 to 125 and 164 nT. The value of
+50 nT is a compromise between the two. The programs in this folder do not repeat this comparison, because it needs data from
+before 2010.
 
 ## The yearly refit
 
@@ -263,19 +270,21 @@ the two. The programs in this folder do not repeat this comparison, because it n
 
 The slowest source decides. On 23 December 2026 the values of SYM-H reached to 30 November, those of Dst to 15 December,
 and those of the hourly field to 21 November. The windows up to 1 January can therefore hardly be fitted before the end
-of January. If the refit starts too early, it says that outcomes are missing and writes no file. It can simply be started
-again some weeks later.
+of January. If the refit starts too early, it says that outcomes are missing and writes no file. Start it again some weeks
+later with new downloads.
 
 ### The command
 
 ```sh
-julia --project=. "$P/odds.jl" fetch 2027-01-01
+julia --project=. "$P/odds.jl" fetch 2027-01-01 --refresh
 julia --project=. "$P/odds.jl" refit 2027-01-01 "$STORM_ODDS_HOME/refit-2027-01"
 ```
 
-In a real refit the date is the first of January of the present year. The refit reads the weights in use, builds the
-windows, fits new weights and checks them. The new file is `candidate.toml` in the new folder. If a check fails, the
-program names the reason, ends with an error and writes no file.
+In a real refit the date is the first of January of the present year. The option `--refresh` is necessary, because the
+yearly files of an earlier download end some weeks before that download, and `fetch` alone keeps every file that is there.
+The refit does not download anything. It reads the weights in use, builds the windows, fits new weights and checks them. The
+new file is `candidate.toml` in the new folder. If a check fails, the program names the reason, ends with an error and writes
+no file.
 
 ### What is checked
 
@@ -286,6 +295,7 @@ program names the reason, ends with an error and writes no file.
 | | Are the medians of every year usual? | field from 2.5 to 9 nT (3.6 to 6.1), speed from 320 to 560 km/s (362 to 466), logarithm of the ion flux from −1.3 to 1.5 (−0.74 to 0.52) |
 | | How many windows of a year lack an input? | up to 10 % (3.6 %) |
 | | Did the number of CMEs collapse? | at least 15 % of the year before (24 % in 2018) |
+| | Has the catalogue a gap? | a CME with an analysis in every month since June 2010, and a simulation in every month with more than ten such CMEs |
 | | Do the speeds of the CMEs fit their simulated travel times? | speed times travel time from 0.75 to 1.35 of the distance of the Earth (0.86 to 1.20) |
 | | Are the widths of the CMEs usual? | median half angle from 12 to 38 degrees (18 to 32) |
 | | Did the real-time field have the right direction? | turned against the OMNI set by up to 40 degrees in three days and by up to 20 degrees in the median of 27 days (15), agreement of the directions of at least 0.5 in three days, and of at least 0.85 in the median of the year (0.92 to 0.95) |
@@ -301,10 +311,10 @@ The fifth part needs the most care. One year holds few storms, so these numbers 
 to change the recipe. If the numbers point in the same direction for several years, the recipe itself has to be studied
 again.
 
-In December 2026 we tried these checks on nine damaged copies of the data, and they refused every one of them. Among the
-damages were a file that ended too early, a wrong sign of SYM-H, a field that was three times too strong or turned for some
-days, speeds in miles per second, and outcomes that belonged to other days. The tests repeat a part of them on invented
-data.
+In December 2026 the first version of the refit was tried on nine damaged copies of the data, and it refused every one of
+them. Among the damages were a file that ended too early, a wrong sign of SYM-H, a field that was three times too strong or
+turned for some days, speeds in miles per second, and outcomes that belonged to other days. The checks here have the same
+limits, and the tests repeat a part of the damages on invented data.
 
 ### How to use the new file
 
@@ -316,15 +326,15 @@ data.
 
 2. Copy the new file next to the old one and give it a name that contains its date. Do not overwrite `model_live.toml`.
    You can then go back to it at any time, and the tests of the package contain reference values that belong to it.
-3. Set the variable `SOLARSINDY_OUTLOOK_MODEL` of the storm service to the new file and start the service again. The
-   file `storm_outlook.json` of the service then names the new file by the first ten digits of its SHA-256.
-4. The log of the service shows from when on the new file was used. The column `model` of
-   `outlook_states_YYYY-MM.csv` holds the same ten digits for every outlook.
+3. Use the new file for a single outlook with `julia --project=. examples/cme_storm_outlook.jl --model FILE`. The storm
+   service, which is not part of this repository yet, takes the file from the variable `SOLARSINDY_OUTLOOK_MODEL`. The column
+   `model` of its record `outlook_states_YYYY-MM.csv` then holds the first ten digits of the SHA-256 of the file.
 
 ### If the refit is refused
 
 - **A file is damaged or missing.** Remove the file that the message names and run `fetch` again.
-- **Windows have no outcome.** The source has not published SYM-H for the last weeks yet. Start again later.
+- **Windows have no outcome.** The source had not published SYM-H for the last weeks when the files were downloaded. Start
+  again later with `fetch DATE --refresh`.
 - **The field had a wrong direction.** The message names the days. Enter them in the list `MASKED` of `odds.jl` and start
   again. The windows of these days are then left out. The OMNI set appears later than the real-time field, so the last days
   of the year may not be compared yet. If the error reaches up to them, enter these days as well. In the years from 2010 to
@@ -347,14 +357,14 @@ registered, together with the seven Python files that it needs (`fetch.py`, `tab
 uses them. They need Python 3.11 or later with `numpy`, `scipy` and `pandas`. `NEXT_TEST.md` gives the commands, which
 start in this folder.
 
-The same calculation exists in Julia as an independent check. It needs the tables `random.npz`, `realtime.npz` and
-`daily.npz` of the study, which end on 1 December 2026, because both comparison methods learned from them. Always work with
-a copy of the folder `log` of the service.
+The same calculation exists in Julia as an independent check. Both comparison methods learned from the windows before
+1 December 2026. `NPZ_FOLDER` therefore holds the tables `random.npz`, `realtime.npz` and `daily.npz` of the study, which
+`tables.py` writes to `$STORM_ODDS_HOME/tables`. Always work with a copy of the folder `log` of the service.
 
 ```sh
 julia --project=. "$P/odds.jl" rehearse 2026-06-01 2026-12-01 NEW_REHEARSAL --step 0.5
 julia --project=. "$P/odds.jl" replay 2026-06-01 2026-12-01 NEW_REHEARSAL/log NEW_REPLAY
-julia --project="$E" "$P/compare.jl" 2026-06-01 2026-12-01 NEW_REHEARSAL/log TABLES_FOLDER NEW_COMPARISON
+julia --project="$E" "$P/compare.jl" 2026-06-01 2026-12-01 NEW_REHEARSAL/log NPZ_FOLDER NEW_COMPARISON
 ```
 
 The first command makes up the record of a past period from the downloaded data, as `rehearsal.py` did when the rules were
@@ -366,7 +376,8 @@ test.
 ## Known errors of the data
 
 Three errors of the data were found after the fit of the served weights. These weights stay as they are, whereas every
-Julia command removes the errors first. The refit of January 2027 will therefore be the first one without them.
+Julia command that builds windows for a fit or a score removes the errors first. The refit of January 2027 will therefore be
+the first one without them.
 
 **The real-time field of ACE had a wrong direction in some periods.** The spacecraft measures three components of the
 magnetic field. Storms need a component that points south. In 17 periods from 2010 on the real-time field was turned about
