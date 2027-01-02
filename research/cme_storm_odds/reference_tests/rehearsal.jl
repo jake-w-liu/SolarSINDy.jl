@@ -12,15 +12,19 @@ function rehearsal_checks(raw,m,cat)
         mktempdir() do folder
             log = joinpath(folder,"log")
             R.rehearse(raw,m,MAY,STOP,log;step=3)
-            offers,states = R.outlooks(log)
-            @test length(offers)==31*8
+            offers,states,lost = R.outlooks(log)
+            @test length(offers)==31*8 && lost==(;outlooks=0,states=0)
             @test sort(collect(keys(states)))==[o.t for o in offers]
-            events = R.changes(log)
+            events,unread,remarks = R.changes(log)
+            @test unread==0 && isempty(remarks)
             @test Set(x.list for x in events if x.reset)==Set(["analyses","simulations"])
             @test all(x->x.t==R.hours(MAY),filter(x->x.reset,events))
             result = R.replay(m,log,MAY,STOP)
-            (;rows,chosen,down,predictions) = result
+            (;rows,chosen,down,predictions,record) = result
             @test length(rows)==3+30+29+28
+            @test record["outlooks"]==248 && record["windows"]==record["windows_with_recorded_state"]==90
+            @test all(k->record[k]==0,("unreadable_lines_of_outlooks","unreadable_lines_of_states","unreadable_lines_of_the_catalogue",
+                                       "windows_without_outcome","windows_with_incomplete_catalogue","windows_without_field"))
             @test [count(w->w.issue=="day $k",rows) for k in 1:3]==[30,29,28]
             own = filter(w->w.id==NAME,rows)
             @test getfield.(own,:issue)==["launch","day before","opening"]

@@ -93,17 +93,11 @@ the tables of the section on scores. With `--published CSV_FOLDER "$P/events_202
 published table, where `CSV_FOLDER` holds the output of `tables`. The numbers still differ a little from the published ones,
 because those contain the windows with a wrong field that every command now leaves out.
 
-The remaining tests use invented data and no network. Four of them read archives in the format of NumPy, so they need the
-environment of the storm forecaster.
+The remaining tests use invented data and no network.
 
 ```sh
-E=research/storm_forecaster/native
-julia --project="$E" -e 'using Pkg; Pkg.instantiate()'
-for name in reference write_model check_odds check_results summary rehearsal fetch_inputs; do
+for name in reference next_test rehearsal write_model check_odds check_results summary fetch_inputs constants fetch_constants; do
   julia --project=. --check-bounds=yes "$P/test_$name.jl"
-done
-for name in compare additional constants fetch_constants; do
-  julia --project="$E" --check-bounds=yes "$P/test_$name.jl"
 done
 ```
 
@@ -129,8 +123,8 @@ With this other definition the odds expect 356 instead of 344 storms of 50 nT on
 while 288 occurred.
 
 The sources sometimes correct old values. The file `raw_files.sha256` therefore holds the checksums of our download of
-24 December 2026. This command names every file that is different today. It passes over 231 files that only `constants.jl`
-and the Python programs of the registered test need:
+24 December 2026. This command names every file that is different today. It passes over 231 files that `fetch` does not
+download, because only `constants.jl` and the fit of December 2026 needed them:
 
 ```sh
 (cd "$STORM_ODDS_HOME/raw" && sha256sum --check --quiet --ignore-missing) < "$P/raw_files.sha256"
@@ -221,11 +215,11 @@ the 540 `realtime` and the 199 `catalogue` CMEs. Several of these windows can co
 
 Some numbers of the model were fitted once to the CMEs before 2023 and have not been changed since then. `constants.jl`
 computes them again and prints them beside the values in use. It needs two lists that the service never reads, so the
-first command downloads them into a new folder. Both commands use the environment `E` of the tests above.
+first command downloads them into a new folder.
 
 ```sh
-julia --project="$E" "$P/fetch_constants.jl" --out NEW_FOLDER
-julia --project="$E" "$P/constants.jl" --raw "$STORM_ODDS_HOME/raw" --extra NEW_FOLDER
+julia --project=. "$P/fetch_constants.jl" --out NEW_FOLDER
+julia --project=. "$P/constants.jl" --raw "$STORM_ODDS_HOME/raw" --extra NEW_FOLDER
 ```
 
 | Number | Value | How it was obtained |
@@ -242,15 +236,11 @@ chance of an arrival rises and falls at the borders of a window. The program sho
 2023 changes when one of them is moved. The measure is the loss, which is the negative logarithm of the likelihood. A
 change of 2 is the usual limit of a 95 % interval.
 
-The table comes from the windows of December 2026. `constants.jl` reads them with `--archive NPZ_FOLDER`, where
-`NPZ_FOLDER` holds the tables `random.npz`, `catalogue.npz` and `realtime.npz` of that time. Without this option it builds
-the windows anew and leaves the days with a wrong field out.
-
 | Number | Value | Another value | Change of the loss |
 |---|---|---|---|
-| Weight of the simulated arrival | 0.65 | 0.5 | −0.9 |
-| Softness of the borders | 8.5 hours | 12.5 hours | −8.4 |
-| Shift of the opening | 10 hours | 20 hours | −9.9 |
+| Weight of the simulated arrival | 0.65 | 0.5 | −0.7 |
+| Softness of the borders | 8.5 hours | 12.5 hours | −7.9 |
+| Shift of the opening | 10 hours | 20 hours | −8.9 |
 | Shift of the end | 6 hours | 14 hours | −3.3 |
 
 Three of the four numbers are therefore not at their best value. They stay as they are, because all scores in this text
@@ -327,8 +317,8 @@ limits, and the tests repeat a part of the damages on invented data.
 2. Copy the new file next to the old one and give it a name that contains its date. Do not overwrite `model_live.toml`.
    You can then go back to it at any time, and the tests of the package contain reference values that belong to it.
 3. Use the new file for a single outlook with `julia --project=. examples/cme_storm_outlook.jl --model FILE`. The storm
-   service, which is not part of this repository yet, takes the file from the variable `SOLARSINDY_OUTLOOK_MODEL`. The column
-   `model` of its record `outlook_states_YYYY-MM.csv` then holds the first ten digits of the SHA-256 of the file.
+   service takes the file from the variable `SOLARSINDY_OUTLOOK_MODEL`. The column `model` of its record
+   `outlook_states_YYYY-MM.csv` then holds the first ten digits of the SHA-256 of the file.
 
 ### If the refit is refused
 
@@ -351,33 +341,22 @@ The years 2023 to 2026 had been looked at before versions 2 and 2.1 were made. T
 and only the future can provide one. The file `NEXT_TEST.md` fixes its rules, and the service keeps the record that the
 test needs. The test counts the CMEs that leave the Sun from 1 January 2027 on.
 
-The rules name the program `next_test.py`, and they promise that it will not be changed. It is therefore kept as it was
-registered, together with the seven Python files that it needs (`fetch.py`, `tables.py`, `fit.py`, `model.py`, `score.py`,
-`settings.py` and `sources.py`). They are the only programs of this folder that are not written in Julia, and nothing else
-uses them. They need Python 3.11 or later with `numpy`, `scipy` and `pandas`. `NEXT_TEST.md` gives the commands, which
-start in this folder.
-
-The same calculation exists in Julia as an independent check. Both comparison methods learned from the windows before
-1 December 2026. `NPZ_FOLDER` therefore holds the tables `random.npz`, `realtime.npz` and `daily.npz` of the study, which
-`tables.py` writes to `$STORM_ODDS_HOME/tables`. Always work with a copy of the folder `log` of the service.
+The program `next_test.jl` computes the test from a copy of the folder `log` of the service. Anybody can try it on a past
+period. The first of these commands makes up the record that the service would have kept, and the second one evaluates it:
 
 ```sh
 julia --project=. "$P/odds.jl" rehearse 2026-06-01 2026-12-01 NEW_REHEARSAL --step 0.5
-julia --project=. "$P/odds.jl" replay 2026-06-01 2026-12-01 NEW_REHEARSAL/log NEW_REPLAY
-julia --project="$E" "$P/compare.jl" 2026-06-01 2026-12-01 NEW_REHEARSAL/log NPZ_FOLDER NEW_COMPARISON
+julia --project=. "$P/next_test.jl" 2026-06-01 2026-12-01 NEW_REHEARSAL/log NEW_EVALUATION
 ```
 
-The first command makes up the record of a past period from the downloaded data, as `rehearsal.py` did when the rules were
-written. The third one writes the odds, the observed and expected numbers of storms, the skill and its intervals. Such a
-rehearsal says nothing about the quality of the odds, because the weights have seen these months. With
-`--parameters CANDIDATE.toml` the comparison also scores a refitted file, in tables of its own that do not belong to the
-test.
+Such a rehearsal says nothing about the quality of the odds, because the weights have seen these months. With
+`--parameters CANDIDATE.toml` the program also scores a refitted file, in tables of its own that do not belong to the test.
 
 ## Known errors of the data
 
 Three errors of the data were found after the fit of the served weights. These weights stay as they are, whereas every
-Julia command that builds windows for a fit or a score removes the errors first. The refit of January 2027 will therefore be
-the first one without them.
+command that builds windows for a fit or a score removes the errors first. The refit of January 2027 will therefore be the
+first one without them.
 
 **The real-time field of ACE had a wrong direction in some periods.** The spacecraft measures three components of the
 magnetic field. Storms need a component that points south. In 17 periods from 2010 on the real-time field was turned about
@@ -458,9 +437,8 @@ With all three repairs together the largest step of a weight is 0.34 standard er
 | `odds.jl` and `julia/` | the commands of the table above: `archive.jl` and `fetch.jl` read and download, `windows.jl` builds the windows, `likelihood.jl` and `model.jl` fit, `score.jl` and `quality.jl` judge, `replay.jl` reads the record of the service |
 | `check_odds.jl`, `check_results.jl` | comparison with the program of the service, and the tables of a result |
 | `constants.jl`, `fetch_constants.jl` | the frozen numbers and the two lists that they need |
-| `compare.jl` | the registered test, calculated independently in Julia |
-| `NEXT_TEST.md`, `next_test.py` and seven Python files | the rules of the registered test and its unchanged program |
+| `NEXT_TEST.md`, `next_test.jl` | the rules of the registered test and its program |
 | `test_*.jl`, `reference_tests/` | tests |
-| `versions/` | the parameter files of versions 1, 2 and 2.1, which are never changed |
+| `versions/` | the parameter files of versions 1, 2 and 2.1 and the numbers of the two simple methods, which are never changed |
 | `events_2023_2026.txt` | names of the 199 `catalogue` CMEs in the table of scores |
 | `raw_files.sha256` | checksums of the raw files of 24 December 2026 |

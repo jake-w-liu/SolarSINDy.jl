@@ -84,14 +84,15 @@ end
     mktempdir() do folder
         p = joinpath(folder,"catalogue_2016-05.jsonl")
         x = (asked="2016-05-25T01:00:00.000Z",list="analyses",id="a")
-        for bad in ((;x...,list="unknown"),(;x...,asked="2016-05-25T00:30:00Z"))
+        for bad in ((;x...,list="unknown"),(;x...,asked="2016-06-25T00:30:00Z"))
             write(p,JSON.json(x)*"\n"*JSON.json(bad)*"\n")
-            @test_throws ErrorException R.changes(folder)
+            rows,lost,_ = R.changes(folder)
+            @test length(rows)==2 && lost==1
             # Windows cannot remove an open input. No GC or retry should be needed.
             rm(p)
             @test !ispath(p)
-            write(p,JSON.json(x)*"\n")
-            @test length(R.changes(folder)) == 2
+            write(p,JSON.json(bad)*"\n")
+            @test_throws "empty catalogue record" R.changes(folder)
             rm(p)
             @test !ispath(p)
         end

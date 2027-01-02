@@ -48,9 +48,14 @@ function catalogue_checks()
                       change("2010-05-09T10:00:00","analyses","b",b),
                       change("2010-05-09T10:00:00","analyses","a")]
             log_events(folder,may)
+            # June begins with an answer for the analyses. The simulations can
+            # be read again only at noon, and there are none.
             log_events(folder,[change("2010-06-01T00:00:00","analyses","b",b),
                                (asked="2010-06-01T12:00:00",list="simulations",empty=true)],"2010-06")
-            events = R.changes(folder)
+            events,lost,remarks = R.changes(folder)
+            notes = ["catalogue_2010-05.jsonl: the list of simulations could not be read until 2010-05-08 15:30; its entries are unknown",
+                     "catalogue_2010-06.jsonl: the list of simulations could not be read until 2010-06-01 12:00; the entries of the month before are used"]
+            @test lost==0 && remarks==notes
             function known(text)
                 t = DateTime(text)
                 c = get(asof(events,text).byname,NAME,nothing)
@@ -67,11 +72,25 @@ function catalogue_checks()
             @test known("2010-06-01T12:00") == (800,nothing)
             @test [C.datetime(x.t) for x in events if x.list=="simulations" && x.reset] ==
                 [DateTime(2010,5,8,15,30),DateTime(2010,6,1,12)]
-            # The native service reader refuses damaged snapshots instead of
-            # quietly retaining the preceding record.
-            push!(may,change("2010-05-09T12:00:00","analyses","x",merge(a,R.Entry("speed"=>"fast","link"=>nothing))))
+            # An entry without a number or a time cannot be used. It is counted,
+            # and the record stays as it was without this entry.
+            bad = Any[merge(a,R.Entry("speed"=>"fast","link"=>nothing)),merge(a,R.Entry("submissionTime"=>"soon")),
+                      merge(a,R.Entry("associatedCMEID"=>"CME-001")),R.Entry(),"text",
+                      merge(run,R.Entry("modelCompletionTime"=>nothing)),merge(run,R.Entry("cmeInputs"=>5))]
+            for (i,x) in pairs(bad)
+                push!(may,change("2010-05-09T12:00:00",i<6 ? "analyses" : "simulations","x$i",x))
+            end
             log_events(folder,may)
-            @test_throws "unreadable analysis" asof(R.changes(folder),"2010-05-09T12:00")
+            path = joinpath(folder,"catalogue_2010-05.jsonl")
+            # Lines that were cut, and a line of an unknown list
+            whole = read(path,String)
+            write(path,whole*first(split(whole,'\n'))[1:end-1]*"\n\n{\"asked\":\"2010-05-09T12:\n"*
+                       JSON.json(change("2010-05-09T12:00:00","shocks","s",run))*"\n"*
+                       JSON.json(change("2010-06-09T12:00:00","analyses","later",a))*"\n")
+            damaged,lost,remarks = R.changes(folder)
+            @test lost==length(bad)+5 && remarks==notes
+            @test length(damaged)==length(events) && all(((x,y),)->isequal((x.t,x.list,x.name,x.entry,x.reset),
+                (y.t,y.list,y.name,y.entry,y.reset)),zip(damaged,events))
         end
     end
     @testset "second_search_of_the_catalogue" begin
@@ -89,7 +108,8 @@ function catalogue_checks()
                      change("2010-05-09T12:00:00","analyses","b"),change("2010-05-09T12:00:00","simulations","r"),
                      change("2010-05-09T18:00:00","analyses_60","a"),change("2010-05-09T18:00:00","simulations_60","r")]
             log_events(folder,lines)
-            events = R.changes(folder)
+            events,lost,remarks = R.changes(folder)
+            @test lost==0 && isempty(remarks)
             function known(text)
                 found = asof(events,text).byname
                 @test all(==(NAME),keys(found))
@@ -103,8 +123,21 @@ function catalogue_checks()
             @test known("2010-05-08T15:00")==([600.,900.],1)
             @test known("2010-05-09T12:00")==([600.,600.],1)
             @test isnothing(known("2010-05-09T18:00"))
+            # A service that was started again can ask twice for the same time.
+            # The later answer counts. An empty one before it changes nothing.
             log_events(folder,[(asked=t,list="analyses_60",empty=true);lines])
-            @test_throws "contradictory empty list" R.changes(folder)
+            repeated,lost,_ = R.changes(folder)
+            @test lost==0 && isequal(asof(repeated,"2010-05-08T09:30").byname[NAME].cones,asof(events,"2010-05-08T09:30").byname[NAME].cones)
+            log_events(folder,[change(t,"analyses","a",a),change(t,"analyses","a"),change(t,"analyses","b",b),(asked=t,list="simulations",empty=true)])
+            @test only(asof(first(R.changes(folder)),"2010-05-08T09:30").byname[NAME].cones).speed==900.
+            # A clock that is set back leaves the lines in the order of their times.
+            log_events(folder,[change(t,"analyses","b",b),(asked=t,list="simulations",empty=true),
+                               change("2010-05-08T18:00:00","analyses","b"),change("2010-05-08T12:00:00","analyses","a",a)])
+            events,lost,remarks = R.changes(folder)
+            @test lost==0 && issorted(getfield.(events,:t))
+            @test only(remarks)=="catalogue_2010-05.jsonl: the clock of the service was set back"
+            @test sort(getfield.(asof(events,"2010-05-08T12:00").byname[NAME].cones,:speed))==[600.,900.]
+            @test only(asof(events,"2010-05-08T18:00").byname[NAME].cones).speed==600.
         end
     end
 end
@@ -125,7 +158,10 @@ function outlook_checks(m,cat)
                     i>20 && write_outlook(io,t,late,t,t+Day(1))
                 end
             end
-            offers,_ = R.outlooks(folder)
+            # The computer stopped while it wrote the last line.
+            open(io->write(io,"2010-05-12T16:00:00,day"),path,"a")
+            offers,_,lost = R.outlooks(folder)
+            @test lost.outlooks==1 && length(offers)==100
             chosen = R.select_windows(offers,R.hours(MAY),R.hours(STOP))
             rows = filter(f->f.kind==:realtime,chosen)
             @test length(rows)==3
@@ -138,10 +174,16 @@ function outlook_checks(m,cat)
             @test length(days)==15
             @test [C.datetime(f.source.t) for f in days if f.issue=="day 1"]==
                 [DateTime(2010,5,8,10);DateTime.(Date(2010,5,9):Day(1):Date(2010,5,12))]
-            # All three days are mandatory in a native record. A torn final
-            # row must invalidate the read, even with earlier complete rows.
-            open(io->write(io,"2010-05-12T16:00:00,day"),path,"a")
-            @test_throws Exception R.outlooks(folder)
+            # An outlook that lost one of its lines keeps the others.
+            lines = readlines(path)
+            k = findfirst(startswith("2010-05-10T00:00:00,day 2,"),lines)
+            lines[k] = lines[k][1:40]
+            write(path,join(lines,'\n'))
+            offers,_,lost = R.outlooks(folder)
+            @test lost.outlooks==2
+            torn = R.select_windows(offers,R.hours(MAY),R.hours(STOP))
+            @test [f.issue for f in torn if f.id=="2010-05-10"]==["day 1","day 3"]
+            @test length(torn)==length(chosen)-1
         end
     end
     @testset "window_from_the_record" begin
@@ -151,7 +193,7 @@ function outlook_checks(m,cat)
             w = R.Logged(OPENS,CLOSES,(.4,.2,.1,.05))
             source = R.Outlook(ISSUE,"ok",String[],Dict{String,R.Logged}())
             chosen = [R.Selection(:realtime,NAME,"opening",source,w,false)]
-            replay,down = R.replay_inputs(chosen,Dict(),R.changes(folder),m)
+            replay,down = R.replay_inputs(chosen,Dict(),first(R.changes(folder)),m)
             raw = R.window(m,ISSUE,OPENS,CLOSES,R.windstate(m,ISSUE),R.underway(cat,ISSUE),"opening",NAME;archived=false)
             @test same_inputs(raw,only(replay)) && raw.depth==only(replay).depth
             @test only(raw.clouds).own
@@ -171,15 +213,13 @@ function outlook_checks(m,cat)
             text = STATE_HEADER*"\n"*
                    "2010-05-09T18:00:00,0f78c5bc38,-35.5,9.25,500,4,0.75,,\n"*
                    "2010-05-09T18:30:00,0f78c5bc38,-36,,510,,,5.25,0.04\n"
-            for broken in ("2010-05-09T19:00:00,0f78c5bc38,-36,9\n","yesterday,0f78c5bc38,-36,9,500,4,.75,5.5,.04\n")
-                write(path,text*broken)
-                @test_throws Exception R.outlooks(folder)
-            end
             write(path,replace(text,"southward"=>"bz"))
             @test_throws "unexpected header" R.outlooks(folder)
-            write(path,text)
-            _,states = R.outlooks(folder)
-            @test length(states)==2
+            # A cut line, a time and a number that cannot be read, an impossible field
+            write(path,text*"2010-05-09T19:00:00,0f78c5bc38,-36,9\nyesterday,0f78c5bc38,-36,9,500,4,.75,5.5,.04\n"*
+                       "2010-05-09T19:00:00,0f78c5bc38,-36,9,fast,4,.75,5.5,.04\n2010-05-09T19:00:00,0f78c5bc38,-36,900,500,4,.75,5.5,.04\n")
+            _,states,lost = R.outlooks(folder)
+            @test length(states)==2 && lost==(;outlooks=0,states=4)
             chosen = [R.Selection(:daily,"2010-05-09","day 1",o,o.windows["day 1"],true) for o in offers]
             replay,_ = R.replay_inputs(chosen,states,R.Change[],m)
             archive = [R.windstate(m,C.hours(t)) for t in times]

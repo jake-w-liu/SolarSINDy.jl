@@ -90,7 +90,6 @@ jobs:
           done
           check native "$F/test/test_native.jl"
           check native "$F/test/test_wind_scales.jl"
-          check native research/cme_storm_odds/test_compare.jl
           check native --threads=2 "$F/test/synthetic/pipeline.jl" "$RUNNER_TEMP/storm-fixture"
       - name: Check that tracked source files are unchanged
         run: git diff --exit-code
@@ -121,11 +120,8 @@ jobs:
           check() {
             PATH="$J" julia --startup-file=no --threads=1 --check-bounds=yes -O1 --project="$1" "$2"
           }
-          for name in reference write_model check_results check_odds summary rehearsal fetch_inputs; do
+          for name in reference next_test rehearsal write_model check_results check_odds summary fetch_inputs constants fetch_constants; do
             check . "$C/test_$name.jl"
-          done
-          for name in additional constants fetch_constants; do
-            check "$F/native" "$C/test_$name.jl"
           done
           for name in reference months anchor_reference later_wind annual_counts error_size ace_clock collection regimes tail_fraction fit_components assessment_limits annual_clocks replay archive_axis archive_pair archive_prefix archive_chain wind_axis verified_diagnostics; do
             check "$F/native" "$F/test/test_$name.jl"

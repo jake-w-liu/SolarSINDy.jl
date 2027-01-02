@@ -1,19 +1,16 @@
 """
 Reconstruct the one-time CME constants using local sources only.
 
-julia --project=research/storm_forecaster/native research/cme_storm_odds/constants.jl
-    [--raw DIR] [--extra DIR] [--archive TABLES_DIR]
+julia --project=. research/cme_storm_odds/constants.jl [--raw DIR] [--extra DIR]
 
 The raw archive or separate --extra folder must contain donki/shocks/*.json and
-icme/icmetable2.htm. By default the sensitivity refits use current Julia
-window preparation up to 1 January 2023. Supply the original December 2026
-NPZ tables for the historical input conventions. Both paths exclude windows
-closing on or after 1 January 2023. This diagnostic writes no parameters.
+icme/icmetable2.htm. The sensitivity refits use the windows that close before
+1 January 2023. This diagnostic writes no parameters.
 """
 module OddsConstants
 using Dates, LinearAlgebra, Statistics
-include("compare.jl")
-const R = OddsComparison.R
+include("odds.jl")
+const R = OddsResearch
 const C = R.C
 include("julia/constant_inputs.jl")
 
@@ -100,17 +97,13 @@ function sensitivity(data,arrival)
     end
     (;n=length(base),loss=fit.value,trials)
 end
-function inventory(raw,tables;extra=raw)
+function inventory(raw;extra=raw,measurements=true)
     R.check_archive(raw)
     paths = String[joinpath(extra,"icme","icmetable2.htm"),R.frozen("2.1")]
     for d in R.months(FIRST,FILE_END), k in (:cmes,:analyses,:simulations,:shocks)
         push!(paths,R.catalogpath(k==:shocks ? extra : raw,k,d))
     end
-    if isnothing(tables)
-        append!(paths,[f.path for f in R.sources(raw,END)])
-    else
-        append!(paths,[joinpath(tables,"$k.npz") for k in keys(R.WEIGHTS)])
-    end
+    measurements && append!(paths,[f.path for f in R.sources(raw,END)])
     hashes = Dict{String,String}()
     for path in unique(paths)
         isfile(path) && !islink(path) || error("missing or linked input $path")
@@ -119,19 +112,16 @@ function inventory(raw,tables;extra=raw)
     R.check_archive(raw)
     hashes
 end
-function check(raw;tables=nothing,extra=raw)
-    before = inventory(raw,tables;extra)
+# The tests supply windows of their own in place of the measurements.
+function check(raw;extra=raw,windows=nothing)
+    files() = inventory(raw;extra,measurements=isnothing(windows))
+    before = files()
     frozen = R.TOML.parsefile(R.frozen("2.1"))
     arrival = frozen["cme_arrival"]
     found = estimate(catalogue_rows(raw;extra),arrival)
     comparison = compare(found,frozen)
-    data = if isnothing(tables)
-        R.prepare(raw,END).data
-    else
-        (;(k=>OddsComparison.read_table(tables,k) for k in keys(R.WEIGHTS))...)
-    end
-    results = sensitivity(data,arrival)
-    before==inventory(raw,tables;extra) || error("changed sources during the constants check")
+    results = sensitivity(isnothing(windows) ? R.prepare(raw,END).data : windows,arrival)
+    before==files() || error("changed sources during the constants check")
     println("Historical catalogue counts ",found.counts)
     for row in comparison
         println(row.quantity," ",row.rounded," (frozen ",row.stored,", match ",row.match,")")
@@ -141,24 +131,23 @@ function check(raw;tables=nothing,extra=raw)
     for (w,err) in zip(found.grid,found.mae)
         println(w,",",err)
     end
-    println(isnothing(tables) ? "Current Julia windows" : "Archived windows",
-            ", before 2023, n=",results.n,", baseline loss ",results.loss)
+    println("Windows before 2023, n=",results.n,", baseline loss ",results.loss)
     println("parameter,frozen,trial,loss,change")
     for x in results.trials
         println(join(Tuple(x),','))
     end
     (;found,comparison,results)
 end
-function main(args)
-    usage = "constants.jl [--raw DIR] [--extra DIR] [--archive TABLES_DIR]"
+function main(args;keywords...)
+    usage = "constants.jl [--raw DIR] [--extra DIR]"
     iseven(length(args)) || error(usage)
     options = Dict{String,String}()
     for i in 1:2:length(args)
-        args[i] in ("--raw","--extra","--archive") && !haskey(options,args[i]) || error(usage)
+        args[i] in ("--raw","--extra") && !haskey(options,args[i]) || error(usage)
         options[args[i]]=args[i+1]
     end
     raw = get(options,"--raw",R.RAW)
-    check(raw;tables=get(options,"--archive",nothing),extra=get(options,"--extra",raw))
+    check(raw;extra=get(options,"--extra",raw),keywords...)
 end
 end
 

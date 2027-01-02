@@ -1,5 +1,7 @@
 # Replay a copy of the service record. Catalogue snapshots are deltas after
-# the first complete answer of each list in a month.
+# the first complete answer of each list in a month. A record of several years
+# holds lines that were cut when the computer stopped. Lines that cannot be
+# read are left out, counted and reported.
 const LOG_FIELDS = "issued,window,opens,closes,odds_50,odds_100,odds_200,odds_300,low_nt,median_nt,high_nt,catalogue,speed_km_s,degrees_inside_cone,chance_to_reach,arrival"
 const STATE_FIELDS = "issued,model,dst,field,wind_speed,southward,ions,yearly_field,storm_share"
 const LISTS = ("analyses","simulations","analyses_60","simulations_60")
@@ -29,13 +31,24 @@ function files_in(log,pattern;optional=false)
     all(p->isfile(p) && !islink(p),paths) || error("invalid log file")
     paths
 end
-function logrows(path,header)
-    bytes = read(path)
-    readline(IOBuffer(bytes))==header || error("unexpected header in $path")
-    names = Tuple(Symbol.(split(header,',')))
-    # CSV.Rows parses fields lazily. Read the trailing optional columns as
-    # well, so that a short record is not mistaken for explicit blanks.
-    (NamedTuple{names}(Tuple(x)) for x in CSV.Rows(bytes;strict=true,types=String))
+# The result of `f`, or nothing for data that cannot be read.
+function attempt(f)
+    try
+        f()
+    catch e
+        e isa Union{ArgumentError,ErrorException,KeyError,MethodError,TypeError} || rethrow()
+        nothing
+    end
+end
+function logrows(f,path,header)
+    lines = readlines(path)
+    !isempty(lines) && first(lines)==header || error("unexpected header in $path")
+    n = count(==(','),header)+1
+    rows = map(@view lines[2:end]) do line
+        x = split(line,',')
+        length(x)==n ? attempt(()->f(x)) : nothing
+    end
+    filter(!isnothing,rows),count(isnothing,rows)
 end
 function record_time(path,s)
     dt = timestamp(s)
@@ -51,42 +64,43 @@ function valid_window(t,name,w)
     end
     !isempty(name) && starttime(name)<=issued
 end
+# One line of an outlook, the time of issue, the name of the window, the
+# state of the catalogue and the window with its odds.
+function outlook_row(path,x)
+    t,name,status = record_time(path,x[1]),String(x[2]),String(x[12])
+    status in ("ok","quiet","stale","partial","unavailable") || return nothing
+    p = Tuple(parse.(Float64,x[5:8]))
+    all(v->0<=v<=1,p) && issorted(p;rev=true) || return nothing
+    w = Logged(hours(x[3]),hours(x[4]),p)
+    valid_window(t,name,w) ? (;t,name,status,w) : nothing
+end
+function state_row(path,x)
+    dst,field,speed,south,ions,y,r = map(v->isempty(v) ? NaN : parse(Float64,v),x[3:9])
+    C.EarthState(;dst,field,wind_speed=speed,southward=south,ions,yearly_field=y,storm_share=r)
+    record_time(path,x[1]) => WindState((-dst,r,y,field,speed,speed*south*1e-3,ions))
+end
+# All outlooks in the order of their issue, the states behind them and the
+# numbers of unreadable lines. A service that was started again can issue an
+# outlook twice for the same time. The later one counts.
 function outlooks(log)
     data = Dict{Float64,Outlook}()
     states = Dict{Float64,WindState}()
+    lost = [0,0]
     for path in files_in(log,r"^outlooks_\d{4}-\d\d\.csv$")
-        for x in logrows(path,LOG_FIELDS)
-            t,name,status = record_time(path,x.issued),String(x.window),String(x.catalogue)
-            status in ("ok","quiet","stale","partial","unavailable") || error("unknown catalogue status $status")
+        rows,n = logrows(x->outlook_row(path,x),path,LOG_FIELDS)
+        lost[1] += n
+        for (;t,name,status,w) in rows
             o = get!(()->Outlook(t,status,String[],Dict{String,Logged}()),data,t)
-            o.status==status || error("mixed statuses in an outlook")
-            p = parse.(Float64,(x.odds_50,x.odds_100,x.odds_200,x.odds_300))
-            all(v->0<=v<=1,p) && issorted(p;rev=true) || error("bad logged odds for $name")
-            row = Logged(hours(x.opens),hours(x.closes),p)
-            valid_window(t,name,row) || error("invalid logged window for $name")
-            if haskey(o.windows,name)
-                row==o.windows[name] || error("conflicting duplicate for $name")
-            else
-                push!(o.names,name)
-                o.windows[name] = row
-            end
+            haskey(o.windows,name) || push!(o.names,name)
+            o.windows[name] = w
         end
-    end
-    for o in values(data)
-        all(k->haskey(o.windows,k),ISSUES.daily) || error("incomplete daily outlook at $(C.datetime(o.t))")
     end
     for path in files_in(log,r"^outlook_states_\d{4}-\d\d\.csv$";optional=true)
-        for x in logrows(path,STATE_FIELDS)
-            t = record_time(path,x.issued)
-            fields = (x.dst,x.field,x.wind_speed,x.southward,x.ions,x.yearly_field,x.storm_share)
-            dst,f,v,s,ions,y,r = map(x->ismissing(x) ? NaN : parse(Float64,x),fields)
-            C.EarthState(;dst,field=f,wind_speed=v,southward=s,ions,yearly_field=y,storm_share=r)
-            a = WindState((-dst,r,y,f,v,v*s*1e-3,ions))
-            haskey(states,t) && !isequal(states[t],a) && error("conflicting state for $t")
-            states[t] = a
-        end
+        rows,n = logrows(x->state_row(path,x),path,STATE_FIELDS)
+        lost[2] += n
+        foreach(((t,s),)->(states[t]=s),rows)
     end
-    sort!(collect(values(data));by=o->o.t),states
+    (;offers=sort!(collect(values(data));by=o->o.t),states,lost=(;outlooks=lost[1],states=lost[2]))
 end
 starttime(name) = timestamp(first(name,19))
 function select_windows(outlooks,first,stop)
@@ -129,40 +143,57 @@ struct Change
     entry::Union{Nothing,Entry}
     reset::Bool
 end
+# The changes of the catalogue in the order of time, the number of unreadable
+# lines, and remarks about lists that were missing when a month began. Lines
+# with the same time keep their order, so that the later one counts.
 function changes(log)
-    rows = Change[]
+    rows,lost,remarks = Change[],0,String[]
     for path in files_in(log,r"^catalogue_\d{4}-\d\d\.jsonl$")
-        latest = Dict{String,Float64}()
-        batch = Dict(k=>Dict{String,Union{Nothing,Entry}}() for k in LISTS)
-        open(path) do io
-            for line in eachline(io)
-                x = JSON.parse(line;dicttype=Entry)
-                k,t = x["list"],record_time(path,x["asked"])
-                k in LISTS || error("unknown catalogue channel $k")
-                fresh = !haskey(latest,k)
-                previous = get(latest,k,-Inf)
-                t>=previous || error("out-of-order catalogue changes in $path for $k")
-                fresh && push!(rows,Change(t,k,"",nothing,true))
-                t>previous && empty!(batch[k])
-                latest[k] = t
-                if get(x,"empty",false)
-                    fresh && !haskey(x,"id") && !haskey(x,"entry") || error("invalid empty catalogue marker")
-                    batch[k][""] = nothing
-                    continue
-                end
-                id,entry = x["id"],get(x,"entry",nothing)
-                id isa String && !isempty(strip(id)) && !haskey(batch[k],"") || error("bad catalogue id or contradictory empty list")
-                if haskey(batch[k],id)
-                    isequal(batch[k][id],entry) || error("conflicting catalogue changes for $k at $t")
-                    continue
-                end
-                batch[k][id] = entry
+        earlier = Set(x.list for x in rows if !x.reset)
+        begun = Dict{String,Float64}()
+        start = latest = -Inf
+        setback = false
+        for line in readlines(path)
+            x = attempt(()->JSON.parse(line;dicttype=Entry))
+            head = x isa Entry ? attempt(()->(x["list"],record_time(path,x["asked"]))) : nothing
+            if isnothing(head) || !(first(head) in LISTS)
+                lost += 1
+                continue
+            end
+            k,t = head
+            start = isfinite(start) ? start : t
+            setback |= t<latest
+            latest = max(latest,t)
+            # The first answer of a month is written in full for each list.
+            # What it does not repeat is not on file any more.
+            if !haskey(begun,k)
+                begun[k] = t
+                push!(rows,Change(t,k,"",nothing,true))
+            end
+            get(x,"empty",false)===true && continue
+            id,entry = get(x,"id",nothing),get(x,"entry",nothing)
+            if id isa String && !isempty(strip(id)) && (isnothing(entry) || usable(k,entry))
                 push!(rows,Change(t,k,id,entry,false))
+            else
+                lost += 1
             end
         end
+        for k in LISTS[1:2]
+            get(begun,k,Inf)>start || continue
+            stop = haskey(begun,k) ? "until $(Dates.format(C.datetime(begun[k]),"yyyy-mm-dd HH:MM"))" : "in the whole month"
+            known = k in earlier ? "the entries of the month before are used" : "its entries are unknown"
+            push!(remarks,"$(basename(path)): the list of $k could not be read $stop; $known")
+        end
+        setback && push!(remarks,"$(basename(path)): the clock of the service was set back")
     end
     !isempty(rows) || error("empty catalogue record")
-    sort!(rows;by=x->x.t)
+    sort!(rows;by=x->x.t,alg=MergeSort),lost,remarks
+end
+# Whether names, times and numbers of a recorded entry can be read.
+function usable(list,entry)
+    entry isa Entry || return false
+    lists = startswith(list,"analyses") ? ([entry],Entry[]) : (Entry[],[entry])
+    !isnothing(attempt(()->catalogue([id=>starttime(id) for id in ids_of(entry)],lists...;logged=true)))
 end
 function ids_of(x)
     if haskey(x,"associatedCMEID")
@@ -234,22 +265,30 @@ function replay_inputs(chosen,states,events,m)
 end
 
 function replay(m,log,first,stop)
-    offers,states = outlooks(log)
+    (;offers,states,lost) = outlooks(log)
     chosen = select_windows(offers,hours(first),hours(stop))
     !isempty(chosen) || error("no eligible forecast windows")
-    rows,down = replay_inputs(chosen,states,changes(log),m)
+    events,unread,remarks = changes(log)
+    rows,down = replay_inputs(chosen,states,events,m)
     ok = findall(w->isfinite(w.depth),rows)
+    # What the reader of the results has to know about the record
+    account = ["outlooks"=>length(offers), "unreadable_lines_of_outlooks"=>lost.outlooks,
+        "unreadable_lines_of_states"=>lost.states, "unreadable_lines_of_the_catalogue"=>unread,
+        "windows"=>length(rows), "windows_without_outcome"=>length(rows)-length(ok),
+        "windows_with_recorded_state"=>count(f->haskey(states,f.source.t),chosen),
+        "windows_with_incomplete_catalogue"=>count(f->f.source.status in ("partial","unavailable"),chosen),
+        "openings_with_an_outlook_older_than_3_hours"=>count(f->f.issue=="opening" && f.window.a-f.source.t>3,chosen),
+        ("windows_without_$k"=>count(w->isnan(w.state[k]),rows) for k in (:dst,:field,:speed,:electric,:ions,:yearly_field))...]
+    foreach(((k,n),)->println(rpad(replace(k,'_'=>' '),46),n),account)
+    foreach(println,remarks)
     !isempty(ok) || error("no SYM-H outcomes")
-    println("selected ",length(rows),", missing outcomes ",length(rows)-length(ok),
-            ", service states ",count(f->haskey(states,f.source.t),chosen),
-            ", openings with an outlook over 3 hours old ",count(f->f.issue=="opening" && f.window.a-f.source.t>3,chosen))
     rows,chosen,down = rows[ok],chosen[ok],down[ok]
     predictions = Dict{String,Matrix{Float64}}()
     for version in ("1","2","2.1")
         p = parameters(frozen(version),version)
         predictions["version $version"] = stack(i->odds(p,design(rows[i];version,down=down[i],live=true)),eachindex(rows);dims=1)
     end
-    (;rows,chosen,down,predictions)
+    (;rows,chosen,down,predictions,record=merge(Dict{String,Any}(account),Dict("remarks"=>remarks)))
 end
 function save_replay(result,folder)
     (;rows,chosen,down,predictions) = result
@@ -264,8 +303,9 @@ function save_replay(result,folder)
         end
     end
     for (j,k) in ((1,2),(2,4))
-        a = [abs(f.window.probabilities[j]-predictions["version 2.1"][i,k]) for (i,f) in pairs(chosen) if f.announced]
-        isempty(a) || println("absolute difference from announcements at ",DEPTHS[k]," nT, median and maximum ",(median(a),maximum(a)))
+        a = [100abs(f.window.probabilities[j]-predictions["version 2.1"][i,k]) for (i,f) in pairs(chosen) if f.announced]
+        isempty(a) || @printf("computed minus announced odds at %3d nT: median %.2f, 95 %% below %.2f, largest %.2f points in %d windows\n",
+                              DEPTHS[k],median(a),quantile(a,.95),maximum(a),length(a))
     end
 end
 
@@ -378,7 +418,7 @@ function audit_record(raw,first,stop,out;log=nothing,step=1)
         checksums(joinpath(tmp,"inputs.sha256"),files)
         open(joinpath(tmp,"run.toml"),"w") do io
             settings = Dict{String,Any}("first"=>string(first),"through_exclusive"=>string(stop),
-                    "command"=>(isnothing(log) ? "rehearse" : "replay"),"julia"=>string(VERSION))
+                    "command"=>(isnothing(log) ? "rehearse" : "replay"),"julia"=>string(VERSION),"record"=>result.record)
             step!=1 && (settings["rehearsal_step_hours"]=Float64(step))
             TOML.print(io,settings;sorted=true)
         end

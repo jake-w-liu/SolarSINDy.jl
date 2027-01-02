@@ -1,10 +1,9 @@
-using Test, Dates, CSV, JSON, NPZ, Random
+using Test, Dates, CSV, JSON, Random
 include("fetch_constants.jl")
 const F = ConstantSources
 const K = F.K
 const R = K.R
 include("reference_tests/constant_examples.jl")
-include("reference_tests/fixture_tables.jl")
 
 # Every acquisition below passes a local request function explicitly.
 function mock(root,url,io)
@@ -69,12 +68,11 @@ end
             cp(joinpath(source,"donki",kind),joinpath(ordinary,"donki",kind))
         end
         @test isequal(K.catalogue_rows(ordinary;extra=out),K.catalogue_rows(source))
-        tables = fixture_tables(joinpath(dir,"tables"),invented_windows(Xoshiro(413),900))
-        @test_throws "missing or linked" K.inventory(ordinary,tables)
-        before = K.inventory(ordinary,tables;extra=out)
-        result = K.main(["--raw",ordinary,"--extra",out,"--archive",tables])
+        @test_throws "missing or linked" K.inventory(ordinary;measurements=false)
+        before = K.inventory(ordinary;extra=out,measurements=false)
+        result = K.main(["--raw",ordinary,"--extra",out];windows=invented_windows(Xoshiro(413),900))
         @test result.found.counts.travel==108 && result.results.n==2700
-        @test before==K.inventory(ordinary,tables;extra=out)
+        @test before==K.inventory(ordinary;extra=out,measurements=false)
     end
 end
 

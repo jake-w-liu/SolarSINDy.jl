@@ -9,7 +9,8 @@ past data are left that could test them.
 
 Only the future can give an independent answer. A test is honest if its rules are written down before the first result
 is known. This file does that. It was written in December 2026, and it says what will be compared, how the result will
-be measured, and when it will be read. The program `next_test.py` computes the test.
+be measured, and when it will be read. The program `next_test.jl` computes the test. The section on changes at the end says
+what was changed since then and why.
 
 ## Which CMEs and which days count
 
@@ -31,12 +32,15 @@ test is over. The SHA-256 of a file shows whether it is still the same.
 | `model_version1.toml` | 1, the first delivered version | `0e6c16c2a79f23a4534306de634d5240abfc64bbcea0f7b20e7b7a463b2c3c0e` |
 | `model_version2.toml` | 2, with two more inputs for a CME that is due within about a day | `dfbd6cdb139281f2e97ec2b5022e32d157d22f5d6fb94f951a238df2d2336f7c` |
 | `model_version2.1.toml` | 2.1, the version that the service uses at the beginning of the test | `0f78c5bc388c307f210e19288149157f320c7278f9aa5a8d8cbb8d08f57a8a3c` |
+| `comparison.toml` | the numbers of the two simple methods below | `1fc399282414c984174deccca21b49a53c991731364cdfd21919c4d5a60388e5` |
 
-Two simple methods show whether the model is worth its effort. Both use only windows that ended before 1 December 2026.
+Two simple methods show whether the model is worth its effort. Both learned only from windows that ended before 1 December
+2026, and their numbers are fixed.
 
 - **The past average** states the share of storms that occurred in the past, for the same kind of window and the same
   time of issue.
-- **The regression** is a logistic regression with seventeen inputs. The program `score.py` contains it.
+- **The regression** is a logistic regression with seventeen inputs. The function `regression_row` in `julia/score.jl`
+  computes them.
 
 The random forest that this package used before does not take part. It needs the old program, and it was clearly worse
 than the model in the years 2023 to 2026.
@@ -125,6 +129,12 @@ Three things come from the archives that the fit uses as well. `README.md` lists
 If the record has no state for an outlook, the archives give all of it, with the same delays as in the fit. The program
 prints for how many forecasts this was necessary. It also compares its odds with the announced ones and prints how far
 they are apart.
+
+### Damaged lines
+
+A record of several years can hold lines that were cut when the computer stopped. The program leaves out every line that it
+cannot read, and an entry of the catalogue without a readable name, number or time. It prints how many lines this concerned.
+If the service was started again and issued an outlook twice for the same time, the later one counts.
 
 ## Which outlook counts
 
@@ -234,7 +244,7 @@ The test gives the numbers for a decision about the service. It does not make th
 - the three parameter files, the rules of this page and the levels of the storms
 - the period and the recipe of the two comparison methods
 - the start on 1 January 2027 and the dates of the evaluation
-- the program `next_test.py`, except for errors; every such change must be described with its reason and with its effect
+- the program `next_test.jl`, except for errors; every such change must be described with its reason and with its effect
   on the numbers
 
 The service may use refitted weights from January 2027 on. They do not enter this test. The option `--parameters` of the
@@ -246,21 +256,38 @@ A new version of the model needs its own test with its own starting date.
 ## How to run the test
 
 Copy the folder `log` of the service first, and work with the copy. These commands compute the test at the beginning of
-2028. They start in the folder of these programs, with the variables of `README.md`.
+2028. They start in the root of the repository, and `README.md` explains the variable and the downloads.
 
+```sh
+export STORM_ODDS_HOME="$HOME/storm_odds_data"
+julia --project=. research/cme_storm_odds/odds.jl fetch 2028-01-01 --refresh
+julia --project=. research/cme_storm_odds/next_test.jl 2027-01-01 2028-01-01 LOG_FOLDER NEW_FOLDER
 ```
-python fetch.py --daily --until 2028-01-01
-python tables.py
-python next_test.py --service FOLDER --until 2028-01-01
-```
 
-`FOLDER` is the folder that contains `log`. The first command also completes the data of the fit, which the two
-comparison methods need.
+`LOG_FOLDER` is the copy. The program prints the results and writes them to `NEW_FOLDER`.
 
-The program was tried on two invented records. The first one was written by the functions of the service itself. It
-holds withdrawn and changed entries, a gap of 30 hours and an answer without the list of simulations. The second one
-comes from the program `rehearsal.py`, and `README.md` shows how to repeat it. It also holds the measured states. In
-both cases the computed odds agreed with the announced ones to the printed digits, except in the three windows of the
-outlook that had lost the list. There they differed by up to 1.0 percentage points. A third record was made with separate programs for October to December 2024.
-In 384 of its 390 windows the odds of the program agreed with those of the separate programs. In the other six windows one
-list was missing at the time of issue. Without the list of the analyses the announced odds were up to 18 points lower.
+| File | Content |
+|---|---|
+| `scores.csv` | storms, expected storms, their ratio and the skill of every method for each time of issue, with the intervals |
+| `differences.csv` | differences of the ranked skill between the versions, and between version 2.1 and the regression |
+| `replay.csv`, `controls.csv` | the odds of every window by the three versions and by the two simple methods |
+| `run.toml` | the period, and what the reader has to know about the record, such as the number of damaged lines |
+| `inputs.sha256`, `record.sha256`, `frozen.sha256` | checksums of all files that were read |
+
+## Changes since the registration
+
+**2 January 2027.** No window of the test had an outcome at this time, because SYM-H of January was not published yet.
+
+1. The Python program `next_test.py` was replaced by `next_test.jl`, because the whole package is now written in Julia. Both
+   programs were run on three made-up records. The first one covers June 2015 and holds 108 windows. The second one is a copy of
+   it with a gap of 30 hours, 47 damaged lines, a day without recorded states, an outlook that was issued twice, and a list of
+   simulations that could not be read when the month began. The third one covers June to November 2026. It holds 792 windows
+   and no measured states, so that the archives had to supply them. The two programs chose the same windows and counted the
+   same damaged lines. In the first two records the odds of all methods agreed to eight decimal places. In the third one they
+   differed by at most 0.002 percentage points. All printed scores and intervals were the same. Commit `e58aa95` of this
+   repository still holds the Python program.
+2. The two simple methods are now fixed numbers in `comparison.toml`. The first program would have computed them again at each
+   evaluation, from the files of that day. The sources correct old values from time to time, so the comparison could have
+   changed after the first results. The fixed numbers are those that the first program gave with the files of 24 December 2026.
+3. An outlook that is issued exactly when a window opens does not count as the one before the opening. The rules above said so
+   from the beginning, but the first program counted it. The two times would have to agree to the millisecond.

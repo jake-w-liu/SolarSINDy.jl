@@ -1,13 +1,15 @@
-# These files and digests belong to the published prospective comparison.
+# These files and digests belong to the registered test in NEXT_TEST.md.
 const FROZEN = Dict(
-    "1"   => "0e6c16c2a79f23a4534306de634d5240abfc64bbcea0f7b20e7b7a463b2c3c0e",
-    "2"   => "dfbd6cdb139281f2e97ec2b5022e32d157d22f5d6fb94f951a238df2d2336f7c",
-    "2.1" => "0f78c5bc388c307f210e19288149157f320c7278f9aa5a8d8cbb8d08f57a8a3c")
-function frozen(version)
-    path = joinpath(@__DIR__,"..","versions","model_version$version.toml")
-    bytes2hex(sha256(replace(read(path,String),"\r\n"=>"\n"))) == FROZEN[version] || error("altered frozen model $version")
+    "model_version1.toml"   => "0e6c16c2a79f23a4534306de634d5240abfc64bbcea0f7b20e7b7a463b2c3c0e",
+    "model_version2.toml"   => "dfbd6cdb139281f2e97ec2b5022e32d157d22f5d6fb94f951a238df2d2336f7c",
+    "model_version2.1.toml" => "0f78c5bc388c307f210e19288149157f320c7278f9aa5a8d8cbb8d08f57a8a3c",
+    "comparison.toml"       => "1fc399282414c984174deccca21b49a53c991731364cdfd21919c4d5a60388e5")
+function frozen_file(name)
+    path = joinpath(@__DIR__,"..","versions",name)
+    bytes2hex(sha256(replace(read(path,String),"\r\n"=>"\n"))) == FROZEN[name] || error("altered frozen file $name")
     path
 end
+frozen(version) = frozen_file("model_version$version.toml")
 function parameters(path,version="2.1")
     C.load_model(path)
     reference = TOML.parsefile(frozen(version))

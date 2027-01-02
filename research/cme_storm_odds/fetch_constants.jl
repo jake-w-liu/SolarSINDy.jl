@@ -1,8 +1,7 @@
 """
 Fetch the optional source lists for the one-time constants check.
 
-julia --project=research/storm_forecaster/native research/cme_storm_odds/fetch_constants.jl
-    --out NEW_DIRECTORY
+julia --project=. research/cme_storm_odds/fetch_constants.jl --out NEW_DIRECTORY
 
 This command makes network requests. The destination must be explicit and
 new. The other constants commands read local files only. Use --extra with

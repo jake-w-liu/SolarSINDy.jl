@@ -1,10 +1,9 @@
-using Test, Dates, JSON, TOML, NPZ, LinearAlgebra, Statistics, Random
+using Test, Dates, JSON, TOML, LinearAlgebra, Statistics, Random
 include("constants.jl")
 const K = OddsConstants
 const R = K.R
 const C = R.C
 include("reference_tests/constant_examples.jl")
-include("reference_tests/fixture_tables.jl")
 
 function check_reach(rows,coef)
     # Verify the score equations in standardized coordinates directly,
@@ -93,15 +92,14 @@ function sensitivity_tests()
             raw = invented_lists(joinpath(dir,"raw"))
             n = 900
             samples = invented_windows(Xoshiro(413),n)
-            tables = fixture_tables(joinpath(dir,"tables"),samples)
-            initial = K.inventory(raw,tables)
-            fit = K.main(["--raw",raw,"--archive",tables])
+            initial = K.inventory(raw;measurements=false)
+            fit = K.main(["--raw",raw];windows=samples)
             @test fit.results.n==3n && isfinite(fit.results.loss)
             @test length(fit.results.trials)==11
             @test all(r->isfinite(r.loss) && r.delta==r.loss-fit.results.loss,fit.results.trials)
             @test any(r->abs(r.delta)>1e-3,fit.results.trials)
             @test all(r->r.setting!=r.value,fit.results.trials)
-            @test K.inventory(raw,tables)==initial
+            @test K.inventory(raw;measurements=false)==initial
             w = first(w for w in samples.random if any(c->c.hit,w.clouds))
             a = TOML.parsefile(R.frozen("2.1"))["cme_arrival"]
             d = R.design(w,.25)
@@ -124,7 +122,7 @@ function sensitivity_tests()
             end
             @test_throws ErrorException K.main(["--raw"])
             @test_throws ErrorException K.main(["--raw",raw,"--raw",raw])
-            @test_throws "missing or linked input" K.check(raw;tables=joinpath(dir,"absent"))
+            @test_throws "missing or linked input" K.main(["--raw",raw])
         end
     end
 end

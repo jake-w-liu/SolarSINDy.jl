@@ -223,7 +223,6 @@ end
                       .55,.2,.05,.01,"","","","ok","","","",""))
         end
         row(0,"day 1",0,24)
-        @test_throws ErrorException R.outlooks(d)
         row(0,"day 2",24,48)
         row(0,"day 3",48,72)
         id = "2016-05-22T12:00:00-CME-001"
@@ -234,26 +233,34 @@ end
         offers,_ = R.outlooks(d)
         selected = R.select_windows(offers,t-1,t+160)
         @test [f.source.t-t for f in selected if f.kind==:realtime] == [0,24,35]
-        saved = read(path)
+        # A window of two hours, a first day that begins later, odds that
+        # rise with the depth and an unknown state of the catalogue
+        whole = read(path,String)
         row(0,id*"a",2,4)
-        @test_throws ErrorException R.outlooks(d)
-        write(path,saved)
         row(48,"day 1",49,73)
-        @test_throws ErrorException R.outlooks(d)
-        write(path,saved)
+        line = last(split(whole,'\n';keepempty=false))
+        write(path,read(path,String)*replace(line,"0.55"=>"0.1")*"\n"*replace(line,",ok,"=>",none,")*"\n")
+        offers,_,lost = R.outlooks(d)
+        @test lost.outlooks==4
+        again = R.select_windows(offers,t-1,t+160)
+        @test [(f.id,f.issue,f.window,f.source.t) for f in again]==[(f.id,f.issue,f.window,f.source.t) for f in selected]
+        # Lines in the file of another month do not count.
         mv(path,joinpath(d,"outlooks_2016-06.csv"))
-        @test_throws ErrorException R.outlooks(d)
+        offers,_,lost = R.outlooks(d)
+        @test isempty(offers) && lost.outlooks==length(split(whole,'\n';keepempty=false))+3
         cat = joinpath(d,"catalogue_2016-05.jsonl")
         a = (;asked=R.stamp(t),list="analyses",id="x",entry=Dict("associatedCMEID"=>id))
         gone = (;asked=R.stamp(t+1),list="analyses",id="x")
         save(xs...) = write(cat,join(R.JSON.json.(xs),'\n')*"\n")
-        save(a,a,gone)
-        @test length(R.changes(d)) == 3  # reset, entry, withdrawal
-        for bad in ((gone,a),(a,(;gone...,asked=a.asked)),((;a...,empty=true),),
-                    (a,(;asked=gone.asked,list="analyses",empty=true)))
-            save(bad...)
-            @test_throws ErrorException R.changes(d)
-        end
+        entry = (;a...,entry=Dict("associatedCMEID"=>id,"link"=>"a/1/b","versionId"=>1,"submissionTime"=>R.stamp(t),
+                                  "time21_5"=>R.stamp(t),"latitude"=>0.,"longitude"=>0.,"halfAngle"=>45.,"speed"=>700.))
+        save(entry,gone)
+        rows,lost,_ = R.changes(d)
+        @test [(x.reset,isnothing(x.entry)) for x in rows]==[(true,true),(false,false),(false,true)] && lost==0
+        # An entry without a link, a line without a name
+        save(a,entry,(;asked=a.asked,list="analyses"),gone)
+        again,lost,_ = R.changes(d)
+        @test length(again)==3 && lost==2
     end
 end
 
@@ -299,7 +306,8 @@ end
             end
         end
         R.logline(state,R.STATE_FIELDS,(R.stamp(t),"model",-40,5,500,4,-.3,6,""))
-        offers,states = R.outlooks(d)
+        offers,states,lost = R.outlooks(d)
+        @test lost==(;outlooks=0,states=0)
         @test length(offers)==4
         @test states[t].dst==40. && states[t].electric==2. && isnan(states[t].storm_share)
         selected = R.select_windows(offers,t,t+160)
@@ -319,16 +327,18 @@ end
              ace=(bz=R.Series(t-15,1,zeros(240)),bt=R.Series(t-15,1,fill(5.,240)),
                   speed=R.Series(t-15,1,fill(400.,240)),ions=R.Series(t-15,1,ones(240))),
              symh=R.Series(t,60,fill(-43.,60*200)))
-        w,down = R.replay_inputs(selected,states,R.changes(d),m)
+        w,down = R.replay_inputs(selected,states,first(R.changes(d)),m)
         @test length(w[1].clouds)==1 && w[1].clouds[1].own
         @test isempty(w[2].clouds)
         @test w[1].state.storm_share==0. && w[1].state.dst==40.
         @test w[2].state.dst==12.
         @test all(x->x.depth==43.,w)
         @test !any(down)
+        # The service was started again and issued the same outlook once more.
         R.logline(path,R.LOG_FIELDS,(R.stamp(t),"day 1",R.stamp(t),R.stamp(t+24),
                                       .4,.2,.05,.01,"","","","ok","","","",""))
-        @test_throws ErrorException R.outlooks(d)
+        offers,_ = R.outlooks(d)
+        @test offers[1].windows["day 1"].probabilities==(.4,.2,.05,.01) && count(==("day 1"),offers[1].names)==1
         write(path,"unexpected,header\n")
         @test_throws ErrorException R.outlooks(d)
     end
