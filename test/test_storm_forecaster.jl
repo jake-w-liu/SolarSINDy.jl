@@ -29,6 +29,7 @@ function still_open(folder)
 end
 content(x) = x
 content(x::Vector{SF.ErrorDistribution}) = [(d.scores, d.values, d.tail) for d in x]
+content(x::SF.ControlledCrossing) = ntuple(k -> getfield(x, k), fieldcount(SF.ControlledCrossing))
 same(a, b) = all(k -> isequal(content(getfield(a, k)), content(getfield(b, k))), fieldnames(SF.StormForecast))
 
 "The text file of a wind spread."
