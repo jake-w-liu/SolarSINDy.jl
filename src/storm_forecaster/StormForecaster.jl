@@ -27,7 +27,6 @@ include("core_runs.jl")
 include("zero_level.jl")
 include("second_equation.jl")
 include("issue_state.jl")
-include("outage_speed.jl")
 include("trees.jl")
 include("distribution.jl")
 include("station_model.jl")
@@ -52,15 +51,6 @@ if Base.generating_output()
     precompile(load_storm_model, (String,))
     precompile(load_station_model, (String,))
     precompile(load_ground_model, (String,))
-    # A speed-only call can be the first request during a plasma outage.
-    # Compile it independently of the fitted Dst model.
-    precompile(forecast_outage_speed, (StormHistory, Int))
-    for options in (NamedTuple{(:known,),Tuple{KnownUntil}},
-                    NamedTuple{(:known,:window),Tuple{KnownUntil,WindWindow}},
-                    NamedTuple{(:known,:extended_memory),Tuple{KnownUntil,Bool}},
-                    NamedTuple{(:known,:window,:extended_memory),Tuple{KnownUntil,WindWindow,Bool}})
-        precompile(Core.kwcall, (options, typeof(forecast_outage_speed), StormHistory, Int))
-    end
     precompile(forecast_if_current, (StormModel, StormHistory, Int))
     for options in (NamedTuple{(:known,),Tuple{KnownUntil}},
                     NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}},
@@ -79,8 +69,7 @@ if Base.generating_output()
 end
 
 export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast, DriverForecast
-export forecast_if_current, forecast_outage_speed
-export OutageWindModel, load_outage_wind_model
+export forecast_if_current
 export StationModel, load_station_model, GroundModel, load_ground_model
 export load_storm_model, equation_only_model, forecast, STORM_LEVELS_NT, RangeControl, range_widths, learn!
 

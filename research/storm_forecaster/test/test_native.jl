@@ -1,8 +1,6 @@
 using Test, Random, Dates, Libdl
 include(joinpath(@__DIR__,"..","storm.jl"))
 const R = StormResearch
-include("check_outage_speed.jl")
-include("test_outage_wind_fit.jl")
 
 @testset "Wind gap training and replay options" begin
     mktempdir() do dir
@@ -53,26 +51,6 @@ end
         @test R.calibration_score(p) === z
     end
     @test R.calibration_score(.317) == R.normal_z(.317)
-end
-
-@testset "Wind-speed replay is paired and visible only through the cutoff" begin
-    S = R.SF
-    n = 100*288
-    origin = DateTime(1995)
-    h = S.StormHistory(origin,fill(1.,n),fill(-2.,n),fill(5.,n),fill(6.,n),
-        fill(400.,n),fill(5.,n),fill(1e5,n),fill(1.,n),fill(NaN,n),0,fill(NaN,n÷12))
-    a,b = origin+Day(30),origin+Day(82)
-    firstbin = 30*288
-    h.v[firstbin+1:firstbin+4] .= NaN
-    h.b[firstbin+144-12:firstbin+144] .= NaN
-    d = OutageSpeedCheck.paired(h,a,b,48)
-    @test length(d.issues)==103
-    @test d.incomplete == d.missing_field == 1
-    stats = OutageSpeedCheck.compare(d)
-    @test stats.paired == 103 && stats.blocks == 3
-    @test stats.revised < stats.baseline && all(<(0),stats.by_lead)
-    @test stats == OutageSpeedCheck.compare(d)
-    @test_throws ErrorException OutageSpeedCheck.paired(h,a,DateTime(2020),48)
 end
 
 @testset "Persistence uses ten days ending at issue and respects the receipt cutoff" begin

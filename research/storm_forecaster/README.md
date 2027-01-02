@@ -962,11 +962,10 @@ julia --startup-file=no --project="$F/../.." "$F/test/latency.jl" MODEL_FOLDER
 ```
 
 The check loads the package and the model, prepares a 40-day synthetic
-history and times the first Dst forecast before any warm-up call. It reuses
-the wind history and workspace. It also times the wind-speed estimate with
-48 hours of plasma missing and with extended memory just past five days.
-It reports model loading separately, checks 100 more calls against each
-first result and fails if any forecast takes a second or more.
+history and times the first forecast before any warm-up call. It reuses
+the wind history and workspace. It reports model loading separately, checks
+100 more calls against the first result and fails if any forecast takes a
+second or more.
 The offline `verify` command checks agreement
 on stored issues and reports mean timing after warm-up.
 
@@ -1636,113 +1635,6 @@ C4 compares the Brier scores for the stored probabilities. C5 compares
 interval scores before rounding. Close comparisons use exact sums for
 these two scores. The full-hour report prints only after all seven leads
 and the onset comparisons have been evaluated.
-
-### Solar-wind speed during a long plasma outage
-
-Run the comparison on the existing archive and real-time wind stores.
-
-```sh
-julia --startup-file=no --project="$F/native" "$F/test/check_outage_speed.jl"
-```
-
-At 00 and 12 UTC, hide the last 48, 96 or 168 hours of plasma. Compare
-`forecast_outage_speed` with holding its current half-hour speed estimate
-fixed. Both estimates use the same magnetic field. Require at least nine
-observations per target hour and pair all seven hours. The report counts
-issues without adequate magnetic data separately from incomplete targets.
-The 95% intervals resample paired 35-day blocks 10,000 times.
-
-Development RMSE in km/s for 2014–2019 is pooled across the seven leads.
-Each delay uses 4,188 issues as received and 3,154 in the archive.
-
-| Missing plasma | Held estimate, received | Rotation blend, received | Held estimate, archive | Rotation blend, archive |
-|---|---:|---:|---:|---:|
-| 48 h | 73.06 | 68.36 | 73.94 | 69.27 |
-| 96 h | 81.60 | 74.35 | 83.40 | 76.25 |
-| 168 h | 85.75 | 77.42 | 87.14 | 78.96 |
-
-The blend reduced speed error at each lead in each view, including
-the earlier comparisons through 2013. It preserves the original 600 km/s
-class and therefore cannot recover missed crossings. Feeding a speed
-adjustment into the Dst model gave mixed results. This comparison is
-separate from the strict Dst outage check.
-
-To compare `extended_memory=true` against the default rotation estimate,
-add `--extended-memory` to the command. The delays are 7,205 minutes
-(the first sample past the five-day cutoff), 144, 168 and 216 hours.
-For this comparison the report gives all delays in minutes and uses
-the default rotation estimate as its baseline. The extension keeps the
-older speed and field history with weight (240 − age in hours) / 120
-between days five and ten. It retains the default for an hourly field
-of at least 15 nT or a change in the 600 km/s classification.
-
-For seven days without plasma, pooled RMSE in 2014–2019 fell from
-77.42 to 75.87 km/s as received and from 78.96 to 78.22 km/s in the
-archive. The respective 95% intervals for the changes were
-[−3.42, 0.30] and [−2.65, 1.17] km/s. Both include zero. The option
-remains experimental and has no effect on Dst.
-
-### Magnetic estimates during a plasma outage
-
-Use the Julia trainer on the virtual L1 archive. Select a new output
-directory. The fit needs the wind store alone. For the comparison,
-set `STORM_REALTIME_STORE` to the received wind store and `MEASURED` to
-the archive built on the spacecraft clock.
-
-```sh
-export STORM_ARCHIVE_AXIS=virtual_l1
-export STORM_ARCHIVE_STORE="$STORM_HOME/archive"
-fit="$STORM_HOME/outage-model"
-julia --startup-file=no --project="$F/native" "$F/test/fit_outage_wind.jl" "$fit"
-for model in rolling "$fit/outage_wind.txt"
-do
-  julia --startup-file=no --project="$F/native" "$F/test/check_outage_wind.jl" "$model" virtual_l1 "$STORM_ARCHIVE_STORE"
-  julia --startup-file=no --project="$F/native" "$F/test/check_outage_wind.jl" "$model" measured "$MEASURED"
-  julia --startup-file=no --project="$F/native" "$F/test/check_outage_wind.jl" "$model" received "$STORM_REALTIME_STORE"
-done
-```
-
-The rolling comparison refits every three years from 1998 through 2013.
-The frozen fit uses starts every six hours from February 1995. Its last
-target precedes 1 January 2014 by more than 176 hours. For each start
-the trainer hides 48, 96 or 168 hours of plasma. The field profile
-requires the latest vector, at least four valid vectors in each of the
-two most recent half hours and 54 in six hours. For total field strength
-`B` and unit direction `b`, magnitude variation is
-`Var(B)/mean(B)^2` and direction variation is `1 - norm(mean(b))^2`.
-These distinguish a turn at fixed strength from compression along a
-fixed direction.
-
-For speed, the seven residuals relative to rotation are projected on
-`1` and `j-4`, where `j` is the forecast hour. Divide their sum by seven
-and their inner product with `j-4` by 28. Fit the two coefficients by
-ridge regression on 59 features, including the intercept. Only baselines
-below 600 km/s and fields below 15 nT enter that fit. Both limits are
-also enforced at issue. Pressure uses the first 21 features, a separate
-fit at each lead and a half weight on 2 nPa. Scores retain 2 nPa on
-every paired hour without a pressure estimate. The supported rows
-are reported separately. No replacement value enters the Dst forecast.
-
-For 2014–2019, each comparison used the same complete seven-hour
-observations at 00 and 12 UTC. Of 4,382 requested starts on the received
-clock, 4,337 had usable field coverage, 4,188 paired for speed and 4,158
-for pressure. The following are development results. The comparisons
-informed method development, including the checks on rapid field rises.
-
-| Plasma gap | Rotation RMSE (km/s) | Adjusted RMSE (km/s) | 95% interval for change (km/s) | Pressure RMSE (nPa) |
-|---|---:|---:|---:|---:|
-| 48 h | 68.36 | 60.97 | [−8.56, −6.19] | 1.183 |
-| 96 h | 74.35 | 65.68 | [−9.97, −7.36] | 1.177 |
-| 168 h | 77.42 | 68.56 | [−10.62, −7.06] | 1.176 |
-
-The 2 nPa reference scored 1.273 nPa. The intervals use 10,000 paired
-resamples of 27-day blocks. The script also gives 35-day intervals,
-per-hour scores, counts of worse forecasts and results by regime.
-Some small fast-wind groups lost pressure accuracy at individual leads.
-In the 218 cases with a rise of at least 50% between adjacent 15-minute
-means, the 48-hour speed change was −1.22 km/s with interval
-[−4.89, 2.47]. The speed correction preserves the 600 km/s classification.
-The model stays optional.
 
 ### Check outage performance
 
