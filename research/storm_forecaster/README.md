@@ -677,69 +677,6 @@ scale can keep a forecast current. Plasma alone cannot. These counts show
 when the service would withhold a forecast. They do not remove cases or
 change the result of any comparison.
 
-### Rank possible storm onsets
-
-`StormForecaster.forecast_with_onset_priority(model, history, issue)` is experimental.
-A usable issue must fall on or after 1 January 2014 UTC. The function takes
-the same keywords as `forecast_if_current` and also withholds stale forecasts.
-Otherwise `result.forecast` is the ordinary
-forecast. The separate `result.priority` matrix has two rows (−50 and −100 nT)
-and seven hourly columns. Compare scores within one row and lead. No cutoff
-or alert is applied. Use `result.forecast.odds` for probabilities.
-
-A C3 onset follows twelve consecutive hourly readings above its threshold.
-For any onset one to seven hours ahead, those twelve hours include the last
-six completed hours. A recent low estimate therefore reduces the priority
-of a repeat. The calculation uses the forecast's own input vector, including
-the estimated current hour and the six-hour minimum. A low estimate counts
-fully at two reported standard errors below the threshold and proportionally
-in between. At zero reported error, equality counts as low. If both index
-sources are over ten minutes old or the error is unknown, retain the original
-hourly values.
-
-Let `s` be the weighted evidence of a repeat, seven eighths from the current
-hour and one eighth from the six-hour minimum. For hourly probability `p` the score is
-`p / (1 + s * (1 - p))`. Raise the −50 score to the −100 score if needed
-to preserve severity order. The weights were chosen on held-fold forecasts
-from 1995–2013 (received wind from 2001), comparing lead time and low-hour
-hits on 1995–2008, 2009–2011 and 2012–2013. The folds share training years and a pooled interval calibration.
-The [DstNow parameter file](../../deploy/dst_now/dstnow_parameters.txt)
-records a 2012–2019 fit for the upstream station estimates. The received
-replay therefore overlaps this fit even when the input cutoffs are causal.
-Treat 2014–2019 as development data.
-
-```sh
-for view in 0 1; do
-    julia --project="$F/native" "$F/storm.jl" onset-priority norm 2014 2019 "$view" default BASELINE_ROOT
-    julia --project="$F/native" "$F/test/check_onset_priority.jl" norm "$view"
-done
-```
-
-The first command prints the original C3 check, the experimental comparison
-and counts for every reference. `eligible` scores hours when the observed
-starting index exceeded the threshold. `all` includes hours already at or below
-it. `repeats` counts hits from those already low starts. `lead_hours` sums the
-earliest warnings over all qualifying onsets, with zero for each miss.
-The matched cutoffs use evaluation outcomes and serve as retrospective benchmarks.
-Neither this command nor the ranking changes `full` or `assess`.
-
-The second command prints one JSON record per forward comparison. It fixes
-cutoffs using only the earlier folds. For each lead it matches the historical
-false-alarm count for one of the five physical and persistence controls or the count
-at a fixed probability of 5, 10, 20, 30 or 50 percent. It also tests 90 and
-80 percent of each earlier budget. With `guard=true` both rankings require
-a fresh estimate above the threshold, using only issue-time data.
-`all_false` and `all_hits` retain all issue hours even for `eligible` comparisons.
-Outages have no continuous hourly history for measuring lead time, so their
-records report counts only. Earlier warnings can cost repeat detections or
-increase false alarms after transfer. All operating points are experimental.
-
-For example, compare `priority` with `original` on `2014-2019` for `all`,
-`guard=false`, `budget=100` and the five reference controls. The total lead
-time increased in all 20 comparisons across the two views and thresholds.
-The false-alarm count also increased in 14. The matched benchmark alone
-cannot establish performance at fixed cutoffs.
-
 ### Test quiet-period feedback
 
 Use a chronological development split in `default` or `recovery` mode.

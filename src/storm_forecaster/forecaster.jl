@@ -575,19 +575,10 @@ Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer;
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                   ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
                   ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
-    return first(forecast_and_level(m,h,issue;known,widths,wind_run,workspace,plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,dst_offset,ground_decline,short_decline,estimated_dst,quiet))
-end
-
-# Return the level used to build level_minus_dst, before the display
-# cap. Both entry points use a single preparation and forecast.
-function forecast_and_level(m::StormModel,h::StormHistory,issue::Integer;
-                            known::KnownUntil=known_at(issue),widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
-                            wind_run::WindRun=WindRun(m.equation,h),workspace::Workspace=Workspace(),kwargs...)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known; fitted_inputs=!isempty(m.corrections))
     predict_wind!(workspace, m, s)
-    f = complete_forecast(m,h,wind_run,s,widths,workspace;kwargs...)
-    return f,s.level
+    return complete_forecast(m,h,wind_run,s,widths,workspace;plasma_recovery,
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,dst_offset,ground_decline,short_decline,estimated_dst,quiet)
 end
 
 const CURRENT_LIMIT_MINUTES = 6 * 60

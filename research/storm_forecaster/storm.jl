@@ -21,7 +21,6 @@ include("native/replay.jl")
 include("native/outage_clocks.jl")
 include("native/outage_warnings.jl")
 include("native/full_hours.jl")
-include("native/onset_priority.jl")
 include("native/blocks.jl")
 include("native/sensitivity.jl")
 include("native/watches.jl")
@@ -67,7 +66,7 @@ function score_path(options,stage,flag,label,expected)
     i = findfirst(==(flag),options)
     isnothing(i) && return nothing,options
     count(==(flag),options)==1 || error("duplicate $flag")
-    stage in ("onset-priority","watches") && error("use $label for forecast scores")
+    stage=="watches" && error("use $label for forecast scores")
     i<length(options) && !startswith(options[i+1],"--") && !isempty(strip(options[i+1])) ||
         error("provide $expected")
     return abspath(options[i+1]),vcat(options[1:i-1],options[i+2:end])
@@ -79,7 +78,7 @@ wind_gap_option(options,stage) =
 function score_flag(options,stage,flag,label)
     flag in options || return false,options
     count(==(flag),options)==1 || error("duplicate $flag")
-    stage in ("onset-priority","watches") && error("use $label for forecast scores")
+    stage=="watches" && error("use $label for forecast scores")
     return true,filter(!=(flag),options)
 end
 
@@ -117,13 +116,12 @@ function cli(args)
         outage = outage_check(d).passed
         full = full_check(d,abspath(args[3])).passed
         return outage && full
-    elseif length(args)>=6 && args[1] in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess","watches","onset-priority")
+    elseif length(args)>=6 && args[1] in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess","watches")
         stage = args[1]
         outages_only = stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all")
         n = outages_only || stage=="watches" ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
-            error("provide the baseline CSV root for full, assess or onset-priority")
-        stage=="onset-priority" && priority_period(parse(Int,args[3]),parse(Int,args[4]),Symbol(args[6]))
+            error("provide the baseline CSV root for full or assess")
         wind_gap,options = wind_gap_option(args[n+1:end],stage)
         silence_model,options = score_path(options,stage,"--silence-alignment","silence alignment","a storm model directory")
         delay_consensus,options = score_flag(options,stage,"--delay-consensus","delay consensus")
@@ -152,10 +150,6 @@ function cli(args)
         plasma_relaxation && println("Plasma relaxation enabled")
         plasma_partition && println("Seventh-hour plasma partition enabled")
         isnothing(station_model) || println("Station model ",station_model.checksum)
-        if stage=="onset-priority"
-            priority_report(d,abspath(args[7]))
-            return true
-        end
         if stage=="watches"
             watch_rates(d)
             return true
@@ -179,7 +173,6 @@ function cli(args)
             storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
-            storm.jl onset-priority NAME FIRST_YEAR LAST_YEAR VIEW default|recovery BASELINE_ROOT [replay options]
             storm.jl outage-clocks|outage-clocks-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
             storm.jl outage-watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl outage-warnings NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]

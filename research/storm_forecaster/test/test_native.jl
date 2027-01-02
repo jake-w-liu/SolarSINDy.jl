@@ -3,7 +3,6 @@ include(joinpath(@__DIR__,"..","storm.jl"))
 const R = StormResearch
 include("check_outage_speed.jl")
 include("test_outage_wind_fit.jl")
-include("test_onset_priority.jl")
 
 @testset "Wind gap training and replay options" begin
     mktempdir() do dir
@@ -15,9 +14,7 @@ include("test_onset_priority.jl")
                      ["--wind-gap","a","--wind-gap","b"])
             @test_throws ErrorException R.wind_gap_option(args,"assess")
         end
-        for stage in ("onset-priority","watches")
-            @test_throws ErrorException R.wind_gap_option(["--wind-gap",path],stage)
-        end
+        @test_throws ErrorException R.wind_gap_option(["--wind-gap",path],"watches")
         for mode in setdiff(collect(R.MODES),[:default,:recovery])
             @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;wind_gap=path)
         end
@@ -917,7 +914,6 @@ end
     flag = "--delay-consensus"
     @test_throws "duplicate --delay-consensus" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
 
     n = 40*288
     t = 39*1440+15
@@ -960,7 +956,6 @@ end
     end
     @test_throws "duplicate --silence-alignment" R.cli(["outages";absent;flag;"m";flag;"m"])
     @test_throws "forecast scores" R.cli(["watches";absent;flag;"m"])
-    @test_throws "forecast scores" R.cli(["onset-priority";absent;"no_file";flag;"m"])
     for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
         opts = ["--index-gap",flag,"model folder","--wind-gap","gap","--delay-consensus"]
         wind, rest = R.wind_gap_option(opts,stage)
@@ -983,7 +978,6 @@ end
     flag = "--dst-offset"
     @test_throws "duplicate --dst-offset" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
     for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
         opts = ["--dst-lag",flag,"--index-gap","--delay-consensus"]
         selected,rest = R.score_flag(opts,stage,flag,"Dst offset correction")
@@ -1009,7 +1003,6 @@ end
     flag = "--ground-decline"
     @test_throws "duplicate --ground-decline" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
     for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
         opts = ["--dst-offset",flag,"--dst-lag","--index-gap"]
         active,rest = R.score_flag(opts,stage,flag,"ground decline")
@@ -1033,7 +1026,6 @@ end
     flag = "--short-decline"
     @test_throws "duplicate --short-decline" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
     for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
         opts = ["--ground-decline",flag,"--dst-lag"]
         active,rest = R.score_flag(opts,stage,flag,"short decline")
@@ -1056,7 +1048,6 @@ end
     flag = "--index-trend"
     @test_throws "duplicate --index-trend" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
     for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
         opts = ["--plasma-injection",flag,"--index-gap","--delay-consensus"]
         active,rest = R.score_flag(opts,stage,flag,"index trend")
@@ -1092,7 +1083,6 @@ end
     flag = "--plasma-injection"
     @test_throws "duplicate --plasma-injection" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    @test_throws "forecast scores" R.cli(["onset-priority";bad;"no_file";flag])
 
     options = ["--station","station.txt",flag,"--quiet-bias","--delay-consensus"]
     active,rest = R.score_flag(options,"outages",flag,"plasma injection")

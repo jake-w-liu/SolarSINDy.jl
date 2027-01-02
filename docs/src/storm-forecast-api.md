@@ -19,7 +19,6 @@ SolarSINDy.StormForecaster.load_ground_model
 SolarSINDy.StormForecaster.equation_only_model
 SolarSINDy.StormForecaster.forecast
 SolarSINDy.StormForecaster.forecast_if_current
-SolarSINDy.StormForecaster.forecast_with_onset_priority
 SolarSINDy.StormForecaster.forecast_outage_speed
 SolarSINDy.StormForecaster.OutageWindModel
 SolarSINDy.StormForecaster.load_outage_wind_model

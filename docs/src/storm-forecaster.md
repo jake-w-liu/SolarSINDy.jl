@@ -269,21 +269,6 @@ warning naming the absent files and uses only the built-in equations. Check `f.i
 complete folder and reload to resume trained forecasts. A malformed checksum list or a checksum
 mismatch in a present file still stops loading.
 
-### Ranking possible onsets
-
-A storm already in progress can keep the probability of a low Dst high
-for several hours. To rank new onsets separately, use the experimental
-`result = S.forecast_with_onset_priority(model, h, t; known=k)` for issues
-from 1 January 2014 UTC. The same freshness checks apply as for
-`forecast_if_current`. A stale issue returns `nothing`.
-
-Use `result.forecast` for probabilities, intervals and watches. The separate
-`result.priority` matrix ranks forecasts at each fixed threshold and lead.
-Rows correspond to −50 and −100 nT and columns to hours one through seven.
-Recent low values reduce the score because a new onset requires 12 preceding
-hours above the threshold. A score has no probability interpretation. This
-function sets no alert threshold and sends no alerts.
-
 ### Sixth hour without a minute index
 
 To test the fitted Dst forecast when the minute index is missing, pass
