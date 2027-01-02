@@ -35,12 +35,6 @@ include("plasma_relaxation.jl")
 include("plasma_partition.jl")
 include("crossing.jl")
 include("wind_gap.jl")
-include("delay_consensus.jl")
-include("plasma_injection.jl")
-include("index_trend.jl")
-include("silence_alignment.jl")
-include("dst_offset.jl")
-include("ground_decline.jl")
 include("forecaster.jl")
 include("range_control.jl")
 
@@ -52,8 +46,7 @@ if Base.generating_output()
     precompile(load_ground_model, (String,))
     precompile(forecast_if_current, (StormModel, StormHistory, Int))
     for options in (NamedTuple{(:known,),Tuple{KnownUntil}},
-                    NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}},
-                    NamedTuple{(:known,:wind_run,:workspace,:index_gap),Tuple{KnownUntil,WindRun,Workspace,Bool}})
+                    NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}})
         precompile(Core.kwcall, (options, typeof(forecast_if_current), StormModel, StormHistory, Int))
     end
     let args = (typeof(forecast), StormModel, StormHistory, Int)

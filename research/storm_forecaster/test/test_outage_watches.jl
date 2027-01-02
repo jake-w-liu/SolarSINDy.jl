@@ -88,6 +88,4 @@ end
     @test !bad.passed && bad.original.small_lost==4
     @test_throws "misaligned" R.outage_watches(merge(d,(;error_sd=zeros(n-1)));io=devnull)
     @test_throws "default or recovery" R.outage_watches(merge(d,(;mode=:trial));io=devnull)
-    @test_throws "duplicate --dst-offset" R.cli(["outage-watches","absent","2014","2019","0",
-                                                   "recovery","--dst-offset","--dst-offset"])
 end

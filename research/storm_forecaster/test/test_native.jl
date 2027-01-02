@@ -790,7 +790,7 @@ end
         g = R.SF.GroundModel(DateTime(2014),n,ones(26),m)
         @test R.write_ground(g,file)==file
         @test R.SF.load_ground_model(file)==g
-        @test R.replay_options(["--ground",file,"--plasma-relaxation"])==(nothing,true,false,false,g,false,false)
+        @test R.replay_options(["--ground",file,"--plasma-relaxation"])==(nothing,true,false,false,g,false)
         content = readlines(file)
         @test first(content)=="DstGround2"
         @test_throws "plasma relaxation" R.replay("absent",2014,2019,0,:default;ground_model=g)
@@ -860,8 +860,8 @@ end
         @test R.write_ground(m,file)==file
         @test R.SF.load_ground_model(file)==m
         @test_throws ErrorException R.write_ground(m,file)
-        @test R.replay_options(["--ground",file])==(nothing,false,false,false,m,false,false)
-        @test R.replay_options(["--dst-lag","--ground",file,"--station-response"])==(nothing,false,true,true,m,false,false)
+        @test R.replay_options(["--ground",file])==(nothing,false,false,false,m,false)
+        @test R.replay_options(["--dst-lag","--ground",file,"--station-response"])==(nothing,false,true,true,m,false)
         @test_throws ErrorException R.replay_options(["--ground"])
         @test_throws ErrorException R.replay_options(["--ground",file,"--ground",file])
         withenv("STORM_ALLOW_POST2019"=>"1") do
@@ -877,214 +877,6 @@ end
             @test_throws ArgumentError R.SF.load_ground_model(file)
         end
     end
-end
-
-@testset "Delayed wind chronology and reference trajectories" begin
-    S = R.SF
-    for mode in setdiff(collect(R.MODES),[:default,:recovery])
-        @test_throws "default or recovery" R.replay("absent",2014,2019,0,mode;delay_consensus=true)
-    end
-    @test_throws "before 2014" R.replay("absent",2013,2019,0,:default;delay_consensus=true)
-    withenv("STORM_ALLOW_POST2019"=>"1") do
-        @test_throws "sealed" R.replay("absent",2014,2019,1,:recovery;delay_consensus=true)
-    end
-    bad = ["absent","2014","2019","0","default"]
-    flag = "--delay-consensus"
-    @test_throws "duplicate --delay-consensus" R.cli(["outages";bad;flag;flag])
-    @test_throws "forecast scores" R.cli(["watches";bad;flag])
-
-    n = 40*288
-    t = 39*1440+15
-    h = S.StormHistory(DateTime(2015), fill(1.,n),fill(-2.,n),
-        [8sin(i/10) for i in 1:n],fill(10.,n),fill(400.,n),fill(5.,n),fill(1e5,n),
-        [2+sin(i/8) for i in 1:n],[sin(i/10)-78 for i in 1:n],0,fill(-75.,n÷12))
-    ws = S.Workspace()
-    ref = S.WindRun(S.DEFAULT_EQUATION,h)
-    out,last = zeros(Float32,7,4,1),zeros(Float32,1)
-    drivers = Float32[3,1,0,4,5,1,0]
-    _,names = S.input_name_lists()
-    columns = map(k->only(findall(==(k),names)),S.DELAY_CHANGES)
-    for age in (15,65,120,125,300,900,1200,2880)
-        limits = S.known_at(t;wind_delay=age)
-        s = S.prepare!(ws,h,S.DEFAULT_EQUATION,ref,t,limits)
-        R.reference_row!(out,last,1,S.Workspace(),h,S.DEFAULT_EQUATION,ref,t,limits,
-                         reshape(drivers,:,1))
-        @test S.delayed_wind(t,limits,S.elapsed_minutes(t,s.known),s.level,s.known.level_error)
-        @test last[1]==Float32(s.level)
-        @test S.delay_trajectories(ws.window,s.now,s.level,drivers)==out[1:3,:,1]
-        o = S.naming_writer()
-        S.index_inputs!(o,h,s.storm,s.level,S.zero_at(s.zero,s.issue),s.issue,s.known)
-        @test S.delay_changes(h,s)==map(j->o.values[j],columns)
-    end
-end
-
-@testset "Receipt alignment requires the matching model on a sealed replay" begin
-    flags = (;silence_model="missing-model")
-    for mode in setdiff(collect(R.MODES),[:default,:recovery])
-        @test_throws "default or recovery" R.replay("absent",2014,2019,0,mode;flags...)
-    end
-    @test_throws "before 2014" R.replay("absent",2013,2019,1,:recovery;flags...)
-    withenv("STORM_ALLOW_POST2019"=>"1") do
-        @test_throws "sealed" R.replay("absent",2014,2019,0,:default;flags...)
-    end
-    flag = "--silence-alignment"
-    absent = ["absent","2014","2019","0","default"]
-    for suffix in (String[],[""],["   "],["--index-gap"])
-        @test_throws "model directory" R.cli(["outages";absent;flag;suffix])
-    end
-    @test_throws "duplicate --silence-alignment" R.cli(["outages";absent;flag;"m";flag;"m"])
-    @test_throws "forecast scores" R.cli(["watches";absent;flag;"m"])
-    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
-        opts = ["--index-gap",flag,"model folder","--wind-gap","gap","--delay-consensus"]
-        wind, rest = R.wind_gap_option(opts,stage)
-        model, rest = R.score_path(rest,stage,flag,"silence alignment","a storm model directory")
-        @test model==abspath("model folder") && wind==abspath("gap")
-        @test rest==["--index-gap","--delay-consensus"]
-        @test R.score_path(rest,stage,flag,"silence alignment","a storm model directory")== (nothing,rest)
-    end
-end
-
-@testset "Delayed Dst point correction remains a development option" begin
-    for mode in setdiff(collect(R.MODES),[:default,:recovery])
-        @test_throws "default or recovery" R.replay("absent",2014,2019,0,mode;dst_offset=true)
-    end
-    @test_throws "before 2014" R.replay("absent",2013,2019,0,:default;dst_offset=true)
-    withenv("STORM_ALLOW_POST2019"=>"1") do
-        @test_throws "sealed" R.replay("absent",2014,2019,1,:recovery;dst_offset=true)
-    end
-    bad = ["absent","2014","2019","0","default"]
-    flag = "--dst-offset"
-    @test_throws "duplicate --dst-offset" R.cli(["outages";bad;flag;flag])
-    @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
-        opts = ["--dst-lag",flag,"--index-gap","--delay-consensus"]
-        selected,rest = R.score_flag(opts,stage,flag,"Dst offset correction")
-        @test selected && rest==["--dst-lag","--index-gap","--delay-consensus"]
-    end
-    @test R.StormTrial.ADAPTIVE_INPUTS[4]=="offset"
-    @test R.StormTrial.ADAPTIVE_INPUTS[5]=="mean_offset"
-    estimates = fill(-70.,8,2)
-    @test R.SF.dst_offset_point!(@view(estimates[:,1]),-70.,(5,5,5,180),0.,1.,6.,-2.)
-    @test estimates[:,1]==[fill(-72.,3);fill(-70.,4);-72.]
-    @test all(==(-70.),estimates[:,2])
-end
-
-@testset "Falling ground trend in chronological outage replays" begin
-    for mode in setdiff(collect(R.MODES),[:default,:recovery])
-        @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;ground_decline=true)
-    end
-    @test_throws "before 2014" R.replay("absent",2013,2019,0,:default;ground_decline=true)
-    withenv("STORM_ALLOW_POST2019"=>"1") do
-        @test_throws "sealed" R.replay("absent",2014,2019,1,:recovery;ground_decline=true)
-    end
-    bad = ["absent","2014","2019","0","default"]
-    flag = "--ground-decline"
-    @test_throws "duplicate --ground-decline" R.cli(["outages";bad;flag;flag])
-    @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
-        opts = ["--dst-offset",flag,"--dst-lag","--index-gap"]
-        active,rest = R.score_flag(opts,stage,flag,"ground decline")
-        @test active && rest==["--dst-offset","--dst-lag","--index-gap"]
-    end
-    buffer = fill(-60.,8,2)
-    @test R.SF.ground_decline_point!(@view(buffer[:,1]),-58.,(-3f0,-6f0,-12f0,-8f0,0f0))
-    @test all(buffer[1:3,1].< -60.) && buffer[8,1]==buffer[1,1]
-    @test all(==(-60.),buffer[:,2])
-end
-
-@testset "Short decline in chronological outage replays" begin
-    for mode in setdiff(collect(R.MODES),[:default,:recovery])
-        @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;short_decline=true)
-    end
-    @test_throws "before 2014" R.replay("absent",2013,2019,1,:default;short_decline=true)
-    withenv("STORM_ALLOW_POST2019"=>"1") do
-        @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:recovery;short_decline=true)
-    end
-    bad = ["absent","2014","2019","0","default"]
-    flag = "--short-decline"
-    @test_throws "duplicate --short-decline" R.cli(["outages";bad;flag;flag])
-    @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
-        opts = ["--ground-decline",flag,"--dst-lag"]
-        active,rest = R.score_flag(opts,stage,flag,"short decline")
-        @test active && rest==["--ground-decline","--dst-lag"]
-    end
-end
-
-@testset "Missing minute index and trend timing" begin
-    S = R.SF
-    flags = (;index_gap=true,index_trend=true)
-    for mode in setdiff(collect(R.MODES),[:default,:recovery])
-        @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;flags...)
-    end
-    @test_throws "before 2014" R.replay("absent",2013,2019,0,:default;flags...)
-    @test_throws "minute-index correction" R.replay("absent",2014,2019,0,:default;index_trend=true)
-    withenv("STORM_ALLOW_POST2019"=>"1") do
-        @test_throws "sealed" R.replay("absent",2014,2019,1,:recovery;flags...)
-    end
-    bad = ["absent","2014","2019","0","default"]
-    flag = "--index-trend"
-    @test_throws "duplicate --index-trend" R.cli(["outages";bad;flag;flag])
-    @test_throws "forecast scores" R.cli(["watches";bad;flag])
-    for stage in ("outages","outages-all","outage-warnings","outage-watches","outage-clocks","outage-clocks-all","full","assess")
-        opts = ["--plasma-injection",flag,"--index-gap","--delay-consensus"]
-        active,rest = R.score_flag(opts,stage,flag,"index trend")
-        @test active && rest==["--plasma-injection","--index-gap","--delay-consensus"]
-    end
-    names = reverse(last(S.input_name_lists()))
-    cols = S.index_trend_columns(names)
-    @test map(i->names[i],cols)==("equation_error_1","dst_change_3")
-    @test_throws ArgumentError S.index_trend_columns([names;"equation_error_1"])
-    @test_throws ArgumentError S.index_trend_columns(filter(!=("dst_change_3"),names))
-    # Replay reads feature columns by name. Neither an unused NaN
-    # nor a reordered input may change the two leads.
-    x = fill(NaN32,length(names),1)
-    x[cols[1],1],x[cols[2],1] = -2f0,-6f0
-    point = fill(-80.,8,1)
-    run = fill(-80.,7,1)
-    @test S.index_trend_point!(@view(point[:,1]),@view(run[:,1]),-80.,
-                               (5,5,7200,65),x[cols[1],1],x[cols[2],1])
-    @test point[8,1]==point[5,1]<point[6,1]<-80.
-    @test all(==(-80.),point[[1:4;7],1])
-end
-
-@testset "Severe plasma chronology and matched input columns" begin
-    S = R.SF
-    for mode in setdiff(collect(R.MODES),[:default,:recovery])
-        @test_throws "default or recovery" R.replay("absent",2014,2019,0,mode;plasma_injection=true)
-    end
-    @test_throws "before 2014" R.replay("absent",2013,2019,0,:default;plasma_injection=true)
-    withenv("STORM_ALLOW_POST2019"=>"1") do
-        @test_throws "sealed" R.replay("absent",2014,2019,1,:recovery;plasma_injection=true)
-    end
-    bad = ["absent","2014","2019","0","default"]
-    flag = "--plasma-injection"
-    @test_throws "duplicate --plasma-injection" R.cli(["outages";bad;flag;flag])
-    @test_throws "forecast scores" R.cli(["watches";bad;flag])
-
-    options = ["--station","station.txt",flag,"--delay-consensus"]
-    active,rest = R.score_flag(options,"outages",flag,"plasma injection")
-    @test active && rest==["--station","station.txt","--delay-consensus"]
-    @test R.score_flag(rest,"outages",flag,"plasma injection")==(false,rest)
-    @test length(options)==4
-
-    names = last(S.input_name_lists())
-    cols = S.injection_columns(names)
-    @test S.INJECTION_COLUMNS()==cols
-    inputs = Float32[-18,3,20,-13,-10,60,-50,-70,-8,-20,-36,10]
-    row = fill(NaN32,length(names))
-    for (key,value) in zip(S.INJECTION_FIELDS,inputs)
-        row[R.feature(names,key)] = value
-    end
-    @test map(i->row[i],cols)==Tuple(inputs)
-    shifted = reverse(names)
-    @test map(i->row[end+1-i],S.injection_columns(shifted))==Tuple(inputs)
-    output = fill(-190.,8,2)
-    output[8,:] .= -200.
-    refs = fill(-244.,7,4,2)
-    @test S.plasma_injection!(@view(output[:,1]),@view(refs[:,:,1]),-195.,map(i->row[i],cols))
-    @test output[:,1]==[-190.,-204.,-200.,-190.,-190.,-190.,-190.,-204.]
-    @test output[:,2]==[fill(-190.,7);-200.]
 end
 
 @testset "Wind-independent station fit and artifact" begin
@@ -1112,34 +904,27 @@ end
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;plasma_relaxation=true)
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;dst_lag=true)
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:recovery;station_response=true)
-            @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:recovery;index_gap=true)
             for mode in R.MODES
                 @test_throws "sealed assessment" R.replay("absent",2014,2019,1,mode;station_model=m)
             end
         end
         @test_throws ErrorException R.write_station(m,file)
-        @test R.replay_options(String[])==(nothing,false,false,false,nothing,false,false)
-        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false,false,nothing,false,false)
-        @test R.replay_options(["--station",file])==(m,false,false,false,nothing,false,false)
-        @test R.replay_options(["--dst-lag"])==(nothing,false,true,false,nothing,false,false)
-        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true,false,nothing,false,false)
+        @test R.replay_options(String[])==(nothing,false,false,false,nothing,false)
+        @test R.replay_options(["--plasma-relaxation"])==(nothing,true,false,false,nothing,false)
+        @test R.replay_options(["--station",file])==(m,false,false,false,nothing,false)
+        @test R.replay_options(["--dst-lag"])==(nothing,false,true,false,nothing,false)
+        @test R.replay_options(["--dst-lag","--station",file,"--plasma-relaxation"])==(m,true,true,false,nothing,false)
         @test_throws ErrorException R.replay_options(["--dst-lag","--dst-lag"])
-        @test R.replay_options(["--station-response"])==(nothing,false,false,true,nothing,false,false)
-        @test R.replay_options(["--station-response","--dst-lag","--station",file])==(m,false,true,true,nothing,false,false)
+        @test R.replay_options(["--station-response"])==(nothing,false,false,true,nothing,false)
+        @test R.replay_options(["--station-response","--dst-lag","--station",file])==(m,false,true,true,nothing,false)
         @test_throws ErrorException R.replay_options(["--station-response","--station-response"])
-        @test R.replay_options(["--index-gap"])==(nothing,false,false,false,nothing,true,false)
-        @test R.replay_options(["--index-gap","--station",file,"--dst-lag"])==(m,false,true,false,nothing,true,false)
-        @test_throws ErrorException R.replay_options(["--index-gap","--index-gap"])
         @test R.replay_options(["--plasma-partition","--plasma-relaxation"]) ==
-              (nothing,true,false,false,nothing,false,true)
+              (nothing,true,false,false,nothing,true)
         @test_throws ErrorException R.replay_options(["--plasma-partition","--plasma-partition"])
         @test_throws ErrorException R.replay("",2014,2019,0,:recovery;plasma_partition=true)
         for (view,mode) in ((1,:default),(0,:trial),(0,:adaptive),(0,:clock))
             @test_throws ErrorException R.replay("",2014,2019,view,mode;
                 plasma_partition=true,plasma_relaxation=true)
-        end
-        for mode in (:clock,:adaptive,:trial)
-            @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;index_gap=true)
         end
         for mode in (:clock,:adaptive,:trial)
             @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;station_response=true)
@@ -1148,7 +933,7 @@ end
             @test_throws "already adjust" R.replay("absent",2014,2019,0,mode;dst_lag=true)
         end
         for args in (["--station",file,"--plasma-relaxation"],["--plasma-relaxation","--station",file])
-            @test R.replay_options(args)==(m,true,false,false,nothing,false,false)
+            @test R.replay_options(args)==(m,true,false,false,nothing,false)
         end
         for args in (["--station"],["--extra"],["--station",file,"--station",file],
                      ["--plasma-relaxation","--plasma-relaxation"])

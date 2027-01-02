@@ -78,6 +78,4 @@
     @test mixed.service==mixed.study==(;losses=6,blocked=6,storm_blocked=0)
     d.point[1,41] = NaN
     @test_throws "invalid outage" R.outage_warnings(d;io=devnull)
-    @test_throws "duplicate --dst-offset" R.cli(["outage-warnings","absent","2014","2019","0",
-                                                   "recovery","--dst-offset","--dst-offset"])
 end

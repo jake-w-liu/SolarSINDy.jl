@@ -59,7 +59,7 @@ function check(name,station,wind_gap)
     R.require_assessment(R.FIRST_TEST_HOUR-1)
     dir = R.checked_run(name)
     options = (station_model=R.SF.load_station_model(station),station_response=true,
-               dst_lag=true,index_gap=true)
+               dst_lag=true)
     a = R.replay(dir,2014,2019,1,:recovery;options...)
     b = R.replay(dir,2014,2019,1,:recovery;options...,wind_gap)
     for key in (:r,:issue,:ages,:kind,:q,:y,:level,:refs,:equation,:tail,:lag_slopes)

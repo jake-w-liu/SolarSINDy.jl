@@ -411,31 +411,8 @@ function dst_lag_distribution(d::ErrorDistribution, lag::Integer, offset, mean_o
     return ErrorDistribution(d.scores, revised, d.tail; lower_slope=d.lower_slope)
 end
 
-# A missing minute index leaves the last completed Dst measurement as
-# the start. The received hourly series becomes final 125 minutes after
-# the start of an hour, or 65 minutes after its end.
-@inline function index_gap_start(level,ages)
-    field, plasma, index, dst = ages
-    return index >= STEP_MINUTES * AGE_LIMIT_BINS && 65 <= dst < 125 &&
-        max(field,plasma) < dst && Float32(level) <= -50f0
-end
-
-function index_gap_point!(point, equation, level, ages)
-    index_gap_start(level,ages) || return false
-    # Smooth the correction only. Keep the sixth hour's physical response
-    # even when it bends sharply between the two neighbouring forecasts.
-    residual(h) = point[h] - equation[h]
-    candidate = point[6] + (residual(5) - 2 * residual(6) + residual(7)) / 4
-    isfinite(candidate) || return false
-    candidate = clamp(candidate, LOWEST_DST_NT, HIGHEST_DST_NT)
-    (candidate == point[6] || changes_storm_class(point[6],candidate)) && return false
-    point[6] = candidate
-    point[8] = min(point[8],candidate)
-    return true
-end
-
 """
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, index_gap=false, plasma_partition=false, delay_consensus=false, plasma_injection=false, index_trend=false, silence_alignment=false, dst_offset=false, ground_decline=false, short_decline=false, estimated_dst=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, plasma_partition=false, estimated_dst=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths[1:7]` stretch
 the hourly distributions around their medians. `widths[8]` adjusts the 90% range of their minimum around
@@ -489,80 +466,6 @@ fifth percentile controls the adjustment, independent of `widths`. A change
 of storm class cancels the adjustment. The minimum can fall. Intervals and
 odds are unchanged. This option is experimental.
 
-With `delay_consensus=true`, a fitted model can adjust hours two and
-three during an explicitly delayed wind feed. The two wind cutoffs must
-coincide, both measurements must be more than ten minutes old, and the
-index must be fresh with zero reported error. Use only for starts in
-(−150, −50] nT. A move toward persistence and four physical estimates
-requires all five to be on the same side of the point and support from
-the ground trend. The newest wind must be at most two hours old, or the
-delivery cutoff at least twelve hours behind its estimated arrival at Earth.
-Intermediate delays leave the points unchanged. Only the minimum
-may change with the hourly points. Probabilities and intervals stay
-fixed. This is a development option for issues from 2014-01-01 UTC.
-
-With `plasma_injection=true`, a fitted model can lower hours two and
-three during a severe fall with a current magnetic field, a fresh index
-and explicitly delayed plasma more than 30 hours old. The correction
-requires a sustained southward field and excess injection supported by
-the ground measurements. An hourly point can cross a warning threshold
-only if the seven-hour minimum was already at or below it. This option
-leaves probabilities and intervals fixed. Use it for development only
-from 2014-01-01 UTC.
-
-With `index_gap=true`, a fitted model can smooth its sixth-hour point
-correction during a minute-index outage. This requires a starting level at
-or below −50 nT, no minute index in five days, an hourly Dst age of at
-least 65 and less than 125 minutes, and newer field and plasma readings.
-The correction at hour six takes weights 1/4, 1/2 and 1/4 on the differences
-between points and the storm equation at hours five to seven. It never
-crosses a storm threshold. The expected minimum may fall. Intervals and
-probabilities stay fixed. This is an experimental development option.
-
-With `index_trend=true` and `index_gap=true`, a fitted model also
-smooths residuals at hours five and six. A bounded three-hour trend
-contributes only if it agrees with the error over the latest observed
-hour. The change preserves hourly and minimum warning classes from
-the index-gap forecast. The lower point can reduce the minimum. Odds
-and intervals are unchanged. This development option requires an
-issue on or after 2014-01-01 UTC.
-
-With `dst_offset=true`, a fitted model updates the first three point
-forecasts during a two- to six-hour delay of hourly Dst. It uses
-a current minute index, current wind and the last available offsets
-between the two indices. The adjustment requires a storm start at or
-below −50 nT. Estimated indices and nonzero station errors are excluded.
-The development option preserves warning classes and leaves the ranges
-and odds unchanged. It is available from 2014-01-01 UTC.
-
-With `silence_alignment=true`, a fitted model compares two forecasts for
-the same future hours during a simultaneous interruption of all feeds.
-Use only when the field and plasma cutoffs in `known` still refer to the
-last successful poll, which had a five-minute wind delay. The option
-requires a full hour without a ground update and waits until the last
-wind measurement should have reached Earth. Both starting estimates must
-exceed −100 nT. The correction preserves warning classes, ranges and
-probabilities. The predicted minimum may fall. This development option
-requires an issue on or after 2014-01-01 UTC.
-
-With `ground_decline=true`, a fitted model can lower points for the
-first three hours when the wind receipt cutoff is at least 30 minutes
-old. The index must be at most ten minutes old and the hourly Dst
-less than an hour old. Use only from 2014-01-01 UTC. A fall over
-three ground windows and the last one-hour equation error must
-support a faster decline. Hourly and minimum warning classes, ranges
-and probabilities are preserved. The minimum itself can fall.
-This development option adds `+ground-decline` to the identity.
-
-With `short_decline=true`, a fitted model can lower the first three
-hourly points during an interruption of both wind feeds. The latest
-five-minute reading must confirm a decline over ten and fifteen
-minutes. The starting value must exceed −50 nT, and a point at or
-below −100 nT stays fixed. This option runs after `ground_decline`
-if both are enabled. It preserves the same warning classes, ranges
-and probabilities and adds `+short-decline` to the identity. Use
-only from 2014-01-01 UTC.
-
 With an optional `station_model`, a complete wind outage and a fresh station estimate
 allow a separate first-hour point forecast. The optional `--carry` fit also updates
 the second hour for starts at or below −50 nT if its storm classification stays the same.
@@ -573,12 +476,11 @@ or station errors outside (0, 18.541033] nT at training precision disable the re
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
-                  ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false)
+                  ground_model::Union{Nothing,GroundModel}=nothing, plasma_partition::Bool=false, estimated_dst::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known; fitted_inputs=!isempty(m.corrections))
     predict_wind!(workspace, m, s)
     return complete_forecast(m,h,wind_run,s,widths,workspace;plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,dst_offset,ground_decline,short_decline,estimated_dst)
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,plasma_partition,estimated_dst)
 end
 
 const CURRENT_LIMIT_MINUTES = 6 * 60
@@ -619,22 +521,7 @@ end
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
-                           ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false)
-    short_decline && isempty(m.corrections) &&
-        throw(ArgumentError("short decline requires a fitted model"))
-    ground_decline && isempty(m.corrections) &&
-        throw(ArgumentError("ground decline requires a fitted model"))
-    dst_offset && isempty(m.corrections) &&
-        throw(ArgumentError("Dst offset correction requires a fitted model"))
-    silence_alignment && isempty(m.corrections) &&
-        throw(ArgumentError("silence alignment requires a fitted model"))
-    index_trend && (!index_gap || isempty(m.corrections)) &&
-        throw(ArgumentError("index trend requires index_gap=true and a fitted model"))
-    plasma_injection && isempty(m.corrections) &&
-        throw(ArgumentError("plasma injection requires a fitted model"))
-    delay_consensus && isempty(m.corrections) &&
-        throw(ArgumentError("delay consensus requires a fitted model"))
+                           ground_model::Union{Nothing,GroundModel}=nothing, plasma_partition::Bool=false, estimated_dst::Bool=false)
     plasma_partition && !plasma_relaxation &&
         throw(ArgumentError("plasma partition requires plasma relaxation"))
     Base.require_one_based_indexing(widths)
@@ -772,19 +659,6 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     end
     use_lag && (identity *= "+dst-lag")
     response && (identity *= "+station-response")
-    if index_gap && !isempty(m.corrections)
-        index_gap_point!(value,equation,s.level,ages)
-        identity *= "+index-gap"
-        if index_trend
-            instant >= INDEX_TREND_AVAILABLE ||
-                throw(ArgumentError("index trend is unavailable before 2014 UTC"))
-            identity *= "+index-trend"
-            if index_gap_start(s.level,ages)
-                err,change = INDEX_TREND_COLUMNS()
-                index_trend_point!(value,equation,s.level,ages,x[err],x[change])
-            end
-        end
-    end
     if plasma_partition && !isempty(m.quantiles) && !isempty(m.corrections)
         instant >= PLASMA_PARTITION_AVAILABLE ||
             throw(ArgumentError("plasma partition weights are unavailable before 2014 UTC"))
@@ -803,71 +677,8 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             partition_point!(value,h,s.known.field,s.known.index,s.level,lower,reference[7],ages[3])
         end
     end
-    if delay_consensus
-        instant >= DELAY_CONSENSUS_AVAILABLE ||
-            throw(ArgumentError("delay consensus is unavailable before 2014 UTC"))
-        identity *= "+delay-consensus"
-        if isfinite(s.storm.level) && delayed_wind(s.issue,s.limits,ages,s.level,s.known.level_error)
-            traces = delay_trajectories(ws.window,s.now,s.level,ws.hours)
-            lag = s.issue - STEP_MINUTES*s.limits.field
-            delay_consensus!(value,traces,s.level,ages[1],s.now.driver,s.now.travel_minutes,
-                             lag,delay_changes(h,s))
-        end
-    end
-    if plasma_injection
-        instant >= PLASMA_INJECTION_AVAILABLE ||
-            throw(ArgumentError("plasma injection is unavailable before 2014 UTC"))
-        identity *= "+plasma-injection"
-        if isfinite(s.storm.level) && plasma_injection_start(s.issue,s.limits,ages,s.level,s.known.level_error)
-            inputs = map(k->x[k],INJECTION_COLUMNS())
-            traces = delay_trajectories(ws.window,s.now,s.level,ws.hours)
-            plasma_injection!(value,traces,s.level,inputs)
-        end
-    end
     if !isnothing(m.wind_gap) && isfinite(s.storm.level)
         wind_gap_point!(value,initial,m.wind_gap,s.known.level_error,ages,x,m.second,s.level-present)
-    end
-    if dst_offset
-        instant >= DST_OFFSET_AVAILABLE ||
-            throw(ArgumentError("Dst offset correction is unavailable before 2014 UTC"))
-        identity *= "+dst-offset"
-        if !estimated_dst && isfinite(s.storm.level)
-            dst_offset_point!(value,s.level,ages,s.known.level_error,s.now.driver,
-                              s.storm.offset,s.storm.mean_offset)
-        end
-    end
-    if silence_alignment
-        instant >= SILENCE_ALIGNMENT_AVAILABLE ||
-            throw(ArgumentError("silence alignment is unavailable before 2014 UTC"))
-        identity *= "+silence-alignment"
-        gap = silence_minutes(s.issue,s.limits,ages,s.level,s.now.driver,s.now.travel_minutes)
-        if gap>0 && instant-Minute(gap)>=SILENCE_ALIGNMENT_AVAILABLE
-            # Reissue from identical absolute receipt limits. Do not
-            # reuse the caller's workspace or adaptive widths from the
-            # later issue. Alignment is off by default.
-            previous = forecast(m,h,s.issue-gap;known=s.limits,wind_run,
-                                plasma_recovery,station_model,station_response,ground_model,
-                                plasma_relaxation,plasma_partition,dst_lag,estimated_dst,dst_offset)
-            align_silence!(value,equation,previous,gap,s.level,s.now.driver)
-        end
-    end
-    if ground_decline
-        instant >= GROUND_DECLINE_AVAILABLE ||
-            throw(ArgumentError("ground decline is unavailable before 2014 UTC"))
-        identity *= "+ground-decline"
-        if !estimated_dst && source===:index && ground_decline_start(s.issue,s.limits,ages,s.known.level_error)
-            changes = map(k->x[k],GROUND_DECLINE_COLUMNS())
-            ground_decline_point!(value,s.level,changes)
-        end
-    end
-    if short_decline
-        instant >= GROUND_DECLINE_AVAILABLE ||
-            throw(ArgumentError("short decline is unavailable before 2014 UTC"))
-        identity *= "+short-decline"
-        if !estimated_dst && source===:index &&
-                short_decline_start(s.issue,s.limits,ages,s.known.level_error,s.level,s.now.travel_minutes)
-            short_decline_point!(value,h,s.known.index)
-        end
     end
     return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions, factor, knots,
                          driving_forecast(m,h,s,ws))
