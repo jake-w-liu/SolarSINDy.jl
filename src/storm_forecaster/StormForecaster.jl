@@ -29,39 +29,27 @@ include("second_equation.jl")
 include("issue_state.jl")
 include("trees.jl")
 include("distribution.jl")
-include("station_model.jl")
-include("ground_model.jl")
-include("plasma_relaxation.jl")
-include("plasma_partition.jl")
 include("crossing.jl")
 include("forecaster.jl")
 include("range_control.jl")
 
 # Compile the service entry points with the package. The research scripts
-# include this module directly and do not need to compile unused options.
+# include this module directly and do not need them.
 if Base.generating_output()
-    precompile(load_storm_model, (String,))
-    precompile(load_station_model, (String,))
-    precompile(load_ground_model, (String,))
-    precompile(forecast_if_current, (StormModel, StormHistory, Int))
-    for options in (NamedTuple{(:known,),Tuple{KnownUntil}},
-                    NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}})
-        precompile(Core.kwcall, (options, typeof(forecast_if_current), StormModel, StormHistory, Int))
-    end
-    let args = (typeof(forecast), StormModel, StormHistory, Int)
-        precompile(forecast, (StormModel, StormHistory, Int))
-        for options in (NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}},
-                        NamedTuple{(:station_model,),Tuple{StationModel}},
-                        NamedTuple{(:ground_model,),Tuple{GroundModel}},
-                        NamedTuple{(:station_model,:ground_model),Tuple{StationModel,GroundModel}})
-            precompile(Core.kwcall, (options, args...))
+    let inputs = (StormModel, StormHistory, Int),
+        known = NamedTuple{(:known,),Tuple{KnownUntil}},
+        service = NamedTuple{(:known,:wind_run,:workspace),Tuple{KnownUntil,WindRun,Workspace}}
+        precompile(load_storm_model, (String,))
+        for f in (forecast, forecast_if_current)
+            precompile(f, inputs)
+            precompile(Core.kwcall, (service, typeof(f), inputs...))
         end
+        precompile(Core.kwcall, (known, typeof(forecast_if_current), inputs...))
     end
 end
 
 export StormHistory, KnownUntil, known_at, StormEquation, StormModel, StormForecast, DriverForecast
 export forecast_if_current
-export StationModel, load_station_model, GroundModel, load_ground_model
 export load_storm_model, equation_only_model, forecast, STORM_LEVELS_NT, RangeControl, range_widths, learn!
 
 end

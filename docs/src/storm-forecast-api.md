@@ -12,10 +12,6 @@ SolarSINDy.StormForecaster.known_at
 SolarSINDy.StormForecaster.StormEquation
 SolarSINDy.StormForecaster.StormModel
 SolarSINDy.StormForecaster.load_storm_model
-SolarSINDy.StormForecaster.StationModel
-SolarSINDy.StormForecaster.load_station_model
-SolarSINDy.StormForecaster.GroundModel
-SolarSINDy.StormForecaster.load_ground_model
 SolarSINDy.StormForecaster.equation_only_model
 SolarSINDy.StormForecaster.forecast
 SolarSINDy.StormForecaster.forecast_if_current

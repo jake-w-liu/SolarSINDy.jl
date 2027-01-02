@@ -332,65 +332,7 @@ function predict_wind!(ws::Workspace, m::StormModel, s::IssueState)
 end
 
 """
-Reduce an extra downward correction during a rapid, severe fall with stale plasma.
-Use the fitted equation at the same issue as an anchor. Ages are in minutes.
-This experimental point adjustment leaves the separate minimum and odds intact.
-"""
-function plasma_recovery!(value, equation, level, sd, ages, change)
-    length(value) == TARGET_COUNT && length(equation) == FORECAST_HOURS ||
-        throw(DimensionMismatch("expected eight targets and seven equation values"))
-    field, plasma, index, _ = ages
-    # The training table stores level.f32 and the dst_change_1 input at
-    # single precision. Branch on exactly those values, even at a tie.
-    depth, fall = Float32(level), Float32(change)
-    # elapsed_minutes includes the partial five-minute bin. The last
-    # usable bin reaches 7204 minutes before the missing marker (7200).
-    isfinite(depth) && depth <= -150 && isfinite(fall) && fall <= -40 &&
-        0 <= field <= 10 && 0 <= index <= 10 && 180 < plasma < STEP_MINUTES * (AGE_LIMIT_BINS + 1) &&
-        isfinite(sd) && sd > 0 || return value
-    all(isfinite, equation) && all(isfinite, value) || throw(ArgumentError("nonfinite recovery forecast"))
-    # The travel-time estimate can use three hours of speed. Increase the
-    # influence of the equation up to one day and at most half at any lead.
-    ratio = min(sd / LEVEL_ERROR_LEARNED_NT, 1.0)
-    weight = ratio^2 / (1 + ratio^2) * min((plasma - 180) / 1260, 1.0)
-    for j in 1:FORECAST_HOURS
-        if equation[j] > value[j]
-            value[j] = clamp(value[j] + weight * (equation[j] - value[j]), LOWEST_DST_NT, HIGHEST_DST_NT)
-        end
-    end
-    return value
-end
-
-# The hourly Dst value anchors the minute index. With an older anchor, the
-# difference between the latest offset and its six-hour mean can persist.
-@inline function dst_lag_hours(sd, ages)
-    _, _, index, dst = ages
-    return iszero(sd) && 0 <= index <= 10 && dst >= 60 ? min(fld(dst, 60), 6) : 0
-end
-
-"First-hour calibration above the lowest fitted knot. Preserve every storm threshold."
-function dst_lag_distribution(d::ErrorDistribution, lag::Integer, offset, mean_offset)
-    0 <= lag <= 6 || throw(ArgumentError("invalid hourly Dst delay"))
-    lag == 0 && return d
-    v = d.values
-    v[1] > first(STORM_LEVELS_NT) || return d
-    # Match the single-precision inputs used by the historical replay.
-    a, b = Float64(Float32(offset)), Float64(Float32(mean_offset))
-    isfinite(a) && isfinite(b) || return d
-    drift = (b-a)*(lag-1)/10
-    middle = quantile_of(d, .5)
-    revised = copy(v)
-    for i in 2:length(v)
-        z = d.scores[i]
-        revised[i] = middle + drift + sign(z)*hypot(v[i]-middle, z*sqrt(lag))
-    end
-    # A correction that would cross the original lower tail is unsupported.
-    revised[2] > v[1] || return d
-    return ErrorDistribution(d.scores, revised, d.tail; lower_slope=d.lower_slope)
-end
-
-"""
-    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), plasma_recovery=false, station_model=nothing, plasma_relaxation=false, dst_lag=false, station_response=false, ground_model=nothing, plasma_partition=false, estimated_dst=false)
+    forecast(model, history, issue; known=known_at(issue), widths=ones(8), wind_run=WindRun(model.equation, history), workspace=Workspace(), estimated_dst=false)
 
 Forecast for the seven hours after minute `issue` of the history, from the data in `known`. `widths[1:7]` stretch
 the hourly distributions around their medians. `widths[8]` adjusts the 90% range of their minimum around
@@ -400,65 +342,12 @@ Set `estimated_dst=true` if the same error applies to an estimated hourly Dst wh
 Widths and standard errors that yield indistinguishable or nonfinite quantile knots raise an `ArgumentError`.
 Reuse a `wind_run` only with its original equation, time axis and unchanged wind measurements.
 Rebuild the run after any in-place changes to those arrays.
-With `plasma_recovery=true`, a fitted model applies an experimental point correction for
-stale plasma during a rapid storm fall. Its identity gains the suffix `+plasma-recovery`.
-The plasma adjustment leaves ranges, odds, expected minimum and equation-only fallback unchanged.
-
-With `plasma_relaxation=true`, a separate experimental correction gives a one-sixth
-share to the Burton equation at hours two to five in storms with weak driving, fresh
-field and index, and plasma older than 30 hours. This can also lower the expected
-minimum. The identity gains the suffix `+plasma-relaxation`.
-
-With `dst_lag=true`, the first-hour distribution of a fitted model can account
-for delayed hourly Dst when the minute index has zero reported error and is at
-most ten minutes old. Only quantiles above the lowest knot are recalibrated,
-and only if that knot is above −50 nT. Storm probabilities and point forecasts
-remain unchanged. The identity gains the suffix `+dst-lag`.
-
-With `station_response=true`, a fitted model can adjust points for hours five to
-seven using recent pressure during strong driving and a fresh station estimate.
-Above the largest station standard error in training (18.541033 nT in Float32),
-the error still widens the ranges but the pressure adjustment is disabled.
-With a `station_model` it also blends the first hour when the field is more than
-seven hours late and the station level exceeds −50 nT. With a fresh zero-error
-index and late hourly Dst, a predicted crossing of −50 nT can instead give the
-second equation a share at that lead. Hour two keeps its original point if
-plasma trails the field by at least three hours. This experimental option
-leaves ranges and probabilities unchanged.
-
-With a `ground_model`, the first-hour point can use recent index changes and
-hourly Dst offsets when plasma is over 30 hours old. This experimental fit
-requires a current hourly Dst, field and zero-error index at most ten minutes
-old, a level in (−100, −50] nT and an initial first-hour point above −100 nT.
-Files trained with `--activity` also require `plasma_relaxation=true`. The
-second hour then uses recent ground variability at levels of −50 nT or lower.
-This two-hour option preserves the storm threshold classifications at both hours. Neither
-fit changes the ranges or probabilities. Use the fit only from its first
-eligible UTC issue.
-
-With `plasma_partition=true` and `plasma_relaxation=true`, a fitted
-model can adjust the seventh hour during the same weak driving. This also
-requires a current hourly Dst and zero reported index error. The fixed
-weights use data through 2013. Issue from 2014-01-01 00:00 UTC. The nominal
-fifth percentile controls the adjustment, independent of `widths`. A change
-of storm class cancels the adjustment. The minimum can fall. Intervals and
-odds are unchanged. This option is experimental.
-
-With an optional `station_model`, a complete wind outage and a fresh station estimate
-allow a separate first-hour point forecast. The optional `--carry` fit also updates
-the second hour for starts at or below −50 nT if its storm classification stays the same.
-Either point can lower the predicted minimum. Probabilities and intervals retain their
-independently trained values. Use a model available by the time of issue. Missing inputs
-or station errors outside (0, 18.541033] nT at training precision disable the regression.
 """
 Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer; known::KnownUntil=known_at(issue), widths::AbstractVector{<:Real}=ones(TARGET_COUNT),
-                  wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
-                  station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                  ground_model::Union{Nothing,GroundModel}=nothing, plasma_partition::Bool=false, estimated_dst::Bool=false)
+                  wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), estimated_dst::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known; fitted_inputs=!isempty(m.corrections))
     predict_wind!(workspace, m, s)
-    return complete_forecast(m,h,wind_run,s,widths,workspace;plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,plasma_partition,estimated_dst)
+    return complete_forecast(m, h, wind_run, s, widths, workspace; estimated_dst)
 end
 
 const CURRENT_LIMIT_MINUTES = 6 * 60
@@ -497,11 +386,7 @@ function current_inputs(h::StormHistory, issue::Integer, known::KnownUntil)
 end
 
 "The forecast from the state `s` and the predicted driving and pressure that lie in the workspace."
-function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
-                           station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
-                           ground_model::Union{Nothing,GroundModel}=nothing, plasma_partition::Bool=false, estimated_dst::Bool=false)
-    plasma_partition && !plasma_relaxation &&
-        throw(ArgumentError("plasma partition requires plasma relaxation"))
+function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; estimated_dst::Bool=false)
     Base.require_one_based_indexing(widths)
     length(widths) == TARGET_COUNT && all(w -> 0 < Float64(w) < Inf, widths) || throw(ArgumentError("$TARGET_COUNT positive widths are needed"))
     present = zero_at(s.zero, s.issue); main_inputs!(ws, h, m.equation, wind_run, s, m.spread, m.hourly_curve)
@@ -547,8 +432,6 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
     else
         uncertain = isfinite(s.storm.level) || hourly_error ? unlearned_level_error(s.known) : 0.0
     end
-    ages = elapsed_minutes(s.issue, s.known)
-    use_lag = dst_lag && !isempty(m.quantiles)
     factor = Float64(widths[TARGET_COUNT])
     for k in 1:TARGET_COUNT
         size_nt = storm_size(k, s.level - present, run[k] - present, ws.runs.spread[k], ws.runs.spread[FORECAST_HOURS])
@@ -559,10 +442,6 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             factor = minimum_width(factor,d,uncertain)
         end
         d = with_added_error(d, uncertain)
-        if k == 1 && use_lag && isfinite(s.storm.level)
-            lag = dst_lag_hours(s.known.level_error, ages)
-            d = dst_lag_distribution(d, lag, s.storm.offset, s.storm.mean_offset)
-        end
         distributions[k] = d
         low[k] = clamp(quantile_of(d, 0.05), LOWEST_DST_NT, HIGHEST_DST_NT); middle[k] = clamp(quantile_of(d, 0.5), LOWEST_DST_NT, HIGHEST_DST_NT); high[k] = clamp(quantile_of(d, 0.95), LOWEST_DST_NT, HIGHEST_DST_NT)
         for (i, limit) in enumerate(STORM_LEVELS_NT); odds[i, k] = probability_below(d, limit); end
@@ -583,75 +462,8 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         mid = quantile_of(raw,.5)
         distributions[end] = ErrorDistribution(raw.scores,mid .+ factor .* (raw.values .- mid),raw.tail)
     end
-    identity = m.identity
-    instant = h.origin + Minute(s.issue)
-    if plasma_recovery && !isempty(m.corrections)
-        identity *= "+plasma-recovery"
-        if isfinite(s.storm.level)
-            # Use the same two cutoffs as dst_change_1 in the fit.
-            change = current_dst(h, s.issue, s.known, s.level) - issue_hour(h, s.issue, s.known, 1)
-            plasma_recovery!(value, equation, s.level, s.known.level_error, ages, change)
-        end
-    end
-    if plasma_relaxation && !isempty(m.corrections)
-        identity *= "+plasma-relaxation"
-        if isfinite(s.storm.level) && use_relaxation(s.level,s.now.driver,ages)
-            mix_relaxation!(value,burton_relaxing(ws.window,s.now,s.level))
-        end
-    end
-    response = station_response && !isempty(m.quantiles) && !isempty(m.corrections)
-    if response && isfinite(s.storm.level) && predicted_crossing(value,s.level,s.known.level_error,ages)
-        # Use the measured level and predicted hourly driving, as in the
-        # independent historical reference. Keep the original second run.
-        driving = [isfinite(e) ? e : QUIET_FIELD_MV_M for e in ws.hours]
-        reference = run_second!(similar(ws.second), ws.window, s.now, s.level; driving,curve=m.hourly_curve)
-        mix_crossing!(value,reference,ages)
-    elseif response && isfinite(s.storm.level) &&
-           station_driving(s.level, s.now.driver, s.known.level_error, ages)
-        weight = station_pressure_weight(ws.window)
-        if !iszero(weight)
-            for k in 5:FORECAST_HOURS
-                # Widths from a range controller must never move a point.
-                nominal = distributions[k]
-                if widths[k] != 1
-                    scale = storm_size(k, s.level-present, run[k]-present, ws.runs.spread[k], ws.runs.spread[FORECAST_HOURS])
-                    original = error_distribution(m, x, k, value[k], present, s.level, scale, 1., fitted[k])
-                    nominal = with_added_error(original, uncertain)
-                end
-                station_pressure!(value, k, weight, quantile_of(nominal,.5), quantile_of(nominal,.05))
-            end
-        end
-    end
-    if !isnothing(station_model) && !isempty(m.corrections)
-        station_point!(value,station_model,instant,s.level,ages,x; partial=response)
-        identity *= "+station-" * station_model.checksum[1:16]
-    end
-    if !isnothing(ground_model) && !isempty(m.corrections)
-        ground_point!(value,ground_model,h,s.issue,s.level,s.known.level_error,ages;plasma_relaxation)
-        identity *= "+ground-" * ground_model.checksum[1:16]
-    end
-    use_lag && (identity *= "+dst-lag")
-    response && (identity *= "+station-response")
-    if plasma_partition && !isempty(m.quantiles) && !isempty(m.corrections)
-        instant >= PLASMA_PARTITION_AVAILABLE ||
-            throw(ArgumentError("plasma partition weights are unavailable before 2014 UTC"))
-        identity *= "+plasma-partition"
-        if isfinite(s.storm.level) && use_partition(s.level,s.now.driver,s.known.level_error,ages)
-            # Use the same nominal tail as the replay, even if an online
-            # width has been requested for the displayed range.
-            lower = low[7]
-            if widths[7] != 1
-                scale = storm_size(7,s.level-present,run[7]-present,ws.runs.spread[7],ws.runs.spread[7])
-                nominal = error_distribution(m,x,7,value[7],present,s.level,scale,1.,fitted[7])
-                lower = quantile_of(nominal,.05)
-            end
-            driving = [isfinite(e) ? e : QUIET_FIELD_MV_M for e in ws.hours]
-            reference = run_second!(similar(ws.second),ws.window,s.now,s.level;driving,curve=m.hourly_curve)
-            partition_point!(value,h,s.known.field,s.known.index,s.level,lower,reference[7],ages[3])
-        end
-    end
-    return StormForecast(instant, identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours), ages, distributions, factor, knots,
-                         driving_forecast(m,h,s,ws))
+    return StormForecast(h.origin + Minute(s.issue), m.identity, clamp(s.level, LOWEST_DST_NT, HIGHEST_DST_NT), value[1:FORECAST_HOURS], value[end], low, middle, high, odds, equation, copy(ws.hours),
+                         elapsed_minutes(s.issue, s.known), distributions, factor, knots, driving_forecast(m,h,s,ws))
 end
 
 # Errors with relaxing wind in units of storm_size (training years, storm.jl fallback).

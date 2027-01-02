@@ -92,21 +92,18 @@ function normal_probability(z::Real)
 end
 
 """
-    ErrorDistribution(scores, values, tail; lower_slope=nothing)
+    ErrorDistribution(scores, values, tail)
 
 Distribution given by increasing `values` at the normal scores `scores`. Between the points the value is a
 linear function of the normal score. Beyond the outermost points the slope of the outermost interval is
 kept and grows by the factor `1 + tail * distance`, so that the tails are heavier than those of a normal
-distribution. An explicit `lower_slope` retains the original lower tail when
-calibrating the interior quantiles above the unchanged first knot. The
-constructor copies both input vectors so the caller can reuse its buffers.
+distribution. The constructor copies both input vectors so the caller can reuse its buffers.
 """
 struct ErrorDistribution
     scores::Vector{Float64}
     values::Vector{Float64}
     tail::Float64
-    lower_slope::Float64
-    function ErrorDistribution(scores, values, tail; lower_slope=nothing)
+    function ErrorDistribution(scores, values, tail)
         s = Vector{Float64}(scores)
         v = Vector{Float64}(values)
         t = Float64(tail)
@@ -120,9 +117,7 @@ struct ErrorDistribution
             0 < step < Inf && 0 < slope < Inf ||
                 throw(ArgumentError("distribution knots must increase with finite positive slopes"))
         end
-        left = isnothing(lower_slope) ? (v[2]-v[1])/(s[2]-s[1]) : Float64(lower_slope)
-        0 < left < Inf || throw(ArgumentError("invalid lower-tail slope"))
-        return new(s, v, t, left)
+        return new(s, v, t)
     end
 end
 
@@ -133,13 +128,7 @@ function with_added_error(d::ErrorDistribution, sd::Real)
     own = (quantile_of(d, 0.95) - quantile_of(d, 0.05)) / (2 * normal_quantile(0.95)); middle = quantile_of(d, 0.5)
     0 < own < Inf || throw(ArgumentError("cannot stretch an unrepresentable uncertainty range"))
     scale = hypot(1., sd / own)
-    revised = middle .+ scale .* (d.values .- middle)
-    # Keep the original rounding for a tail defined by the first two
-    # knots. A separately calibrated tail scales with the same factor
-    # as the rest of the curve, independent of those interior values.
-    first_slope = (d.values[2]-d.values[1]) / (d.scores[2]-d.scores[1])
-    lower_slope = d.lower_slope == first_slope ? nothing : scale * d.lower_slope
-    return ErrorDistribution(d.scores, revised, d.tail; lower_slope)
+    return ErrorDistribution(d.scores, middle .+ scale .* (d.values .- middle), d.tail)
 end
 
 "Value that is not exceeded with probability `p`."
@@ -150,7 +139,7 @@ quantile_of(d::ErrorDistribution, p::Real) = quantile_at_score(d,normal_quantile
 function quantile_at_score(d::ErrorDistribution, z::Float64)
     s = d.scores; v = d.values; n = length(s)
     if z <= s[1]
-        w = s[1] - z; return v[1] - d.lower_slope * w * (1 + d.tail * w)
+        w = s[1] - z; return v[1] - (v[2] - v[1]) / (s[2] - s[1]) * w * (1 + d.tail * w)
     elseif z >= s[n]
         w = z - s[n]; return v[n] + (v[n] - v[n-1]) / (s[n] - s[n-1]) * w * (1 + d.tail * w)
     end
@@ -184,7 +173,7 @@ function probability_below(d::ErrorDistribution, x::Real)
         return root / (half + hypot(half, sqrt(slope) * sqrt(d.tail)))
     end
     if x <= v[1]
-        return normal_probability(s[1] - outer(v[1], d.lower_slope))
+        return normal_probability(s[1] - outer(v[1], (v[2] - v[1]) / (s[2] - s[1])))
     elseif x >= v[n]
         return normal_probability(s[n] + outer(v[n], (v[n] - v[n-1]) / (s[n] - s[n-1])))
     end

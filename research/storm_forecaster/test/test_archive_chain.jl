@@ -11,25 +11,24 @@ digest(path)=bytes2hex(open(sha256,path))
         marker=joinpath(dir,ARCHIVE_MARKER)
         source=joinpath(dir,ARCHIVE_TIMING)
         withenv("STORM_ARCHIVE_AXIS"=>"measured") do
-            @test isnothing(verify_archive_inputs(inputs,dir,true))
-            @test isnothing(verify_archive_inputs(inputs,dir,false;hourly_only=true))
+            @test isnothing(verify_archive_inputs(inputs,dir))
             for key in (marker,source)
                 changed=copy(inputs)
                 delete!(changed,key)
-                @test_throws ErrorException verify_archive_inputs(changed,dir,true)
+                @test_throws ErrorException verify_archive_inputs(changed,dir)
                 changed[key]="wrong"
-                @test_throws ErrorException verify_archive_inputs(changed,dir,true)
+                @test_throws ErrorException verify_archive_inputs(changed,dir)
             end
         end
         withenv("STORM_ARCHIVE_AXIS"=>"virtual_l1") do
-            @test_throws ErrorException verify_archive_inputs(inputs,dir,true)
+            @test_throws ErrorException verify_archive_inputs(inputs,dir)
             rm(marker)
-            @test_throws ErrorException verify_archive_inputs(inputs,dir,true)
+            @test_throws ErrorException verify_archive_inputs(inputs,dir)
             rm(source)
-            @test_throws ErrorException verify_archive_inputs(inputs,dir,true)
+            @test_throws ErrorException verify_archive_inputs(inputs,dir)
             delete!(inputs,marker)
             delete!(inputs,source)
-            @test isnothing(verify_archive_inputs(inputs,dir,true))
+            @test isnothing(verify_archive_inputs(inputs,dir))
         end
     end
 end

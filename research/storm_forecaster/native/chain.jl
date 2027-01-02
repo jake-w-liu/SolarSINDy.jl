@@ -74,17 +74,7 @@ end
 # A replay can move to another machine and does not require the trainer,
 # source checkout or shared library. Check the local files it consumes,
 # never open paths supplied by a training record.
-function verify_archive_inputs(inputs,store,activity; hourly_only=false)
-    label = hourly_only ? "full-hour" : "ground"
-    sources = if hourly_only
-        ["history.bin","10.f64"]
-    elseif activity
-        ["history.bin"; ["$i.f64" for i in 1:10]]
-    else
-        ["history.bin","9.f64","10.f64"]
-    end
-    return verify_source_group(inputs,store,"history.bin",sources,label)
-end
+verify_archive_inputs(inputs,store) = verify_source_group(inputs,store,"history.bin",["history.bin","10.f64"],"full-hour")
 
 function verify_source_group(inputs,store,marker,sources,label)
     InputStore.ready(store)
@@ -148,7 +138,7 @@ function verify_control_inputs(dir,view,store,shown)
     saved,_ = training_record(dir)
     inputs = saved["inputs"]["files"]
     StationReceipt.verify(saved["inputs"],REALTIME_STORE,shown,table(),store)
-    verify_archive_inputs(inputs,store,false; hourly_only=true)
+    verify_archive_inputs(inputs,store)
     if view==1
         InputStore.ready(shown)
         for name in StationReceipt.shown()
@@ -161,7 +151,7 @@ function verify_control_inputs(dir,view,store,shown)
     return nothing
 end
 
-function verify_replay_files(dir, through="references"; ground=false, activity=false)
+function verify_replay_files(dir, through="references")
     specification(dir)  # Respect the date boundary before reading forecasts.
     InputStore.ready(table())
     saved,native = training_record(dir)
@@ -174,7 +164,7 @@ function verify_replay_files(dir, through="references"; ground=false, activity=f
             error("missing, ambiguous or changed training input $name")
     end
     StationReceipt.verify(saved["inputs"],REALTIME_STORE,SHOWN_STORE,table(),STORE)
-    verify_wind_record(saved["inputs"],table(),STORE;ground,activity)
+    verify_wind_record(saved["inputs"],table(),STORE)
     steps = saved["steps"]
     if native
         steps isa AbstractVector && length(steps)<=length(STAGES) || error("invalid native stage count")
@@ -297,7 +287,7 @@ end
 
 # A saved measured or paired run still needs both markers on replay, including
 # modes that do not otherwise read wind columns or the archive.
-function verify_wind_record(training,folder,store; ground=false, activity=false)
+function verify_wind_record(training,folder,store)
     inputs = training["files"]
     axis = archive_choice()
     recorded = get(get(training,"policy",Dict()),"STORM_ARCHIVE_AXIS","virtual_l1")
@@ -320,9 +310,7 @@ function verify_wind_record(training,folder,store; ground=false, activity=false)
     end
     if marked
         verify_source_group(inputs,folder,WIND_AXIS_MARKER,[WIND_AXIS_MARKER],"wind table")
-    end
-    if ground || activity || marked
-        verify_archive_inputs(inputs,store,activity;hourly_only=!ground && !activity)
+        verify_archive_inputs(inputs,store)
     end
     return nothing
 end

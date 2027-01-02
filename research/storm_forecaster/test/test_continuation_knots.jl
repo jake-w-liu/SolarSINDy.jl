@@ -38,7 +38,7 @@ end
     @test_throws DimensionMismatch S.through_hours(8.,390.,zeros(6),.35)
 end
 
-@testset "Both equation integrators and the predicted O'Brien reference" begin
+@testset "Both equation integrators with predicted wind" begin
     e = [2.,3.,4.,4.,5.,4.,26.]
     p = [2.,3.,2.,3.,2.,1.,15.]
     w = S.WindWindow()
@@ -66,20 +66,5 @@ end
         @test direct[1:6]==original[1:6]
         @test abs(direct[7]-original[7])>1e-4
     end
-    reference = zeros(8)
-    S.run_second!(reference,w,now,-30.;driving=e)
-    direct = zeros(7)
-    x = -30. - (7.26sqrt(2.)-11)
-    for i in eachindex(drive)
-        tau = 2.4exp(9.74/(4.69+drive[i]))
-        equilibrium = -4.4max(0.,drive[i]-.49)*tau
-        x = equilibrium+(x-equilibrium)*exp(-1/(12tau))
-        direct[cld(i,12)] += (x+7.26sqrt(2.)-11)/12
-    end
-    @test reference ≈ [direct;minimum(direct)] atol=1e-10
-    old = zeros(8)
-    S.run_second!(old,w,now,-30.;driving=e,curve=S.OriginalCurve)
-    @test old[1:6]==reference[1:6]
-    @test abs(old[7]-reference[7])>1e-4
 end
 end

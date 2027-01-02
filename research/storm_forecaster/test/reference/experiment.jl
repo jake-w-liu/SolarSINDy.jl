@@ -192,7 +192,8 @@ end
 @testset "Native command requires the annual baseline root" begin
     args = ["full","a","1995","1995","0","default"]
     @test_throws "provide the baseline CSV root" R.cli(args)
-    @test_throws "provide the baseline CSV root" R.cli([args;"--station-response"])
+    @test_throws "takes no baseline CSV root" R.cli(["outages";args[2:end];HOME])
+    @test_throws "Usage" R.cli(["full","a","1995","1995","0","other",HOME])
     @test_throws "missing full-hour baseline" R.cli([args;joinpath(HOME,"absent")])
 
     root = joinpath(HOME,"baselines")

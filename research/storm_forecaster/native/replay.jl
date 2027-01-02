@@ -34,24 +34,14 @@ function add_station_error!(q,sd,tail)
     return q
 end
 
-# The only mode scores the saved forecasts as they are.
-function replay(dir, firstyear, lastyear, view, mode=:default; station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, plasma_partition::Bool=false)
+# The saved forecasts of a run with their targets, references and data ages.
+# `:default` is the only mode. Commands and reports name it.
+function replay(dir, firstyear, lastyear, view, mode=:default)
     view in (0,1) && mode===:default && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
-    plasma_partition && firstyear<year(SF.PLASMA_PARTITION_AVAILABLE) && error("fixed plasma partition shares use training data through 2013")
-    plasma_partition && !(plasma_relaxation && view==0) &&
-        error("plasma partition requires the archive view with plasma relaxation")
-    ground = !isnothing(ground_model)
-    ground && view!=0 && error("use the ground fit only with the archive view")
-    ground && !isnothing(ground_model.activity) && !plasma_relaxation &&
-        error("second-hour ground model requires plasma relaxation")
-    (ground || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
-        error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
-    verify_replay_files(dir;ground,activity=plasma_partition)
+    verify_replay_files(dir)
     s = masks_for(dir)
-    ground && held(s.spec) && error("ground replay requires a chronological split")
-    plasma_partition && held(s.spec) && error("plasma partition requires a chronological split")
     z = read_ranges(dir,s)
     pos = findall(j -> begin
         i = z["rows"][j]+1
@@ -97,82 +87,16 @@ function replay(dir, firstyear, lastyear, view, mode=:default; station_model::Un
     end
     all(v->0<=v<Inf,driver) || error("invalid current driver")
     all(optional,speed) && all(optional,pressure) || error("invalid speed or pressure")
-    sensors = map(input, ("p_15", "p_30b", "p_60b", "offset", "mean_offset"))
-    if plasma_relaxation
-        for j in eachindex(r)
-            if isfinite(error_sd[j]) && SF.use_relaxation(level[j],driver[j],ages[j])
-                SF.mix_relaxation!(@view(point[:,j]),@view(refs[:,3,j]))
-            end
-        end
-    end
-    if station_response
-        for j in eachindex(r)
-            if SF.predicted_crossing(@view(point[:,j]),level[j],error_sd[j],ages[j])
-                SF.mix_crossing!(@view(point[:,j]),@view(refs[:,2,j]),ages[j])
-                continue
-            end
-            SF.station_driving(level[j],driver[j],error_sd[j],ages[j]) || continue
-            weight = SF.station_pressure_weight(sensors[1][j],sensors[2][j],sensors[3][j])
-            iszero(weight) && continue
-            for h in 5:7
-                SF.station_pressure!(@view(point[:,j]),h,weight,q[4,h,j],q[2,h,j])
-            end
-        end
-    end
-    if !isnothing(station_model)
-        cols = SF.station_columns(names)
-        for (j,i) in pairs(r)
-            SF.station_point!(@view(point[:,j]),station_model,EPOCH+Minute(issue[j]),
-                              level[j],ages[j],@view(x[:,i]),cols; partial=station_response)
-        end
-    end
-    if ground || plasma_partition
-        h = stored_history()
-    end
-    if plasma_partition
-        for j in eachindex(r)
-            SF.use_partition(level[j],driver[j],error_sd[j],ages[j]) || continue
-            field = fld(issue[j]-ages[j][1],5)
-            index = fld(issue[j]-ages[j][3],5)
-            k = SF.KnownUntil(field,0,index,fld(issue[j],60)-1)
-            isfinite(SF.storm_level(h,k).level) || continue
-            SF.partition_point!(@view(point[:,j]),h,field,index,level[j],q[2,7,j],refs[7,2,j],ages[j][3])
-        end
-    end
-    if ground
-        for j in eachindex(r)
-            SF.ground_point!(@view(point[:,j]),ground_model,h,issue[j],level[j],error_sd[j],ages[j];plasma_relaxation)
-        end
-    end
-    # Preserve the original extrapolation of the lowest knot for every
-    # adjusted column. Rebuilding the tail from the new 5% value changes odds.
-    lag_slopes = Dict{Int,Float64}()
-    lag_inputs = Dict{Int,Tuple{Int,Float64,Float64}}()
-    if dst_lag
-        for i in eachindex(r)
-            lag = SF.dst_lag_hours(error_sd[i],ages[i])
-            lag == 0 && continue
-            raw = SF.ErrorDistribution(ZSCORE,q[:,1,i],z["tail"])
-            lag_inputs[i] = (lag,sensors[4][i],sensors[5][i])
-            updated = SF.dst_lag_distribution(raw,lag_inputs[i]...)
-            updated === raw && continue
-            q[:,1,i] = updated.values
-            lag_slopes[i] = updated.lower_slope
-        end
-    end
     offsets = Dict(t=>i for (i,t) in pairs(z["replay_rows"]))
     ord = [offsets[r[j]-1] for j in full]
     nominal = permutedims(z["nominal_nt"][ord,:,:],(3,2,1))
     gap = permutedims(z["gap_nt"][ord,:])
     (; dir, s, r, issue, kind, view, arrived, level, last_level, refs, equation, point, y, q,
        full, ages, error_sd, range_sd, driver, speed, pressure, nominal,
-       gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, mode, years=firstyear:lastyear)
+       gap, tail=Float64(z["tail"]), mode, years=firstyear:lastyear)
 end
 
-function replay_distribution(d,h,i)
-    left = h==1 && hasproperty(d,:lag_slopes) ? get(d.lag_slopes,i,nothing) : nothing
-    return SF.ErrorDistribution(ZSCORE,d.q[:,h,i],d.tail; lower_slope=left)
-end
+replay_distribution(d,h,i) = SF.ErrorDistribution(ZSCORE,d.q[:,h,i],d.tail)
 
 function interval_replay(d,h;step=.01)
     n = length(d.full)
@@ -205,16 +129,8 @@ function interval_replay(d,h;step=.01)
         sd = hasproperty(d,:range_sd) ? d.range_sd[i] : d.error_sd[i]
         extra = isnan(sd) ? 0. : max(sd^2-SF.LEVEL_ERROR_LEARNED_NT^2,0.)
         w = sqrt(1+extra*(2calibration_score(.95)/(y[6]-y[2]))^2)
-        if h==1 && hasproperty(d,:lag_inputs) && haskey(d.lag_inputs,i)
-            # Recalibrate after applying this issue's range controller. The
-            # current width can change eligibility at the lowest knot.
-            raw = SF.ErrorDistribution(ZSCORE,y,d.tail)
-            revised = SF.dst_lag_distribution(raw,d.lag_inputs[i]...)
-            lo[j],hi[j] = clamp(revised.values[2],-2000.,100.),clamp(revised.values[6],-2000.,100.)
-        else
-            low,high = y[4]+w*(y[2]-y[4]),y[4]+w*(y[6]-y[4])
-            lo[j],hi[j] = clamp(low,-2000.,100.),clamp(high,-2000.,100.)
-        end
+        low,high = y[4]+w*(y[2]-y[4]),y[4]+w*(y[6]-y[4])
+        lo[j],hi[j] = clamp(low,-2000.,100.),clamp(high,-2000.,100.)
         lo[j] <= hi[j] || error("invalid corrected interval")
     end
     return lo,hi,width
