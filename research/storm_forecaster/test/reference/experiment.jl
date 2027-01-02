@@ -14,8 +14,8 @@ function record_example(dir)
     write(joinpath(dir,".julia-completed.json"),R.JSON.json((;inputs,steps)))
 end
 
-function example_run(name,bounds,delta,tail,t,data,y)
-    dir = write_split(name,[720,1100],bounds)
+function example_run(name,bounds,delta,tail,t,data,y;train=[720,1100],kwargs...)
+    dir = write_split(name,train,bounds;kwargs...)
     s = R.split_rows(dir)
     names = ["driver_now","v_60b","p_max180","level_error","dst_change_1",
              R.AGE_NAMES...,"p_15","p_30b","p_60b","offset","mean_offset"]
@@ -239,4 +239,31 @@ end
     @test occursin(r"C2 7h all n=744 .* pass",report)
     @test count(contains(" h (coverage = "),split(report,'\n'))==6
     @test occursin("(c2 = 0, c3 = 0, c4 = 0, c5 = 0, passed = true)",report)
+end
+
+@testset "Errors on left-out storms in both views" begin
+    # One storm of a single hour. The run leaves out three days on each side.
+    t = write_rows(60 .* repeat(721:3000,2))
+    n = length(t)÷2
+    write(joinpath(TABLE,"views.i8"),[zeros(Int8,n);ones(Int8,n)])
+    data = [-12. + sin(k) for k in 0:3049]
+    data[1500+1] = -210.
+    write(joinpath(R.STORE,"10.f64"),data)
+    y = [data[i+j+1] for j in 1:7,i in t]
+    write(joinpath(TABLE,"targets.f32"),Float32.(y))
+    bounds = [720,2900]
+    dir = example_run("storm",bounds,0.,.2,t,data,y;train=bounds,leave_out=-200)
+    out = IOBuffer()
+    R.exclusion_errors(dir;io=out)
+    lines = split(strip(String(take!(out))),'\n')
+    @test length(lines)==14
+    # The point rises by 1 nT an hour. The best reference is that line or
+    # the last level.
+    stored(x) = Float64(Float32(x))
+    rms(h,rise) = sqrt(mean(abs2(stored(data[i+1]+rise)-stored(data[i+h+1])) for i in 1500-72:1500+72))
+    for (line,(view,h)) in zip(lines,((v,h) for v in 0:1 for h in 1:7))
+        @test startswith(line,"(fit = \"storm\", view = $view, h = $h, n = 145, ")
+        model,best = parse.(Float64,match(r"model = (\S+), best = (\S+)\)",line).captures)
+        @test model ≈ rms(h,h-1) && best ≈ min(rms(h,0),rms(h,h-1))
+    end
 end
