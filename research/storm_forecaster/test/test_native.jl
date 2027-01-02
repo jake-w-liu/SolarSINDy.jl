@@ -279,9 +279,6 @@ end
     d.point[2,end]=1.3
     @test check().small_lost==1
     @test !check().passed
-    report = R.sparse_groups(devnull,d,zeros(8,n),R.outage_groups(d))
-    @test vec(sum(report.counts;dims=2)) == [check().small,0,1]
-    @test report.stability == [1 0 0; 0 0 0; 0 0 0]
     d.ages[end]=(0,5,5,5)
     @test_throws ErrorException check()
     d.ages[end]=(240,5,5,0)
@@ -341,22 +338,7 @@ else
     include("test_lightgbm.jl")
 end
 
-@testset "Storm weights and weekly sensitivity" begin
-    # Both integer and exact decimal CSV encodings of a whole hour are valid.
-    @test R.block_hour(R.BLOCK_FIRST)
-    @test R.block_hour(Float64(R.BLOCK_LAST))
-    for t in (R.BLOCK_FIRST-60,R.BLOCK_LAST+60,R.BLOCK_FIRST+1,R.BLOCK_FIRST+.5,
-              NaN,Inf,true,missing,"invalid")
-        @test !R.block_hour(t)
-    end
-    gram = Matrix{Float64}(R.I,4,4)
-    @test R.simplex(gram,[-1.,.5,.1,-1.]) ≈ [0.,.5,.1,0.]
-    @test R.simplex(gram,[.9,.9,.3,-1.]) ≈ [.5,.5,0.,0.]
-    @test R.simplex(gram,fill(-1.,4)) == zeros(4)
-    @test R.regime(7200,10,7200)==5
-    @test R.regime(7200,10,70)==6
-    @test R.regime(5,480,5)==4
-    @test_throws ErrorException R.regime(10,7300,0)
+@testset "A loss is checked after leaving out each week" begin
     d = (;issue=60 .* [1,2,169], y=zeros(7,3), point=fill(2.,8,3), refs=ones(7,4,3), last_level=ones(3))
     @test R.weekly_loss(d,1,[1,2])==:single
     @test R.weekly_loss(d,1,[1,2,3])==:persists
@@ -550,44 +532,11 @@ end
     @test_throws "missing persistence" R.align_baselines!(copy(old),now)
 end
 
-@testset "Paired storm and outage sensitivity" begin
-    # Replicating a two-row week must keep both rows. The winning reference
-    # changes when either week is removed.
-    e = [4. 2 5; 3 4 2; 1 1 7; 8 8 0]
-    labels = [20,20,24]
-    before = copy(e)
-    r = R.group_sensitivity(e,labels;samples=200)
-    @test r.omit ≈ [2.,sqrt(12.5)-1]
-    @test r == R.group_sensitivity(e[:,[3,2,1]],reverse(labels);samples=200)
-    @test e == before
-    @test R.error_summary(e).best ≈ sqrt(17)
-    @test R.group_sensitivity(ones(3,4),[1,1,2,3];samples=30).interval == [0.,0.]
-    @test_throws ErrorException R.group_sensitivity(e,[1,1,1])
-    @test_throws ErrorException R.group_sensitivity(e,labels[1:2])
-    @test_throws ErrorException R.group_sensitivity(e[1:2,:],labels)
-    @test_throws ErrorException R.group_sensitivity(e.*Inf,labels)
-    @test_throws ErrorException R.group_sensitivity(e,labels;samples=0)
-    @test R.clock_history(Dict(),true)
-    @test !R.clock_history(Dict(),false)
-    @test !R.clock_history(Dict("leave_out"=>-200),true)
-    @test !R.clock_history(Dict("leave_out_wind"=>10),true)
-    d = (;r=1:2,issue=[120,180],view=1,point=e)
-    @test R.aligned_points(d,d)===e
-    @test_throws ErrorException R.aligned_points(d,merge(d,(;issue=[180,120])))
-    @test_throws ErrorException R.aligned_points(d,merge(d,(;view=0)))
-    dist = [R.SF.ErrorDistribution(R.ZSCORE,collect(-130.:10.:-70.),.2) for _ in 1:8]
-    burton = fill(-140.,7)
-    raw = R.SF.chance_of_lowest(dist,-100.)
-    @test R.StormTrial.chance(dist,burton,-100.;weight=0.)==raw
-    @test raw<=R.StormTrial.chance(dist,burton,-100.)<=R.StormTrial.chance(dist,burton,-100.;weight=1.)<=1
-    @test R.StormTrial.chance(dist,burton,-200.;weight=1.)==R.SF.chance_of_lowest(dist,-200.)
-    for w in (-.1,1.1,NaN)
-        @test_throws ArgumentError R.StormTrial.chance(dist,burton,-100.;weight=w)
-    end
+@testset "Errors on excluded storms need the sealed period" begin
     withenv("STORM_ALLOW_POST2019"=>"1") do
-        @test_throws "sealed assessment" R.sensitivity("absent",:trial,"absent")
-        @test_throws "sealed assessment" R.exclusion_errors("absent",:clock)
+        @test_throws "sealed assessment" R.exclusion_errors("absent")
     end
+    @test_throws "Usage" R.cli(["exclusion","absent","other"])
 end
 
 @testset "Raw predictions and diagnostic inputs fail before censoring" begin
@@ -631,37 +580,6 @@ include("check_station_response.jl")
     @test all(isapprox.([-1.,-1.],result.interval))
     withenv("STORM_ALLOW_POST2019"=>"1") do
         @test_throws "sealed" StationResponseCheck.check("absent","absent")
-    end
-end
-
-@testset "Pressure response matches the independent offline storm calculation" begin
-    start = R.StormTrial.Start(-85.,3.,2.,(5,5,5,60))
-    points = collect(-95.:-1.:-102.)
-    curve = [-132.,-122.,-107.,-98.,-82.,-71.,-55.]
-    q = repeat(curve,1,8)
-    for inputs in ((1.,2.,1.),(3.,2.,3.),(2.,2.,NaN))
-        reference, first = R.StormTrial.adaptive(start,points,q,zeros(7),(inputs...,0.,0.))
-        expected = copy(points)
-        weight = R.SF.station_pressure_weight(inputs...)
-        for h in 5:7
-            R.SF.station_pressure!(expected,h,weight,q[4,h],q[2,h])
-        end
-        @test reference ≈ expected atol=1e-12
-        @test first==curve
-    end
-    # A large reported error can widen a range without becoming a driver.
-    inputs = (2.,2.,2.,0.,0.)
-    for sd in (18.541033f0,nextfloat(18.541033f0),50000.)
-        s = R.StormTrial.Start(-85.,3.,sd,(5,5,5,60))
-        reference, first = R.StormTrial.adaptive(s,points,q,zeros(7),inputs)
-        expected = copy(points)
-        if sd==18.541033f0
-            for h in 5:7
-                R.SF.station_pressure!(expected,h,7/25,q[4,h],q[2,h])
-            end
-        end
-        @test reference ≈ expected atol=1e-12
-        @test first==curve
     end
 end
 
@@ -830,7 +748,6 @@ end
             @test_throws "sealed assessment" R.replay("absent",2014,2019,0,:default;ground_model=m)
         end
         @test_throws "archive" R.replay("absent",2014,2019,1,:default;ground_model=m)
-        @test_throws "archive" R.replay("absent",2014,2019,0,:trial;ground_model=m)
         text = read(file,String)
         for bad in (replace(text,"DstGround1"=>"DstGround2"),replace(text,"2014"=>"2012"),
                     replace(text,"0.0,"=>"1.0,"),text*"extra\n","",repeat("1",4097))
@@ -864,10 +781,8 @@ end
             @test_throws "sealed" R.fit_station("absent")
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;plasma_relaxation=true)
             @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;dst_lag=true)
-            @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:recovery;station_response=true)
-            for mode in R.MODES
-                @test_throws "sealed assessment" R.replay("absent",2014,2019,1,mode;station_model=m)
-            end
+            @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;station_response=true)
+            @test_throws "sealed assessment" R.replay("absent",2014,2019,1,:default;station_model=m)
         end
         @test_throws ErrorException R.write_station(m,file)
         @test R.replay_options(String[])==(nothing,false,false,false,nothing,false)
@@ -882,17 +797,8 @@ end
         @test R.replay_options(["--plasma-partition","--plasma-relaxation"]) ==
               (nothing,true,false,false,nothing,true)
         @test_throws ErrorException R.replay_options(["--plasma-partition","--plasma-partition"])
-        @test_throws ErrorException R.replay("",2014,2019,0,:recovery;plasma_partition=true)
-        for (view,mode) in ((1,:default),(0,:trial),(0,:adaptive),(0,:clock))
-            @test_throws ErrorException R.replay("",2014,2019,view,mode;
-                plasma_partition=true,plasma_relaxation=true)
-        end
-        for mode in (:clock,:adaptive,:trial)
-            @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;station_response=true)
-        end
-        for mode in (:adaptive,:trial)
-            @test_throws "already adjust" R.replay("absent",2014,2019,0,mode;dst_lag=true)
-        end
+        @test_throws ErrorException R.replay("",2014,2019,0,:default;plasma_partition=true)
+        @test_throws ErrorException R.replay("",2014,2019,1,:default;plasma_partition=true,plasma_relaxation=true)
         for args in (["--station",file,"--plasma-relaxation"],["--plasma-relaxation","--station",file])
             @test R.replay_options(args)==(m,true,false,false,nothing,false)
         end
@@ -939,7 +845,7 @@ include("check_plasma_partition.jl")
     @test forest(Float32[])==900.
     @test_throws ErrorException P.held_range(forest,3)
     @test_throws ErrorException P.held_range(P.held_range(forest,1),0)
-    @test_throws "through 2013" R.replay("",2013,2019,0,:recovery;plasma_partition=true,plasma_relaxation=true)
+    @test_throws "through 2013" R.replay("",2013,2019,0,:default;plasma_partition=true,plasma_relaxation=true)
     # The optimum exactly matches each target on a different branch.
     a = (issue=[P.minute(1996),P.minute(1997)],train=trues(2),y=[-68.,-122.],
          p=[-70.,-120.],main=[8.,0.],tail=[0.,-64.])
@@ -1047,7 +953,6 @@ end
         line = split(String(take!(io)),'\n')[group+2]
         @test occursin("threshold = 0.05, hours = $expected,",line)
     end
-    @test_throws ErrorException R.watch_rates(merge(d,(;mode=:trial));io=devnull)
     withenv("HOLD_SCORES"=>"1") do
         @test_throws "disables assessment" R.watch_rates(d;io=devnull)
     end

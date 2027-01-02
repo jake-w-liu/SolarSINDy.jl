@@ -16,11 +16,9 @@ end
     d.point[8,29] = -120.
     # At these issues the separately fitted minimum crosses with
     # probability one, yet none of the seven hours can cross.
-    for mode in (:default,:recovery)
-        raw = watch_output(merge(d,(;mode)))
-        pos = findfirst(startswith("(limit = -100.0,"),raw)
-        @test count(contains("hours = 0, known_hours = 0,"),raw[pos+2:pos+5])==4
-    end
+    raw = watch_output(d)
+    pos = findfirst(startswith("(limit = -100.0,"),raw)
+    @test count(contains("hours = 0, known_hours = 0,"),raw[pos+2:pos+5])==4
     # Seven hourly probabilities of .05 permit a .35 crossing chance.
     # This triggers all four watches with no single hour above .05.
     d.q[:,1:7,[10,28]] .-= 98.

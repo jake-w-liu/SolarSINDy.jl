@@ -25,13 +25,10 @@ end
 # The reference examples use half a unit in the last compared decimal
 # place for seven, nine and thirteen places (5e-8, 5e-10, 5e-14).
 # Direct arithmetic permits 1e-14, or 1e-12 for normal-score transforms.
-# The independent convex solver stops at an objective gap of 1e-11.
-# Its historical comparison tolerance is 1e-8 in objective units.
 # Two rounded Float32 Dst columns can differ by up to 2e-5 nT here.
 #
 # Frozen PCG64 samples use 256 strips for the standard normal draws.
 # opinion.csv stores 25 six-row cases from seed 123 in nT.
-# block.csv stores 80 predictor rows and 10 right sides from seed 128.
 function frozen(file)
     rows = Iterators.drop(readlines(joinpath(@__DIR__,file)),1)
     return reduce(hcat, (parse.(Float64,split(line,',')) for line in rows))
@@ -45,7 +42,5 @@ end
     include("watches.jl")
     include("full.jl")
     include("experiment.jl")
-    include("blocks.jl")
-    include("trials.jl")
     include("dispatch.jl")
 end

@@ -18,7 +18,7 @@ function example_run(name,bounds,delta,tail,t,data,y)
     dir = write_split(name,[720,1100],bounds)
     s = R.split_rows(dir)
     names = ["driver_now","v_60b","p_max180","level_error","dst_change_1",
-             R.AGE_NAMES...,R.StormTrial.ADAPTIVE_INPUTS...]
+             R.AGE_NAMES...,"p_15","p_30b","p_60b","offset","mean_offset"]
     write(joinpath(dir,"names.txt"),join(names,'\n'))
     write(joinpath(dir,"inputs.f32"),ones(Float32,length(names),length(t)))
     values = [data[i+1]+k for k in 0:7,i in t]
@@ -88,7 +88,7 @@ end
     end
     @test ref[[1,2,1]] ≈ [19.,2.,19.] atol=2e-5 rtol=0
     @test_throws "duplicate full hours" paired_runs([a,a])
-    @test_throws "wrong split" R.exclusion_errors(a,:trial)
+    @test_throws "wrong split" R.exclusion_errors(a)
     @test_throws "no assessment rows" R.replay(a,1995,1995,1,:default)
     for d in runs
         out = IOBuffer()
@@ -158,20 +158,16 @@ end
     write(refsfile,refs)
     record_example(a)
 
-    # Only ordinary issues in the same view enter a clock correction.
-    # Keep the first measured residual but change which history can use it.
-    clock = R.replay(a,1995,1995,0,:clock)
-    nextday = findfirst(==(first(d.issue)+1440),d.issue)
-    @test clock.point[1,nextday]!=d.point[1,nextday]
+    # A view without rows of its own and a partial hour change the sample
+    # only in the expected places.
     views = joinpath(TABLE,"views.i8")
     flags = read(views)
     flags[firstrow] = 1
     write(views,flags)
     record_example(a)
-    mixed = R.replay(a,1995,1995,0,:clock)
-    @test mixed.issue==d.issue[2:end]
-    @test mixed.point[:,nextday-1]==d.point[:,nextday]
-    @test R.replay(a,1995,1995,1,:clock).issue==d.issue[1:1]
+    mixed = R.replay(a,1995,1995,0,:default)
+    @test mixed.issue==d.issue[2:end] && mixed.point==d.point[:,2:end]
+    @test R.replay(a,1995,1995,1,:default).issue==d.issue[1:1]
     flags[firstrow] = 0
     write(views,flags)
     issues = joinpath(TABLE,"issues.i64")
@@ -184,9 +180,9 @@ end
     z["gap_nt"] = z["gap_nt"][2:end,:]
     R.NPZ.npzwrite(file,z)
     record_example(a)
-    between = R.replay(a,1995,1995,0,:clock)
+    between = R.replay(a,1995,1995,0,:default)
     @test between.issue[1]==d.issue[1]+5
-    @test between.point[:,nextday]==d.point[:,nextday]
+    @test between.full==2:length(d.issue) && between.point==d.point
     times[firstrow] -= 5
     write(issues,times)
     write(file,original)

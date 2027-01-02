@@ -85,7 +85,6 @@ function watch_at(dist, chance, level, p)
 end
 
 function watch_rates(d; io=stdout)
-    d.mode in (:default,:recovery) || error("watches require default or recovery mode")
     hasproperty(d,:kind) || error("expected ordinary full hours")
     idx = d.full
     hours = ordinary_hours(d)

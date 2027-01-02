@@ -1,12 +1,7 @@
 const LEADS = (1,2,3,4,6,7)
-const MODES = (:default, :recovery, :clock, :adaptive, :trial)
 const AGE_NAMES = ("field_age","plasma_age","index_age","dst_age")
 const LOSS_NAMES = ("wind late","plasma lost","wind lost","minute index lost","hourly Dst late",
                     "Dst and index late","no storm index")
-
-# A storm holdout contains separated test periods surrounded by training
-# hours. It cannot supply an uninterrupted history of forecast residuals.
-clock_history(spec, enabled) = enabled && !held(spec)
 
 # The training archive includes the uncertainty of any available minute
 # index. A missing minute feature stays missing even when the hourly
@@ -39,20 +34,17 @@ function add_station_error!(q,sd,tail)
     return q
 end
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, plasma_partition::Bool=false)
-    view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
-    dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
-    station_response && !(mode in (:default,:recovery)) &&
-        error("use station response only with default or recovery")
+# The only mode scores the saved forecasts as they are.
+function replay(dir, firstyear, lastyear, view, mode=:default; station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, plasma_partition::Bool=false)
+    view in (0,1) && mode===:default && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     plasma_partition && firstyear<year(SF.PLASMA_PARTITION_AVAILABLE) && error("fixed plasma partition shares use training data through 2013")
-    plasma_partition && !(plasma_relaxation && view==0 && mode in (:default,:recovery)) &&
-        error("plasma partition requires archive default or recovery with plasma relaxation")
+    plasma_partition && !(plasma_relaxation && view==0) &&
+        error("plasma partition requires the archive view with plasma relaxation")
     ground = !isnothing(ground_model)
-    ground && !(view==0 && mode in (:default,:recovery)) &&
-        error("use the ground fit only with archive default or recovery")
+    ground && view!=0 && error("use the ground fit only with the archive view")
     ground && !isnothing(ground_model.activity) && !plasma_relaxation &&
         error("second-hour ground model requires plasma relaxation")
-    (ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
+    (ground || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
@@ -60,7 +52,6 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     s = masks_for(dir)
     ground && held(s.spec) && error("ground replay requires a chronological split")
     plasma_partition && held(s.spec) && error("plasma partition requires a chronological split")
-    history = clock_history(s.spec, use_clock)
     z = read_ranges(dir,s)
     pos = findall(j -> begin
         i = z["rows"][j]+1
@@ -90,7 +81,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     bins = map(input, AGE_NAMES)
     all(v -> all(x->isinteger(x) && 0<=x<=SF.AGE_LIMIT_BINS,v),bins) || error("invalid sensor age")
     ages = [ntuple(k->5Int(bins[k][i]),4) for i in eachindex(r)]
-    driver, error_sd, change = input("driver_now"), input("level_error"), input("dst_change_1")
+    driver, error_sd = input("driver_now"), input("level_error")
     speed, pressure = input("v_60b"), input("p_max180")
     # A missing index has no stated error. An infinite stated error would
     # otherwise expand the scored interval to both physical limits.
@@ -106,43 +97,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     end
     all(v->0<=v<Inf,driver) || error("invalid current driver")
     all(optional,speed) && all(optional,pressure) || error("invalid speed or pressure")
-    sensors = map(input, StormTrial.ADAPTIVE_INPUTS)
-    past = Dict{Int,Vector{Float64}}()
-    trial_ranges = Dict{Int,Tuple{Int,Float64}}()
-    if mode != :default
-        for i in eachindex(r)
-            start = StormTrial.Start(level[i],driver[i],error_sd[i],ages[i])
-            p = @view point[:,i]
-            if mode in (:clock,:adaptive,:trial)
-                bias = history ? StormTrial.correction(past,issue[i],start,arrived[i],view==1) : zeros(7)
-                original = copy(p)
-                obrien = refs[:,2,i]
-                trial = StormTrial.points(start,original,last_level[i],obrien,bias)
-                median = q[4,1,i]
-                lag,shift = StormTrial.first_range(start,median,sensors[4][i],sensors[5][i]; adaptive=mode!=:clock)
-                if kind[i]==0 && issue[i]%60==0 && (lag!=0 || !iszero(shift))
-                    trial_ranges[i] = (lag,shift)
-                end
-                if mode == :clock
-                    p[:] = trial
-                    slope = shift/(q[6,1,i]-median)
-                    for k in 5:7
-                        q[k,1,i] += (q[k,1,i]-median)*slope
-                    end
-                else
-                    data = map(v->v[i],sensors)
-                    p[:], q[:,1,i] = StormTrial.adaptive(start,trial,q[:,:,i],obrien,data)
-                end
-                if history && kind[i]==0 && issue[i]%60==0 && StormTrial.quiet(start)
-                    # correction() checks maturity of each target at the query's own arrival cutoff.
-                    past[issue[i]÷60] = prior_errors(issue[i],view,@view(y[:,i]),original)
-                end
-            end
-            if mode in (:recovery,:trial)
-                SF.plasma_recovery!(p,equation[:,i],level[i],error_sd[i],ages[i],change[i])
-            end
-        end
-    end
+    sensors = map(input, ("p_15", "p_30b", "p_60b", "offset", "mean_offset"))
     if plasma_relaxation
         for j in eachindex(r)
             if isfinite(error_sd[j]) && SF.use_relaxation(level[j],driver[j],ages[j])
@@ -211,11 +166,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     gap = permutedims(z["gap_nt"][ord,:])
     (; dir, s, r, issue, kind, view, arrived, level, last_level, refs, equation, point, y, q,
        full, ages, error_sd, range_sd, driver, speed, pressure, nominal,
-       gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, trial_ranges, mode, years=firstyear:lastyear)
-end
-
-function prior_errors(issue,view,y,point)
-    return [feedback_available(issue,h,view) ? y[h]-point[h] : NaN for h in 1:7]
+       gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, mode, years=firstyear:lastyear)
 end
 
 function replay_distribution(d,h,i)
@@ -262,17 +213,6 @@ function interval_replay(d,h;step=.01)
             lo[j],hi[j] = clamp(revised.values[2],-2000.,100.),clamp(revised.values[6],-2000.,100.)
         else
             low,high = y[4]+w*(y[2]-y[4]),y[4]+w*(y[6]-y[4])
-            # The development trials transform the first hour after station
-            # uncertainty. The slow correction must learn from those limits.
-            if h==1 && hasproperty(d,:trial_ranges) && haskey(d.trial_ranges,i)
-                lag,shift = d.trial_ranges[i]
-                if lag>0
-                    low = StormTrial.lag_knot(low,y[4],2,lag,shift)
-                    high = StormTrial.lag_knot(high,y[4],6,lag,shift)
-                else
-                    high += shift
-                end
-            end
             lo[j],hi[j] = clamp(low,-2000.,100.),clamp(high,-2000.,100.)
         end
         lo[j] <= hi[j] || error("invalid corrected interval")

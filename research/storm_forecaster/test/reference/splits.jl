@@ -1,7 +1,4 @@
 @testset "UTC year boundary and seven-hour target limit" begin
-    # Keep the historical two-argument staging contract as a text check.
-    archived = joinpath(@__DIR__,"..","..","collect_present.py")
-    @test occursin("RUNS, OUT = sys.argv[1:3]",read(archived,String))
     # Reproduce the two timestamps in each of the six annual exports.
     t = [R.utc_hour("$(year)-12-31T$(h):00:00Z") for year in 2014:2019 for h in 16:17]
     eligible = filter(j->R.within_scope(60*(j+1)),t)
@@ -102,6 +99,6 @@ end
     withenv("HOLD_SCORES"=>"1") do
         @test_throws "HOLD_SCORES" R.replay("absent",2014,2019,0,:default)
         @test_throws "HOLD_SCORES" R.fallback_check(joinpath(RUNS,"origin"))
-        @test_throws "HOLD_SCORES" R.exclusion_errors(joinpath(RUNS,"held"),:trial)
+        @test_throws "HOLD_SCORES" R.exclusion_errors(joinpath(RUNS,"held"))
     end
 end

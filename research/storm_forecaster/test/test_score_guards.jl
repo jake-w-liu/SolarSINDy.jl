@@ -38,7 +38,6 @@ end
         @test_throws "disables assessment" R.point_checks(output,1,y[1,:],y[1,:],zeros(n,1),["all"=>trues(n)],t)
         @test_throws "disables assessment" R.range_checks(output,d,c,1,y[1,:],idx,[])
         @test_throws "disables assessment" R.odds_checks(output,d,c,1,y[1,:],idx,odds)
-        @test_throws "disables assessment" R.sparse_groups(output,d,zeros(8,n),Dict())
         @test position(output)==0
     end
     # Bare comparison arrays carry their clock on the control side.

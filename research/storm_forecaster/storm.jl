@@ -3,7 +3,6 @@ module StormResearch
 using Dates, Libdl, Mmap, Statistics, Random, Printf, LinearAlgebra, SHA
 import JSON, SpecialFunctions, NPZ, CSV, ZipFile
 include("references.jl")
-include("storm_trial.jl")
 include("native/selection.jl")
 include("native/trees.jl")
 include("native/fitting.jl")
@@ -18,8 +17,7 @@ include("native/ground.jl")
 include("native/score_errors.jl")
 include("native/replay.jl")
 include("native/full_hours.jl")
-include("native/blocks.jl")
-include("native/sensitivity.jl")
+include("native/exclusion.jl")
 include("native/watches.jl")
 include("native/fallback.jl")
 
@@ -76,15 +74,8 @@ function cli(args)
     elseif length(args)==3 && args[1]=="verify"
         dir = checked_run(args[2])
         subprocess("check_package.jl",dir,abspath(args[3]))
-    elseif length(args)==4 && args[1]=="sensitivity"
-        sensitivity(checked_run(args[2]),Symbol(args[3]),abspath(args[4]))
-    elseif length(args)==3 && args[1]=="exclusion"
-        exclusion_errors(checked_run(args[2]),Symbol(args[3]))
-    elseif length(args)==3 && args[1]=="blocks"
-        d = blocked_replay(args[2])
-        outage = outage_check(d).passed
-        full = full_check(d,abspath(args[3])).passed
-        return outage && full
+    elseif length(args)==3 && args[1]=="exclusion" && args[3]=="default"
+        exclusion_errors(checked_run(args[2]))
     elseif length(args)>=6 && args[1] in ("outages","outages-all","full","assess","watches")
         stage = args[1]
         outages_only = stage in ("outages","outages-all")
@@ -116,13 +107,11 @@ function cli(args)
             storm.jl station NAME NEW_FILE [--carry]
             storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
-            storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
-            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--plasma-partition]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--plasma-partition]
-            storm.jl sensitivity NAME MODE BASELINE_ROOT
-            storm.jl exclusion NAME MODE
-            storm.jl blocks PAIRED_CSV BASELINE_ROOT
-            VIEW is 0 for archive or 1 for received. MODE is default, recovery, clock, adaptive or trial.""")
+            storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default [replay options]
+            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW default [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--plasma-partition]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW default BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--plasma-partition]
+            storm.jl exclusion NAME default
+            VIEW is 0 for archive or 1 for received.""")
     end
     return true
 end

@@ -468,24 +468,19 @@ function storm_odds(d)
     odds = zeros(8,length(d.full),3)
     for (j,i) in pairs(d.full)
         distributions = [replay_distribution(d,h,i) for h in 1:8]
-        historic = d.mode in (:clock,:adaptive,:trial,:blocked)
-        grid = !historic && distributions isa Vector{SF.ErrorDistribution} ?
-            SF.crossing_grid(distributions) : nothing
+        grid = distributions isa Vector{SF.ErrorDistribution} ? SF.crossing_grid(distributions) : nothing
         for (l,x) in pairs(THRESHOLDS)
             for h in 1:7
                 odds[h,j,l] = SF.probability_below(distributions[h],x)
             end
-            odds[8,j,l] = if historic
-                StormTrial.chance(distributions,d.refs[:,4,i],x)
-            elseif isnothing(grid)
+            odds[8,j,l] = if isnothing(grid)
                 SF.chance_of_lowest(distributions,x)
             else
                 SF.crossing_probability(distributions,grid,x)
             end
             hourly = @view odds[1:7,j,l]
-            limit = historic ? 1.0 : min(1.0,sum(hourly))
-            maximum(hourly) <= odds[8,j,l] <= limit || error("invalid window probability")
-            if !historic && l > 1
+            maximum(hourly) <= odds[8,j,l] <= min(1.0,sum(hourly)) || error("invalid window probability")
+            if l > 1
                 inc = odds[8,j,l-1] - odds[8,j,l]
                 total = sum(h->odds[h,j,l-1]-odds[h,j,l],1:7)
                 0 <= inc <= total + 32eps() || error("inconsistent crossing increments")

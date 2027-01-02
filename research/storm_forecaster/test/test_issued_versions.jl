@@ -39,22 +39,7 @@ end
     end
 end
 
-@testset "The daily adjustment and the interval use the same versions" begin
-    for t in (DateTime(2011,2,8,17),DateTime(2012,2,8,16),
-              DateTime(2016,2,29,17),DateTime(2019,12,8,15)), view in (0,1)
-        minute = Dates.value(t-DateTime(1995))÷60000
-        y = collect(1.:7.)
-        e = R.prior_errors(minute,view,y,zeros(8))
-        start = R.StormTrial.Start(0.,.5,1.,(5,5,5,0))
-        known = minute+1440
-        result = R.StormTrial.correction(Dict(minute÷60=>e),known,start,known,view==1)
-        for h in 1:7
-            blocked = view==1 && day(t)==8 && hour(t)+h>=23
-            @test isnan(e[h])==blocked
-            @test result[h] ≈ (blocked ? 0. : h/31)
-        end
-        @test y==collect(1.:7.)
-    end
+@testset "Feedback stops at the daily change of the Dst version" begin
     # The first revision takes effect at 00:00 on 9 February.
     last = Dates.value(DateTime(2011,2,9)-DateTime(1995))÷60000
     for h in 1:7

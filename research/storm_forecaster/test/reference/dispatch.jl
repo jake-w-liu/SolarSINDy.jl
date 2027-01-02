@@ -1,17 +1,3 @@
-# Test the trial's early exit with a local policy double. There are no
-# archive bindings here. The process-wide seal never changes.
-module TrialSeal
-using Printf
-import ..StormResearch: SF
-allow_post2019() = true
-include(joinpath(@__DIR__,"..","..","native","replay.jl"))
-end
-
-@testset "Trial diagnostics require a sealed later period" begin
-    @test_throws "sealed assessment" TrialSeal.replay("absent",2014,2019,1,:trial)
-    @test !R.allow_post2019()
-end
-
 # Supply only the two report results. Leave the command dispatch under test.
 struct ReportProbe
     calls::Vector{Any}
@@ -34,19 +20,19 @@ end
 @testset "Both assessment reports run on failure" begin
     for both in (false,true)
         x = ReportProbe(Any[],both)
-        @test !R.cli(Any["assess",x,"2014","2019","1","trial",HOME])
-        @test x.calls[1]==(2014:2019,1,:trial)
+        @test !R.cli(Any["assess",x,"2014","2019","1","default",HOME])
+        @test x.calls[1]==(2014:2019,1,:default)
         @test x.calls[2]==(:outages,false,both ? "C8" : "")
         @test x.calls[3]==(:full,HOME,"C3")
     end
 end
 
-# Weekly sensitivity is invoked only for cells with a larger RMSE.
+# The weekly check is invoked only for cells with a larger RMSE.
 function weekly_status(e,labels)
     n = size(e,1)
     length(labels)==n || throw(DimensionMismatch("one week per error row"))
-    summary = R.error_summary(permutedims(e))
-    summary.trial<=summary.best && return nothing
+    rms = sqrt.(vec(mean(abs2,e;dims=1)))
+    rms[2]<=minimum(rms[3:end]) && return nothing
     issue = 60 .* (168 .* labels .+ 1)
     refs = permutedims(e[:,[3,4,3,4]])
     d = (;issue,point=reshape(e[:,2],1,n),y=zeros(1,n),last_level=e[:,3],
@@ -84,13 +70,4 @@ S.chance_of_lowest(v::Vector{<:CurveProbe},x) = first(v).value
         @test_throws "invalid window probability" R.storm_odds(OddsProbe(1:3,:default,bad))
     end
     @test all(==(.5),R.storm_odds(OddsProbe(1:3,:default,.5)))
-end
-
-@testset "Reselect references after removing a group" begin
-    e = [0. 1. 0. 4.; 0. -1. 0. -4.; 0. 2. 3. 1.]'
-    a = R.group_sensitivity(e,[0,0,1])
-    @test a.omit==[1.,1.]
-    @test all(isapprox.(a.interval,[sqrt(2)-sqrt(3),1.];rtol=1e-14,atol=0))
-    @test_throws "two groups" R.group_sensitivity(e,[0,0,0])
-    @test_throws "one group" R.group_sensitivity(e,[0,1])
 end

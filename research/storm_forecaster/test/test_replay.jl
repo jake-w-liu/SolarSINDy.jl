@@ -2,8 +2,7 @@ using Test
 isdefined(@__MODULE__,:StormResearch) || include(joinpath(@__DIR__,"..","storm.jl"))
 
 # Synthetic training record with a partial hour followed by eight full hours.
-# The two views exercise the lag and station rules separately.
-function trial_replay_fixture(R,dir,tab,view;stale=false, inputs=())
+function replay_fixture(R,dir,tab,view;stale=false, inputs=())
     hours = [170000; 170279:170287]
     issues = 60 .* (hours .+ 1)
     issues[2] += 5
@@ -22,7 +21,7 @@ function trial_replay_fixture(R,dir,tab,view;stale=false, inputs=())
     for file in ("left_out.u8","left_out_targets.u8")
         write(joinpath(dir,file),zeros(UInt8,last(hours)+200))
     end
-    names = String[R.AGE_NAMES...,"driver_now","level_error","dst_change_1",R.StormTrial.ADAPTIVE_INPUTS...,"v_60b","p_max180"]
+    names = String[R.AGE_NAMES...,"driver_now","level_error","dst_change_1","p_15","p_30b","p_60b","offset","mean_offset","v_60b","p_max180"]
     append!(names,["spread_$k" for k in 1:7])
     x = zeros(Float32,length(names),n)
     x[1:3,:] .= 1
@@ -56,34 +55,30 @@ function trial_replay_fixture(R,dir,tab,view;stale=false, inputs=())
     write(joinpath(dir,".julia-completed.json"),R.JSON.json(Dict("inputs"=>Dict("files"=>inputs),"steps"=>steps)))
 end
 
-@testset "Slow correction learns from the development trial intervals" begin
+@testset "Slow correction learns from the saved intervals" begin
     R = StormResearch
     for view in 0:1
         mktempdir() do root
             dir = mkdir(joinpath(root,"run"))
             tab = mkdir(joinpath(root,"table"))
-            trial_replay_fixture(R,dir,tab,view)
+            replay_fixture(R,dir,tab,view)
             withenv("STORM_TABLE"=>tab) do
-                for mode in (:default,:recovery,:clock,:adaptive,:trial)
-                    d = R.replay(dir,2014,2014,view,mode)
-                    lag = view==0 && mode in (:adaptive,:trial)
-                    margin = view==1 && mode in (:clock,:adaptive,:trial)
-                    lower,upper,width = R.interval_replay(d,1)
-                    lo,hi,_ = R.interval_replay(d,1;step=0.)
-                    @test d.full==collect(2:9)
-                    @test lo ≈ d.q[2,1,d.full]
-                    @test hi ≈ d.q[6,1,d.full]
-                    # Once the first outcome arrives, only the changed limits
-                    # contain it. Drift starts with the following full hour.
-                    j = view==0 ? 2 : 4
-                    w = exp(lag || margin ? -.001 : .009)
-                    @test all(isone,width[1:j-1])
-                    @test width[j] ≈ w
-                    spread = sqrt((2w)^2 + (lag ? 2*1.6448536269514722^2 : 0.))
-                    @test lower[j] ≈ (lag ? .5 : 0.)-spread
-                    @test upper[j] ≈ (lag ? .5 : margin ? 1. : 0.)+spread
-                    @test R.interval_replay(d,2;step=0.)[2] == fill(2.,8)
-                end
+                d = R.replay(dir,2014,2014,view,:default)
+                @test_throws "invalid assessment" R.replay(dir,2014,2014,view,:other)
+                lower,upper,width = R.interval_replay(d,1)
+                lo,hi,_ = R.interval_replay(d,1;step=0.)
+                @test d.full==collect(2:9)
+                @test lo ≈ d.q[2,1,d.full]
+                @test hi ≈ d.q[6,1,d.full]
+                # Once the first outcome arrives, only the changed limits
+                # contain it. Drift starts with the following full hour.
+                j = view==0 ? 2 : 4
+                w = exp(.009)
+                @test all(isone,width[1:j-1])
+                @test width[j] ≈ w
+                @test lower[j] ≈ -2w
+                @test upper[j] ≈ 2w
+                @test R.interval_replay(d,2;step=0.)[2] == fill(2.,8)
             end
         end
     end
@@ -95,7 +90,7 @@ end
         mktempdir() do root
             dir = mkdir(joinpath(root,"run"))
             tab = mkdir(joinpath(root,"table"))
-            trial_replay_fixture(R,dir,tab,1;kwargs...)
+            replay_fixture(R,dir,tab,1;kwargs...)
             withenv("STORM_TABLE"=>tab) do
                 R.replay(dir,2014,2014,1,:default)
             end
