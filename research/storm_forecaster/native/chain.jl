@@ -111,7 +111,7 @@ function training_record(dir)
     lock = joinpath(dir,".chain.lock")
     (ispath(lock) || islink(lock)) && error("training lock present in $dir")
     records = [joinpath(dir,f) for f in (".julia-completed.json",".completed.json")]
-    # run_chain.py uses .completed.tmp before committing .completed.json.
+    # Runs of 2026 wrote .completed.tmp before .completed.json.
     pending = [records .* ".tmp"; joinpath(dir,".completed.tmp")]
     any(p -> ispath(p) || islink(p),pending) && error("incomplete training record")
     active = filter(p -> ispath(p) || islink(p),records)

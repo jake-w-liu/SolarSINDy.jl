@@ -200,7 +200,7 @@ end
     end
     fixture() do d,input
         fit(clean)
-        # The historical trainer writes .completed.tmp before its rename.
+        # Runs of 2026 wrote .completed.tmp before its rename.
         tmp = joinpath(d,".completed.tmp")
         write(tmp,"{")
         @test_throws "incomplete training record" R.verify_replay_files(d)

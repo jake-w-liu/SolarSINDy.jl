@@ -9,7 +9,7 @@ function check_storm_fixture(SF, fixtures, weights)
     plain = SF.equation_only_model()
     @test plain.equation == model.equation
     @test plain.second == model.second
-    # The five relative errors from fallback_errors.py use the training years only.
+    # The five relative errors come from `storm.jl fallback` on the training years.
     @test SF.EQUATION_ONLY_ERRORS == [-2.47, -0.96, -0.21, 0.48, 1.71]
     records = filter(s -> !startswith(s, "#"), readlines(joinpath(fixtures, "storm.txt")))
     # The identity may contain spaces. The last field is the UTC start of the history.

@@ -70,7 +70,7 @@ row_moments(rows) = (own = [r for r in rows if r.estimate > 0]; permutedims([get
 first_dst(e::Estimates, hour) = 0 <= hour < size(e.hourly, 2) ? Float64(e.hourly[13, hour+1]) : NaN
 
 """
-Hourly Dst in the two versions that users saw (shown_dst.py): `early` for issues on days 1 to 8 of a month, `late` for the other days.
+Hourly Dst in the two versions that users saw (written by `ingest.jl shown`): `early` for issues on days 1 to 8 of a month, `late` for the other days.
 Hours without a known version have the value of the archive. Both series begin at the first hourly value of the history.
 """
 struct ShownDst

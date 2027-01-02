@@ -3,7 +3,7 @@
 #
 #   fit_equation.jl RUN FIRST_HOUR LAST_HOUR      RUN is the folder of the run; it gets the file `equation`
 #
-# Hours are counted from 1995-01-01. The hours marked in left_out.u8 of the run (train.py split) are not used.
+# Hours are counted from 1995-01-01. The hours marked in left_out.u8 of the run are not used.
 include(joinpath(@__DIR__, "build_table_core.jl"))
 
 # b, c0, a, E0, tau_extra, E_tau, Es, p, f, tau_slow, tau_min; Es, tau_slow and tau_min stay as they are

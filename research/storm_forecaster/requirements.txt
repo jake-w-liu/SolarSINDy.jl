@@ -1,8 +1,0 @@
-# Forecast training and synthetic checks on Python 3.14
-lightgbm==4.7.0
-narwhals==2.31.0
-numpy==2.6.0
-pandas==3.1.2
-python-dateutil==4.0.0
-scipy==1.18.1
-tzdata==2026.6
