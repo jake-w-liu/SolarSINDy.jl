@@ -303,7 +303,8 @@ deploy/         served bundles, launchd + systemd templates, env template
 validation/     research and operational-validation scripts
 data/           tracked coefficients, catalogs, ensemble draws
 examples/       runnable examples (live monitor, verification, review)
-research/       programs behind the storm odds and the bootstrap of the paper on coronal mass ejections
+research/       training of the storm forecaster, programs behind the storm odds, and the bootstrap of the paper on coronal
+                mass ejections
 docs/           sources of the manual
 var/monitor/    live state (gitignored): logs, forecast log, cold archive
 ```
