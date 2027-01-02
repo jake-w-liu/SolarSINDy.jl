@@ -314,8 +314,9 @@ that they had not seen.
 two published equations with two assumptions about the coming wind.
 
 - **C8.** The model must be at least as good as the best reference in every group, even if the group has one observation.
-  A report beside each loss says whether it disappears when one week is left out. Groups with 200 or more outcomes also
-  need a coverage of 85%.
+  Groups with 200 or more outcomes also need a coverage of 85%. A loss in a group with fewer than 30 outcomes can rest on a
+  single storm. The last line of the report therefore counts how many of these losses persist without any one of their
+  weeks, how many reverse, and how many have one week only.
 - **C10.** In each quarter of the hour the model must be better than the best reference, with a coverage of 85 to 95%.
 
 ### Alerts and watches
