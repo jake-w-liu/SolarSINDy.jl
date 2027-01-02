@@ -1189,6 +1189,13 @@ end
             @test L._complete_issuance_cycle(log_path, bound)
             @test !L._complete_issuance_cycle(log_path, bound + L.Millisecond(sign))
         end
+        # A second cycle in the same hour keeps the pending rows of the first one. It is complete
+        # when every horizon reported success, whichever interval policy it would have used.
+        again(at, policy=:static; fail=0) = L._issue_horizon_cycle!((issue_time=at,); log_path, calibration_path=L.OPERATIONAL_CALIB,
+            interval_policy=policy, issue_fn=(cfg; kw...) -> cfg.horizon_hours == fail ? error("no data") : (row_idx=1,))
+        @test again(issue + L.Minute(40)) == again(issue + L.Minute(40), :aci) == (succeeded=4, complete=true)
+        @test again(issue + L.Minute(40); fail=2) == (succeeded=3, complete=false)
+        @test !again(issue + L.Hour(1)).complete && !again(issue - L.Minute(6)).complete
         static_rows = copy(cycle_rows)
         static_rows.interval_source .= "conformal"
         write_table(log_path, static_rows)

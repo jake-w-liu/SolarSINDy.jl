@@ -310,6 +310,7 @@ function save_corrector(path, c::Corrector)
         check = load_corrector(temp)
         check.rate==c.rate && check.shift==c.shift && check.waiting==c.waiting ||
             error("ground correction changed while saving $path")
+        chmod(temp, isfile(path) ? filemode(path) & 0o777 : 0o644)      # a temporary file belongs to its owner alone
         correction_io(() -> Base.Filesystem.rename(temp, path))
     end
 end

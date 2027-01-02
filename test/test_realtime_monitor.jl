@@ -195,8 +195,12 @@ using Sockets
         refreshed = ([DateTime(2026, 1, 1)], [-40.0])
         current = SolarSINDy._refresh_dst_feed(nothing, () -> refreshed)
         @test current === refreshed
-        current = SolarSINDy._refresh_dst_feed(current, () -> error("transient"))
-        @test current === refreshed
+        failures = Ref(0)
+        current = @test_logs (:warn, r"Kyoto Dst is unavailable") SolarSINDy._refresh_dst_feed(current, () -> error("transient"); failures)
+        @test current === refreshed && failures[] == 1
+        @test_logs foreach(_ -> SolarSINDy._refresh_dst_feed(current, () -> error("transient"); failures), 2:9)
+        @test_logs (:warn, r"Kyoto Dst is unavailable") SolarSINDy._refresh_dst_feed(current, () -> error("transient"); failures)
+        @test SolarSINDy._refresh_dst_feed(current, () -> refreshed; failures) === refreshed && failures[] == 0
         @test SolarSINDy._refresh_dst_feed(current, () -> (DateTime[], Float64[])) === refreshed
         @test SolarSINDy._refresh_dst_feed(current, () -> ([DateTime(2025)], [-8.])) === refreshed
         @test SolarSINDy._refresh_dst_feed(current, () -> (current[1], [NaN])) === refreshed
@@ -205,6 +209,68 @@ using Sockets
         @test_throws InterruptException SolarSINDy._refresh_dst_feed(
             current, () -> throw(InterruptException()),
         )
+    end
+
+    @testset "NUL bytes after the end of a file cost nothing" begin
+        page = """[{"time_tag":"2015-03-17T01:00:00","dst":-40},{"time_tag":"2015-03-17T02:00:00","dst":-60}]"""
+        answer(body) = (url; kwargs...) -> (; status=200, body)
+        expected = ([DateTime(2015, 3, 17, 1), DateTime(2015, 3, 17, 2)], [-40., -60.])
+        for padding in ("", "\0"^406, "\n\0\0"), body in (page * padding, collect(codeunits(page * padding)))
+            @test fetch_swpc_dst(; http_get=answer(body), max_retries=1) == expected
+        end
+        @test_throws "Failed to fetch" fetch_swpc_dst(; http_get=answer(page[1:end-3] * "\0"), max_retries=1)
+    end
+
+    @testset "A contradictory Kyoto hour costs only this hour" begin
+        row(h, v) = Dict{Symbol,Any}(:time_tag => string(DateTime(2015, 3, 17, h)), :dst => v)
+        rows = SolarSINDy._swpc_dst_rows
+        for list in ([row(1,-20), row(2,-220), row(1,-21), row(2,-220)], [row(1,-21), row(1,-20), row(1,-21), row(2,-220)])
+            empty!(SolarSINDy.LAST_NOTICE)
+            @test ([DateTime(2015, 3, 17, 2)], [-220.]) == @test_logs (:warn, r"two different values") rows(list)
+        end
+        @test_logs rows([row(1,-20), row(1,-21), row(2,-220)])             # the same notice comes once an hour
+        @test_throws "no valid measurements" rows([row(1,-20), row(1,-21)])
+        # A page that is kept as evidence must be free of contradictions.
+        @test_throws "conflicting" rows([row(1,-20), row(1,-21), row(2,-220)]; require_hour_starts=true)
+    end
+
+    @testset "A gap in the wind does not end a storm, and a restart adds no second line" begin
+        lib = build_minimal_library(); ξ = [0., 0., 0.]
+        init(t, d) = ForecastState(t, d, lib, ξ, repeat(ξ', 5), 1., ForecastResult[])
+        t0 = DateTime(2015, 3, 17); times = collect(t0:Hour(1):t0+Hour(9))
+        function wind(dst; gap=3:7)
+            v = fill(500., 10); v[gap] .= NaN
+            SolarWindData(collect(0.:9.), v, fill(-10., 10), zeros(10), fill(5., 10), fill(2., 10), copy(dst), dst)
+        end
+        start(dst; gap=3:7, previous=nothing) = redirect_stdout(devnull) do
+            SolarSINDy._warmup_and_init_monitor(init, wind(dst; gap), times; history_cap=10, previous)
+        end
+        known(pairs...) = (d = fill(NaN, 10); foreach(((i, v),) -> d[i] = v, pairs); d)
+        # Kyoto went on during the gap: its newest value before the wind returned counts. At most six hours old.
+        state, r, seen = start(known(1 => -60., 2 => -150., 5 => -220.))
+        @test state.dst_current == -220. && seen == times[5] && state.t_current == times[10] && r.dst_predicted == -220.
+        @test start(known(2 => -150.))[1].dst_current == -150.
+        @test start(known(1 => -150.))[1].dst_current == 0.                  # seven hours
+        @test start(known(5 => -220., 9 => -180.))[1].dst_current == -180.   # an observation after the gap is better
+        # Without an observation the last estimate of the monitor counts.
+        before = init(times[3], -200.)
+        state, _, seen = start(known(); previous=before)
+        @test state.dst_current == -200. && seen === nothing
+        @test start(known(5 => -220.); previous=before)[1].dst_current == -220.
+        @test start(known(); previous=init(t0, -200.))[1].dst_current == 0.
+        mktempdir() do tmp
+            path = joinpath(tmp, "monitor.log"); steady = wind(fill(-30., 10); gap=1:0)
+            poll(cycles) = redirect_stdout(devnull) do
+                SolarSINDy._run_monitor(init; fetch_wind=(; kw...) -> (steady, times, times[end], times[end]), clock=() -> times[end] + Hour(1), fetch_dst=() -> (times, fill(-30., 10)),
+                                        alarm_config=AlarmConfig(default_alarm_config().thresholds, true, a -> nothing, 6), max_cycles=cycles, display=false, forecast_horizon_hr=0, pause=x -> nothing, log_file=path)
+            end
+            poll(2); poll(1)
+            @test readlines(path) == ["2015-03-17 09:00,-30.0,-30.0,-30.0"]
+            write(path, "2015-03-17 08:00,-31.0,-31.0,-31.0\n"); poll(1)
+            @test length(readlines(path)) == 2
+            write(path, "unreadable\n"); poll(1)
+            @test length(readlines(path)) == 2
+        end
     end
 
     @testset "Raw field components must fit the reported magnitude" begin
@@ -1324,15 +1390,27 @@ using Sockets
         future = [plasma[1:end-1]; p(stamp(at+Second(5)),1000)]
         delayed,_=poll(future,field;start=at+Second(5))
         @test delayed[1].V[end] > 250.
-        @test_throws "timestamp follows receipt" poll(future,field)
-        @test_throws "timestamp follows receipt" poll([plasma; p(stamp(at+Second(1)))],field)
-        @test_throws "timestamp follows receipt" poll([plasma[1:end-1]; p(stamp(at)*".000001Z")],field;lag=Second(0))
-        @test_throws "timestamp follows receipt" poll(plasma,[field; m(stamp(at+Second(10))*".0000001Z")])
+        # A record from after the receipt is left out, and the others stay in use.
+        left_out = (:warn, r"records from after the receipt were left out")
+        for (plas,mag,lag) in ((future,field,10), ([plasma; p(stamp(at+Second(1)),1000)],field,10), ([plasma; p(stamp(at+Hour(3)),1000)],field,10),
+                               ([plasma[1:end-1]; p(stamp(at)*".000001Z",1000)],field,0), (plasma,[field; m(stamp(at+Second(10))*".0000001Z")],10))
+            empty!(SolarSINDy.LAST_NOTICE)
+            used,_ = @test_logs left_out match_mode=:any poll(plas,mag;lag=Second(lag))
+            @test used[1].V==base[1].V && isequal(used[1].Bz,base[1].Bz) && used[4]<=at
+        end
+        # Many records far ahead show a wrong clock of the computer. A page without any earlier record is useless.
+        ahead(n,t) = p.(stamp.(t .+ Minute.(1:n)))
+        @test_throws "ahead of the computer's clock" poll([plasma; ahead(10,at+Minute(15))],field)
+        slow,_ = poll([plasma; ahead(9,at+Minute(15))],field)
+        @test slow[1].V==base[1].V
+        slow,_ = poll([plasma; ahead(15,at)],field)
+        @test slow[1].V==base[1].V
+        @test_throws "timestamp follows receipt" poll(ahead(3,at),field)
         exact,_=poll(plasma,[field[1:end-1]; m(stamp(at+Second(10))*".0000000Z")])
         @test exact[1].V==base[1].V
         retry,sequence=poll(future,field;attempts=2)
-        @test sequence==[:plasma,:plasma,:field]
-        @test retry[1].V==delayed[1].V
+        @test sequence==[:plasma,:field]
+        @test retry[1].V==base[1].V
         prior,_=poll(future,field;clock=false)
         @test prior[1].V==delayed[1].V
         badtag=p(stamp(at+Second(15)))
@@ -1348,8 +1426,10 @@ using Sockets
         page(tag) = (url;kwargs...)->(;status=200,body=raw(tag))
         good = fetch_swpc_dst(;http_get=page("1230000"),utc_clock=()->t,max_retries=1)
         @test good==([floor(t,Hour)],[-51.])
-        @test_throws "timestamp follows receipt" fetch_swpc_dst(;http_get=page("12300001"),utc_clock=()->t,max_retries=1)
-        @test_throws "timestamp follows receipt" fetch_swpc_dst(;http_get=page("124"),utc_clock=()->t,max_retries=1)
+        for tag in ("12300001","124")
+            empty!(SolarSINDy.LAST_NOTICE)
+            @test good == @test_logs (:warn, r"Dst records from after the receipt were left out") fetch_swpc_dst(;http_get=page(tag),utc_clock=()->t,max_retries=1)
+        end
         @test fetch_swpc_dst(;http_get=page("12301"),max_retries=1)==good
         @test fetch_swpc_dst(;http_get=page("12301"),utc_clock=()->t+Millisecond(1),max_retries=1)==good
         @test_throws InterruptException fetch_swpc_dst(;http_get=page("123"),utc_clock=()->throw(InterruptException()))

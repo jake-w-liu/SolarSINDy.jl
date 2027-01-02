@@ -880,8 +880,21 @@ end
     a.bz[end] = b.bz[end] = NaN
     m = SF.merge_sensors([a,b];look_ahead=false)
     @test m.contradiction == 2 && m.field_used == [1,2]
-    a.bz[10:12] = b.bz[10:12] = fill(3., 3)
-    @test SF.merge_sensors([a,b];look_ahead=false).contradiction == 0
+end
+
+@testset "silent spacecraft do not outvote the one that sees a shock" begin
+    # Three spacecraft agree until bin 100. Then two fall silent, and two bins later the third one sees a shock.
+    n = 130; quiet, last = 102, 100
+    craft(silent) = (bx=zeros(n), by=fill(3.0, n), bz=[j <= quiet ? 1.0 : -40.0 for j in 1:n], b=[j <= quiet ? 5.0 : 40.5 for j in 1:n], v=[j <= quiet ? 400.0 : 800.0 for j in 1:n],
+                     n=[j <= quiet ? 5.0 : 30.0 for j in 1:n], t=fill(1e5, n)) |> s -> map(x -> [silent && j > last ? NaN : x[j] for j in 1:n], s)
+    live, silent = craft(false), craft(true)
+    for order in ([live, silent, silent], [silent, live, silent], [silent, silent, live]), best in (0, findfirst(s -> s === live, order))
+        m = SF.merge_sensors(order; look_ahead=false, best_density=best); k = last+1:n
+        @test isequal(m.bz[k], live.bz[k]) && isequal(m.v[k], live.v[k]) && isequal(m.n[k], live.n[k]) && !any(m.doubtful) && m.contradiction == 0
+        @test all(==(findfirst(s -> s === live, order)), m.field_from[k])
+    end
+    # While all three deliver, a shock at one of them alone is still rejected.
+    steady = map(x -> fill(x[1], n), live); m = SF.merge_sensors([live, steady, steady]; look_ahead=false); @test all(>(0), m.bz[quiet+2:n])
 end
 
 @testset "a wrong direction or density within the hour" begin

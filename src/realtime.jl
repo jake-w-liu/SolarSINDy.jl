@@ -117,6 +117,10 @@ function _get_swpc(http_get,url,buffer::Vector{UInt8})
                     max_decompressed_size=SWPC_RESPONSE_LIMIT)
 end
 
+# NOAA sometimes adds NUL bytes after the end of a file, 406 of them in one of 478 files that were
+# kept in December 2026. Everything before them is complete.
+without_padding(text::AbstractString) = String(rstrip(text, '\0'))
+
 function _swpc_json_body(data)
     n = if data isa AbstractString
         ncodeunits(data)
@@ -130,7 +134,7 @@ function _swpc_json_body(data)
     # Never take ownership of that storage through String(::Vector).
     raw = data isa AbstractString ? data : String(copy(data))
     isvalid(raw) || throw(ArgumentError("SWPC response is not valid UTF-8"))
-    return raw
+    return without_padding(raw)
 end
 
 function _fetch_swpc_json(url::String;
@@ -226,15 +230,45 @@ _rtsw_time(obj) =
 _rtsw_usable(obj) = _rtsw_active(obj) &&
     (!haskey(obj, :overall_quality) || _rtsw_num(obj, :overall_quality) == 0)
 
-# A later response must never make an earlier page timely. Check each
-# usable time before removing duplicate rows or truncating the original
-# fraction to the DateTime representation.
-function _check_swpc_receipt(t, tag, received, product)
-    isnothing(received) && return nothing
-    if t > received || (t == received && occursin(r"\.\d{3}\d*[1-9]", string(tag)))
-        throw(ArgumentError("$product timestamp follows receipt"))
-    end
+# A forecast must not use a record from after its receipt. Such records do
+# occur: the clock of the computer can be slow by minutes, and one record can
+# carry a wrong time. They are left out, and the others stay in use. When many
+# of them lie far ahead, the clock itself is wrong and every forecast would be
+# made for a wrong hour, so the page is rejected. Check each usable time before
+# removing duplicate rows or truncating the original fraction to a DateTime.
+const FUTURE_RECORD_LIMIT = Minute(15)
+const FUTURE_RECORDS_REJECTED = 10
+mutable struct FutureRecords
+    product::String
+    count::Int
+    far::Int
+end
+FutureRecords(product) = FutureRecords(product, 0, 0)
+function _follows_receipt!(ahead::FutureRecords, t, tag, received)
+    isnothing(received) && return false
+    t > received || (t == received && occursin(r"\.\d{3}\d*[1-9]", string(tag))) || return false
+    ahead.count += 1
+    ahead.far += t > received + FUTURE_RECORD_LIMIT
+    return true
+end
+function _check_future_records(ahead::FutureRecords, remaining::Int)
+    ahead.count == 0 && return nothing
+    remaining == 0 && throw(ArgumentError("$(ahead.product) timestamp follows receipt"))
+    ahead.far >= FUTURE_RECORDS_REJECTED && throw(ArgumentError(
+        "$(ahead.far) $(ahead.product) records lie more than $(Dates.value(FUTURE_RECORD_LIMIT)) minutes ahead of the computer's clock"))
+    _notice_due(ahead.product) && @warn "$(ahead.product) records from after the receipt were left out" records=ahead.count
     return nothing
+end
+# A clock that is slow stays slow. The monitor polls every few minutes, so it repeats such a notice once an hour.
+const LAST_NOTICE = Dict{String,Float64}()
+const LAST_NOTICE_LOCK = ReentrantLock()
+function _notice_due(key; every=3600.0)
+    lock(LAST_NOTICE_LOCK) do
+        t = time()
+        0 <= t - get(LAST_NOTICE, key, -Inf) < every && return false
+        LAST_NOTICE[key] = t
+        return true
+    end
 end
 
 # RTSW publishes one record per UTC minute. Equal retransmissions
@@ -302,16 +336,18 @@ end
 
 function _swpc_plasma_rows(raw; received=nothing)
     time_tag = DateTime[]; density = Float64[]; speed = Float64[]; temperature = Float64[]
+    ahead = FutureRecords("plasma")
     for obj in raw
         _rtsw_usable(obj) || continue
         t = _rtsw_time(obj); t === nothing && continue
         V = _rtsw_num(obj, :proton_speed; lo=first(RTSW_SPEED_RANGE), hi=last(RTSW_SPEED_RANGE))
         n = _rtsw_num(obj, :proton_density; lo=first(RTSW_DENSITY_RANGE), hi=last(RTSW_DENSITY_RANGE))
         (isfinite(V) && isfinite(n)) || continue        # need both for Pdyn = k n V^2
-        _check_swpc_receipt(t,obj[:time_tag],received,"plasma")
+        _follows_receipt!(ahead,t,obj[:time_tag],received) && continue
         push!(time_tag, t); push!(speed, V); push!(density, n)
         push!(temperature, _rtsw_num(obj, :proton_temperature; lo=0.0, hi=1.0e9))
     end
+    _check_future_records(ahead,length(time_tag))
     df = _ordered_measurements(DataFrame(; time_tag, density, speed, temperature); rtsw=true)
     isempty(df) && error("RTSW wind feed returned no active physically-valid rows")
     return df
@@ -356,6 +392,7 @@ end
 
 function _swpc_mag_rows(raw; received=nothing)
     time_tag = DateTime[]; bx_gsm = Float64[]; by_gsm = Float64[]; bz_gsm = Float64[]; bt = Float64[]
+    ahead = FutureRecords("field")
     for obj in raw
         _rtsw_usable(obj) || continue
         t = _rtsw_time(obj); t === nothing && continue
@@ -370,10 +407,11 @@ function _swpc_mag_rows(raw; received=nothing)
         # length. If Bt is missing, only the instrument range applies.
         StormForecaster.field_vector_ok(isfinite(bx) ? bx : 0., isfinite(by) ? by : 0.,
                                         bz, isfinite(b) ? b : Inf) || continue
-        _check_swpc_receipt(t,obj[:time_tag],received,"field")
+        _follows_receipt!(ahead,t,obj[:time_tag],received) && continue
         push!(time_tag, t); push!(bz_gsm, bz)
         push!(bx_gsm, bx); push!(by_gsm, by); push!(bt, b)
     end
+    _check_future_records(ahead,length(time_tag))
     df = _ordered_measurements(DataFrame(; time_tag, bx_gsm, by_gsm, bz_gsm, bt); rtsw=true)
     isempty(df) && error("RTSW mag feed returned no active physically-valid rows")
     return df
@@ -419,6 +457,8 @@ function _swpc_dst_rows(raw; require_hour_starts::Bool=false, received=nothing)
     times = DateTime[]
     dst = Float64[]
     observed = Dict{DateTime,Float64}()
+    ambiguous = Set{DateTime}()
+    ahead = FutureRecords("Dst")
     time_column, dst_column, width = 1, 2, 2
     for (i,r) in enumerate(raw)
         tt = nothing; dv = nothing
@@ -451,23 +491,32 @@ function _swpc_dst_rows(raw; require_hour_starts::Bool=false, received=nothing)
         t === nothing && continue
         v = _parse_swpc_float(dv)
         _usable_dst_anchor(v) || continue
-        _check_swpc_receipt(t,tt,received,"Dst")
-        # A single response does not provide a revision order. A
-        # conflict cannot be resolved by the order of the rows.
+        _follows_receipt!(ahead,t,tt,received) && continue
         h = floor(t,Hour)
         # Check each usable tag before collapsing equal copies. A nonzero
         # fraction smaller than one millisecond is lost in DateTime.
         if require_hour_starts && (t != h || occursin(r"\.0*[1-9]",string(tt)))
             throw(ArgumentError("expected Dst hour starts"))
         end
+        # A single response does not provide a revision order, so the order of
+        # the rows cannot settle a conflict. It costs only its own hour. A page
+        # that is kept as evidence must have none.
         if haskey(observed,h)
-            observed[h] == v || throw(ArgumentError("conflicting Kyoto Dst values for $h"))
+            observed[h] == v && continue
+            require_hour_starts && throw(ArgumentError("conflicting Kyoto Dst values for $h"))
+            push!(ambiguous,h)
             continue
         end
         observed[h] = v
         push!(times, t)
         push!(dst, v)
     end
+    if !isempty(ambiguous)
+        _notice_due("Dst conflict") && @warn "Kyoto Dst hours with two different values were left out" hours=sort!(collect(ambiguous))
+        keep = map(t -> !(floor(t,Hour) in ambiguous), times)
+        times, dst = times[keep], dst[keep]
+    end
+    _check_future_records(ahead,length(times))
     isempty(times) && error("Kyoto Dst feed returned no valid measurements")
     return times, dst
 end
@@ -765,8 +814,10 @@ sample time on the binning time base (Earth-arrival when propagated), and
 `t_measured` is the earlier raw L1 timestamp of the two products' latest eligible
 arrivals in that hour. Use it to check the age of the common measurements.
 Supply a UTC callback `utc_clock` returning a `DateTime` to check each
-download against its own completion time. A future usable record invalidates
-that response before duplicate removal, including fractions below a millisecond.
+download against its own completion time. Records from after that time are left
+out before duplicate removal, including fractions below a millisecond. The
+response fails when nothing remains or when ten or more of them lie over 15
+minutes ahead, because then the clock of the computer is wrong.
 Supplied tables require `DateTime` timestamps and numeric driver columns.
 A `missing`, `nothing`, Boolean, nonfinite or out-of-range reading is a gap
 in that channel. The ranges are 50–5000 km/s for speed, 0–1000 cm⁻³ for

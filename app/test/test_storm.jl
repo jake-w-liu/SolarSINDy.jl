@@ -266,8 +266,10 @@ end
         # The first evaluation of a new installation, or of one whose record of the messages is damaged, comes in the middle of a storm.
         first!(record) = (reset_notify!(); empty!(sent); _LOG_CACHE[] = nothing; record === nothing ? rm(state_file; force=true) : write(state_file, record))
         for record in (nothing, "{\"level\": 4, \"sta")
-            first!(record); r = turn(storm(4, 4)); @test r.result.fired && only(sent).level == 4 && startswith(only(sent).text, "Space-weather alert L4") && !turn(storm(4, 4)).result.fired
-            first!(record); r = turn(calm); @test !r.result.fired && r.result.reason == "baseline set" && isempty(sent)
+            first!(record); r = turn(storm(4, 4)); @test r.result.fired && only(sent).level == 4 && occursin("extreme storm", only(sent).text) && !turn(storm(4, 4)).result.fired
+            # After a damaged record nobody knows whether an alert was told and not ended. The state is told then, also when it is quiet.
+            first!(record); r = turn(calm); @test record === nothing ? !r.result.fired && r.result.reason == "baseline set" && isempty(sent) :
+                                                                       r.result.kind == "restored" && only(sent).level == 0 && occursin("quiet", only(sent).text)
         end
 
         # The combined level stays the same, but a stronger storm has become possible.

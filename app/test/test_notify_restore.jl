@@ -191,6 +191,58 @@ end
     end
 end
 
+@testset "A source that stays away cannot block the messages for ever" begin
+    sent = Any[]; t0 = DateTime(2026, 12, 1)
+    forecast(level) = (available=true, threat=(level=level, label=THREAT_LABELS[level+1], watch=false))
+    readings(t; kp=1.0, g="0") = upstream_assessment((available=true, solar_wind=Dict{Symbol,Any}(:available => true, :bz_gsm_nt => 2.0, :mag_time_utc => jdt(t)),
+        kp=kp === nothing ? nothing : (value=kp, time_utc=jdt(t)), scales=(G=g, time_utc=jdt(t))); reference=t)
+    poll(t, level; ground=nothing, more...) = (n = length(sent); maybe_notify!(compute_alert_state(forecast(level), readings(t; more...), ground); url="https://example.invalid/mock",
+        reference=t, post_fn=(u, h, b) -> push!(sent, JSON.parse(b))); length(sent) > n ? last(sent) : nothing)
+    reset_notify!()
+    try
+        # Kp shows a storm and then gives nothing for weeks, while the forecast goes on.
+        @test poll(t0, 0) === nothing && poll(t0 + Hour(1), 1; kp=5.0).kind == "elevated"
+        lost = poll(t0 + Hour(5), 0; kp=nothing); @test lost.kind == "stale_onset" && occursin("Kp", lost.text)
+        @test poll(t0 + Hour(24), 0; kp=nothing) === nothing
+        over = poll(t0 + Hour(25) + Minute(5), 0; kp=nothing)
+        @test over.kind == "restored" && over.level == 0 && occursin("Kp gave its last reading, at an alert level, more than 24 hours ago", over.text) && !occursin("all clear", lowercase(over.text))
+        # Later storms come and go with a message each.
+        @test [poll(t0 + Hour(h), level; kp=nothing).kind for (h, level) in ((30, 3), (50, 0), (120, 3), (150, 0), (240, 2))] == ["elevated", "allclear", "elevated", "allclear", "elevated"]
+        # A great storm in Kp is told even when the forecast of Dst stays low.
+        reset_notify!(); empty!(sent)
+        @test poll(t0, 0) === nothing && poll(t0 + Hour(1), 1; g="1").level == 1
+        great = poll(t0 + Hour(2), 1; g="5", kp=9.0); @test great.level == 4 && great.kind == "elevated" && occursin("NOAA G5", great.text) && occursin("Kp 9.0", great.text)
+        @test poll(t0 + Hour(4), 1; g="2", kp=6.0) === nothing                # held for three hours
+        @test poll(t0 + Hour(6), 1; g="2", kp=6.0).level == 1
+        # Another ground station stands in: an all-clear says so.
+        reset_notify!(); empty!(sent)
+        ground(station, level; more...) = (available=true, station=station, max30_dbdt=(2.0, 20.0, 50.0, 70.0, 95.0)[level+1], max30_tier=(level=level, label="test"), more...)
+        @test poll(t0, 0; ground=ground("FRD", 3)).level == 3
+        @test poll(t0 + Minute(15), 0; ground=ground("BOU", 0; stands_in_for="FRD")) === nothing
+        quiet = poll(t0 + Hour(3) + Minute(5), 0; ground=ground("BOU", 0; stands_in_for="FRD"))
+        @test quiet.kind == "allclear" && occursin("BOU stands in for the ground station FRD, which has no current data", quiet.text)
+        # Without any forecast of Dst nothing is an all-clear.
+        reset_notify!(); empty!(sent); none = (available=false, message="No forecast rows in log yet.")
+        first!(t, kp) = maybe_notify!(compute_alert_state(none, readings(t; kp), nothing); url="https://example.invalid/mock", reference=t, post_fn=(u, h, b) -> push!(sent, JSON.parse(b)))
+        first!(t0, 1.0); @test first!(t0 + Hour(1), 5.0).fired
+        @test first!(t0 + Hour(5), 1.0).fired && occursin("no all-clear", last(sent).text) && !occursin("quiet", last(sent).text)
+    finally
+        reset_notify!()
+    end
+end
+
+@testset "A log that changes during the reading is read again" begin
+    mktempdir() do directory
+        path = joinpath(directory, "log.csv"); write(path, "issue_time_utc,served_pred_dst_nt\n\"2026-12-01T00:00:00,1\n")       # an open quote: a row that is being written
+        repaired = Timer(_ -> write(path, "issue_time_utc,served_pred_dst_nt\n2026-12-01T00:00:00,1\n"), 0.3)
+        _LOG_CACHE[] = nothing
+        @test nrow(_alert_log(path; pause=0.5)) == 1
+        close(repaired); rm(path); _LOG_CACHE[] = nothing
+        @test isempty(_alert_log(path; pause=60))                             # without a file there is nothing to wait for
+        _LOG_CACHE[] = nothing; _LOG_PARSE_FAILURE[] = nothing
+    end
+end
+
 @testset "Overlapping webhook evaluations serialize delivery and leave readers free" begin
     for second_level in (1, 3, 0)
         mktempdir() do directory

@@ -137,9 +137,10 @@ function merge_entries(cmes::AbstractVector; issue::Union{DateTime,Nothing}=noth
 end
 
 """
-Cone values to use at time `t`, or `nothing` if none was on file. Of every analysis the newest version
-counts. An analysis marked as most accurate comes first, then the leading edge before the shock front,
-then the newest entry. The input values of a simulation run stand in while no analysis is on file.
+Cone values to use at time `t`, or `nothing` if none was on file. Of every analysis the newest complete version
+counts: a version without speed, direction, width or time leaves the one before it in force. If one version is on file
+for the leading edge and for the shock front, the leading edge counts. An analysis marked as most accurate comes first, then
+the leading edge before the shock front, then the newest entry. The input values of a simulation run stand in while no analysis is on file.
 """
 function cone_at(cme::CME, t::DateTime)
     latest, fallback = Dict{Int,ConeFit}(), nothing
@@ -147,7 +148,7 @@ function cone_at(cme::CME, t::DateTime)
         c.known <= t || break
         if c.analysis > 0
             old = get(latest, c.analysis, nothing)
-            (old === nothing || c.version >= old.version) && (latest[c.analysis] = c)
+            (old === nothing || (c.version, !c.shock_front) >= (old.version, !old.shock_front)) && (latest[c.analysis] = c)
         elseif fallback === nothing || c.known > fallback.known
             fallback = c
         end

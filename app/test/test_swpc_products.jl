@@ -108,7 +108,12 @@ end
     end
     for value in 0:5
         a = upstream_assessment((available=true,scales=(time_utc=jdt(t),G=string(value))); reference=t)
-        @test a.available && a.elevated==(value>0) && a.inputs.scales==Int(value>0)
+        @test a.available && a.elevated==(value>0) && a.inputs.scales==(0,1,1,2,3,4)[value+1]
+    end
+    # Kp is given in thirds. The level begins at the full value, as the classes G1 to G5 do.
+    for (value,level) in ((0.,0),(4.67,0),(5.,1),(6.67,1),(7.,2),(7.67,2),(8.,3),(8.67,3),(9.,4))
+        a = upstream_assessment((available=true,kp=(time_utc=jdt(t),value=value)); reference=t)
+        @test a.inputs.kp==level && a.elevated==(level>0)
     end
 end
 
@@ -165,7 +170,7 @@ end
         @test snap.scales.G==(ok ? val : nothing)
         @test observe(snap).available==ok
         @test observe(snap).elevated==(val=="5")
-        @test state(snap).level==Int(val=="5")
+        @test state(snap).level==(val=="5" ? 4 : 0)
     end
     extra = snapshot(;scales=feed("?"),field=mag)
     @test observe(extra).scales_stale && observe(extra).inputs.scales===nothing
@@ -192,6 +197,21 @@ end
     end
 end
 
+@testset "A wind speed counts without a density" begin
+    t = DateTime(2017,9,7,23)
+    row(density; speed=950., k=1, more...) = (;time_tag=jdt(t-Minute(k)),active=true,source="SOLAR1",proton_speed=speed,proton_density=density,more...)
+    wind(rows) = swpc_solar_wind(;fetch_product=(path;kw...)->occursin("wind",path) ? JSON.parse(JSON.json(rows)) : nothing,reference=t)
+    for density in (nothing,"NaN",-5.,5000.)
+        sw = wind([row(density)])
+        @test sw[:available] && sw[:speed_kms]==950. && sw[:density_cm3]===nothing
+        @test upstream_assessment((available=true,solar_wind=sw);reference=t).inputs.speed==1
+    end
+    @test wind([row(7.)])[:density_cm3]==7.
+    # Two records of one minute that differ in the density contradict each other.
+    @test wind([row(7.),row(8.),row(3.;k=2,speed=700.)])[:speed_kms]==700.
+    @test !wind([row(7.;speed=nothing)])[:available]
+end
+
 @testset "NOAA and USGS request budgets and unambiguous responses" begin
     raw = UInt8[0x5b,0x5d]
     options = Ref{Any}()
@@ -201,9 +221,9 @@ end
     end
     for (reader,limit,deadline) in (
             (() -> _swpc_get("/json/rtsw/rtsw_mag_1m.json"; http_get=capture,
-                             readtimeout=5,connect_timeout=3), 16*1024^2,13),
-            (() -> _swpc_get("/products/noaa-scales.json"; http_get=capture), 2*1024^2,3),
-            (() -> _fetch_usgs("FRD",40;http_get=capture), 2*1024^2,35))
+                             readtimeout=5,connect_timeout=3), 16*1024^2,13),                 # the limit to connect and twice the longest silence
+            (() -> _swpc_get("/products/noaa-scales.json"; http_get=capture), 2*1024^2,40),
+            (() -> _fetch_usgs("FRD",40;http_get=capture), 2*1024^2,40))
         @test isempty(reader())
         @test raw == UInt8[0x5b,0x5d]
         cfg = options[]
@@ -218,7 +238,7 @@ end
     for code in (206,302,503)
         @test_throws ErrorException readmock("[]";status=code)
     end
-    for s in (rpad("[]",64),collect(codeunits(rpad("[]",64))))
+    for s in (rpad("[]",64),collect(codeunits(rpad("[]",64))),"[]"*"\0"^62,collect(codeunits("[]"*"\0"^62)))
         @test isempty(readmock(s))
         @test length(s)==64
     end

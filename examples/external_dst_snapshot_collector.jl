@@ -24,7 +24,7 @@ using Printf
 using SHA
 using Statistics
 using FileWatching: Pidfile
-using SolarSINDy: read_table, write_table
+using SolarSINDy: read_table, write_table, without_padding
 
 include(joinpath(@__DIR__, "external_dst_timing.jl"))
 using .ExternalDstTiming: _parse_external_time, _external_stable_rmse,
@@ -633,7 +633,7 @@ function _parse_temerin_ascii(text::AbstractString)
 end
 
 function _parse_swpc_geospace_json(text::AbstractString)
-    raw = JSON.parse(text)
+    raw = JSON.parse(without_padding(text))
     rows = DataFrame(target_utc = DateTime[], forecast_dst_nt = Float64[])
     for r in raw
         tt = get(r, :time_tag, get(r, "time_tag", nothing))
@@ -760,7 +760,7 @@ function _dedupe_external_log(df::DataFrame)
 end
 
 function _parse_observed_dst_json(text::AbstractString)
-    raw = JSON.parse(text)
+    raw = JSON.parse(without_padding(text))
     rows = DataFrame(observed_time_utc = DateTime[], observed_dst_nt = Float64[])
     for r in raw
         tt = get(r, :time_tag, get(r, "time_tag", nothing))

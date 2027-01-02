@@ -244,7 +244,7 @@ alert level from them. The level is the highest that any source gives:
 | storm forecast, lowest expected Dst | 1 minor, 2 moderate, 3 intense, 4 extreme |
 | watch: a stronger storm has a chance of at least 20% within seven hours | one less than its class |
 | notice of the outlook for the next three days | two less than its class |
-| NOAA storm scale or Kp of 5 and more | 1 |
+| storm that the planetary index Kp shows, as NOAA reports it | 1 for G1 and G2 (Kp of 5 and 6), 2 for G3 (7), 3 for G4 (8), 4 for G5 (9) |
 | ground field at the station, largest change of the last 30 minutes | 1 from 18 nT/min, 2 from 42, 3 from 66, 4 from 90 |
 | limits for the ground field at the station, level expected within 30 minutes | 1 for 18 and 42 nT/min, 2 for 66, 3 for 90 |
 
@@ -254,8 +254,8 @@ A message is sent when
 - **a stronger storm becomes possible at the same level.** An expected intense storm and a watch for an extreme storm both give level 3. The second message names the extreme storm.
 - **the storm service fails.** If it gave a forecast within the last day and gives none now, the state is unknown, and the message says why. The dashboard then shows the forecast of the hourly monitor. A quiet hourly
   forecast ends no storm.
-- **the danger is over.** The level of the storm forecast falls when no forecast of the last 60 minutes has reached it. A high value from NOAA, from the ground station or from its limits counts for three hours. If data are
-  missing at that moment, the message says so.
+- **the danger is over.** The level of the storm forecast falls when no forecast of the last 60 minutes has reached it. A high value from NOAA, from the ground station or from its limits counts for three hours. If the
+  source then has no data, the state is unknown, and a message says so. After a day without data the old value is forgotten, and the other sources decide alone.
 
 The ground reading and the limits come from Fredericksburg (`FRD`). When this station gives no data, the next one of Boulder, Newport, Stennis and Tucson stands in for it, and the message names it. A facility elsewhere names its own stations of
 the U.S. Geological Survey in `SOLARSINDY_GROUND_STATIONS`, for example `SIT` for Sitka. No station near the auroral zone stands in unasked, because the field passes 18 nT/min there on ordinary days. On about 120 days

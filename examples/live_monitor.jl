@@ -425,6 +425,17 @@ function _complete_issuance_cycle(log_path::AbstractString, issue_time::DateTime
     return true
 end
 
+# A second cycle in the same hour keeps the pending rows of the first one, so its own issue time
+# is not in the log. When every horizon reported success, a complete cycle of this hour counts.
+function _reused_issuance_cycle(log_path::AbstractString, issue_time::DateTime)
+    isfile(log_path) || return false
+    issues = collect(skipmissing(_latest_cycle_uncached(_load_log(log_path)).issue_time_utc_dt))
+    isempty(issues) && return false
+    earlier = maximum(issues)
+    return earlier <= issue_time && floor(earlier, Hour) == floor(issue_time, Hour) &&
+        _complete_issuance_cycle(log_path, earlier)
+end
+
 function clear_outage_sentinel(path::AbstractString=OUTAGE_SENTINEL)
     isfile(path) || return false
     body = try
@@ -648,7 +659,8 @@ function _issue_horizon_cycle!(inputs;
         end)
     end
     complete = guarded("validate issued cycle", () -> begin
-        complete_fn(log_path, inputs.issue_time, interval_policy) || error(
+        complete_fn(log_path, inputs.issue_time, interval_policy) ||
+            (issued_ok == length(HORIZONS) && _reused_issuance_cycle(log_path, inputs.issue_time)) || error(
             "latest log rows do not form one API-valid $(join(HORIZONS, '/')) h cycle",
         )
     end)

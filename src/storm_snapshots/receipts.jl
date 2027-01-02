@@ -1,7 +1,7 @@
 # Raw data for one response, stamped when the complete body arrived.
 # Replay reads the magnetic and plasma bodies one page at a time.
 import HTTP
-import ..SolarSINDy: SWPC_MAG_URL, SWPC_PLASMA_URL, KYOTO_DST_JSON_URL, _swpc_dst_rows, SWPC_RESPONSE_LIMIT, _get_swpc
+import ..SolarSINDy: SWPC_MAG_URL, SWPC_PLASMA_URL, KYOTO_DST_JSON_URL, _swpc_dst_rows, SWPC_RESPONSE_LIMIT, _get_swpc, without_padding
 
 const RECEIPT_PRODUCTS = (mag=SWPC_MAG_URL, plasma=SWPC_PLASMA_URL, dst=KYOTO_DST_JSON_URL)
 const RECEIPT_LIMIT = SWPC_RESPONSE_LIMIT
@@ -88,6 +88,7 @@ function same_member_count(page, body::String)
 end
 
 function unique_page(body)
+    body = without_padding(body)
     if body isa String && sizeof(body)>=8192
         page = JSON.parse(body; duplicate_keys=:overwrite, allownan=true)
         page isa AbstractVector && same_member_count(page,body) && return page

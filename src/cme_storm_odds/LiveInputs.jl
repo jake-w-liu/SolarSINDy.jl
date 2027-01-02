@@ -100,11 +100,15 @@ function records(name, list, problems, broken=Set{String}())
     return rows
 end
 
-"Parsed list of an answer, or `nothing` if there is none; the reason goes to `problems`. An empty body is an empty list: DONKI answers so if nothing is on file."
+"""
+Parsed list of an answer, or `nothing` if there is none; the reason goes to `problems`. An empty body is an empty list: DONKI answers so if nothing is on file.
+The files of NOAA can hold a bare NaN for a missing value, and NUL bytes can follow their end. Neither costs the other entries.
+"""
 function parsed(name, answer, problems)
     answer isa Exception && (push!(problems, "$name: $(reason(answer))"); return nothing)
+    answer = String(rstrip(answer, '\0'))
     isempty(strip(answer)) && return Any[]
-    list = try JSON.parse(answer) catch err; err isa InterruptException ? rethrow() : nothing end
+    list = try JSON.parse(answer; allownan=true) catch err; err isa InterruptException ? rethrow() : nothing end
     list isa AbstractVector && return list
     push!(problems, "$name: the answer is no list of entries, it starts with $(repr(first(strip(answer), 60)))")
     return nothing
@@ -497,13 +501,14 @@ end
 "Results of `job` for all arguments, worked on at the same time. An error takes the place of a result."
 together(job, arguments) = asyncmap(x -> try job(x) catch err; err isa InterruptException ? rethrow() : err end, arguments)
 
-"Write a complete text atomically, even when two requests have the same destination."
+"Write a complete text atomically, even when two requests have the same destination. Other accounts can read it, unless the file that it replaces was closed to them."
 function write_text(path, text)
     target = abspath(path)
     isdir(target) && error("$target is a directory")
     mktemp(mkpath(dirname(target))) do tmp, io
         write(io, text) == ncodeunits(text) || error("short write to $target")
         close(io)
+        chmod(tmp, isfile(target) ? filemode(target) & 0o777 : 0o644)          # a temporary file belongs to its owner alone
         Base.Filesystem.rename(tmp, target)
     end
 end

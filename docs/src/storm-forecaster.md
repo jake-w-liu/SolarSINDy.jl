@@ -129,7 +129,8 @@ The merge requires distinct spacecraft and aligned five-minute arrays.
   with the help of its median over the last ten days, because the real-time sensors miss a part of thin wind.
   The real-time field of ACE is turned about the line to the Sun by 3 degrees plus about one degree for each degree that the spacecraft stands north of the ecliptic. Nobody has explained this error yet.
   It is taken off with the known position of the spacecraft, which brings the hourly driving 17 to 28% nearer to that of the final data.
-- **Three or more spacecraft against each other.** A value is left out when its mean over the last hour lies far from that of two others that agree with each other. Far means 20% for the speed,
+- **Three or more spacecraft against each other.** A value is left out when its mean over the last hour lies far from that of two others that agree with each other. Only spacecraft with a measurement at the same time
+  count, so those that have fallen silent cannot reject a shock that the last one sees. Far means 20% for the speed,
   40% of the field strength and at least 5 nT for the strength and for the north-south part of the field, and a factor of eight for the density. A field with the wrong sign is found within an hour in this way.
   The limit for the density is so wide because sensors without a fault differ by up to a factor of seven in slow, dense wind, and the two that agree can both be wrong.
 - **Two spacecraft against each other.** A field that points more than 30 degrees away from the other one over a day is left out. The preferred spacecraft is the first one in the order SOLAR-1, DSCOVR, IMAP, ACE.

@@ -387,10 +387,11 @@ function _fetch_dst(; max_retries::Int=3, retry_delay_sec::Real=1.0,
                     throw(ArgumentError("Kyoto Dst response retained with ineligible actual clocks"))
             end
             resp.status == 200 || error("Kyoto Dst HTTP status $(resp.status)")
-            rows = JSON.parse(String(resp.body); duplicate_keys=:error)
+            rows = JSON.parse(SolarSINDy.without_padding(String(resp.body)); duplicate_keys=:error)
             rows isa AbstractVector || error("Kyoto Dst response is not an array")
             times = DateTime[]; dst = Float64[]
             observations = Dict{DateTime,Float64}()
+            ambiguous = Set{DateTime}()
             for r in rows
                 r isa AbstractDict || continue
                 tt = get(r, :time_tag, nothing)
@@ -401,11 +402,17 @@ function _fetch_dst(; max_retries::Int=3, retry_delay_sec::Real=1.0,
                 v = dv === nothing ? nothing : tryparse(Float64, string(dv))
                 (v === nothing || !isfinite(v) || abs(v) > SolarSINDy.DST_SENTINEL_ABS) && continue
                 if haskey(observations, t)
-                    observations[t] == v || throw(ArgumentError("conflicting Kyoto Dst values at $t"))
+                    # Nothing shows which value is right. The hour is neither a start value nor an outcome.
+                    observations[t] == v || push!(ambiguous, t)
                     continue
                 end
                 observations[t] = v
                 push!(times, t); push!(dst, v)
+            end
+            if !isempty(ambiguous)
+                @warn "Kyoto Dst hours with two different values were left out" hours=sort!(collect(ambiguous))
+                keep = map(t -> !(t in ambiguous), times)
+                times, dst = times[keep], dst[keep]
             end
             isempty(dst) && error("Kyoto Dst feed returned no finite values")
             return times, dst

@@ -55,8 +55,11 @@ using .SuperlearnerServingFixture
         @test fetch_rows([row(-52), row(-52)]) == ([t], [-52.0])
         @test fetch_rows(Any[nothing, row(-52, string(t) * "Z"), row(-1, 5), row(true),
                              row(-77, string(t + Minute(5)))]) == ([t], [-52.0])
+        later = string(t + Hour(1))
         for values in ([-52.0, -205.0], [-205.0, -52.0])
-            @test_throws ArgumentError fetch_rows(row.(values))
+            # Only the contradictory hour is left out. A page that holds nothing else has failed.
+            @test ([t + Hour(1)], [-60.0]) == @test_logs (:warn, r"two different values") fetch_rows([row.(values); row(-60, later)])
+            @test_throws ErrorException fetch_rows(row.(values))
             @test_throws ArgumentError _dst_lookup([t, t], values)
         end
         @test_throws DimensionMismatch _dst_lookup([t, t], [-52.0])

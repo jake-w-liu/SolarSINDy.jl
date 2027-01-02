@@ -288,22 +288,30 @@ end
 # A cached forecast is useful for display through a failed reload. It
 # cannot establish a fresh all-clear. Use the same snapshot for the
 # webhook and the alerts endpoint, including after a process restart.
-function _alert_log(path::AbstractString)
-    return lock(_LOG_LOCK) do
-        try
-            df = get_log(path)
-            cached = _LOG_CACHE[]
-            if cached !== nothing && cached[2] === df && isfile(path) &&
-               cached[1] == _log_file_identity(path)
-                return df
+#
+# The monitor appends to this file and rewrites it every hour, so it can change during a reading.
+# Read again before this counts as an outage. The pause is outside the lock, and pages do not wait.
+function _alert_log(path::AbstractString; attempts::Int=3, pause::Real=0.5)
+    for attempt in 1:attempts
+        attempt > 1 && sleep(pause)
+        df = lock(_LOG_LOCK) do
+            try
+                df = get_log(path)
+                cached = _LOG_CACHE[]
+                current = cached !== nothing && cached[2] === df && isfile(path) &&
+                          cached[1] == _log_file_identity(path)
+                current ? df : nothing
+            catch e
+                e isa InterruptException && rethrow()
+                # A failed parse with no previous frame is still an outage.
+                # get_log records the failed file identity for the health API.
+                nothing
             end
-        catch e
-            e isa InterruptException && rethrow()
-            # A failed parse with no previous frame is still an outage.
-            # get_log records the failed file identity for the health API.
         end
-        return DataFrame()
+        df === nothing || return df
+        isfile(path) || break
     end
+    return DataFrame()
 end
 
 """Whether the current bytes of `path` parse, and how long a standing failure has held.

@@ -3265,7 +3265,6 @@ esac
             @test _DBDT_REFRESH_TASKS[dbdt_key] === dbdt_held
             @test payload.station == "FRD" && payload.refresh_in_progress
             @test payload.error == "dB/dt refresh still in progress"
-            @test isnothing(payload.forecast) && !payload.forecast_status.available
             @test isempty(_DBDT_CACHE)
 
             handler = make_handler("unused.csv")

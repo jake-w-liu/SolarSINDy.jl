@@ -193,6 +193,22 @@ end
     text = rows("SOLAR1", true, k -> string(5 + 0.01 * (k % 7))); @test length(field(text)[1][2]) == 360                       # numbers as text
 end
 
+@testset "A bare NaN or NUL bytes after the end cost no other entry" begin
+    problems = String[]; text = """[{"bt": 5.1, "bz_gsm": -4.0}, {"bt": NaN, "bz_gsm": -3.0}]"""
+    for answer in (text, text * "\n", text * "\0"^406, text * "\n" * "\0"^3)
+        list = LiveInputs.parsed("wind", answer, problems); @test length(list) == 2 && isnan(LiveInputs.number(list[2][:bt])) && list[2][:bz_gsm] == -3
+    end
+    @test isempty(problems) && isempty(LiveInputs.parsed("wind", "\0\0", problems)) && isempty(problems)
+    @test LiveInputs.parsed("wind", text[1:end-4] * "\0", problems) === nothing && length(problems) == 1                # a cut answer stays one
+end
+
+@testset "Other programs can read a file that is written for them" begin
+    Sys.iswindows() || mktempdir() do folder
+        path = joinpath(folder, "outlook.json"); LiveInputs.write_text(path, "{}"); @test filemode(path) & 0o777 == 0o644
+        chmod(path, 0o600); LiveInputs.write_text(path, "[]"); @test filemode(path) & 0o777 == 0o600 && read(path, String) == "[]"
+    end
+end
+
 @testset "Catalogue" begin
     list = [analysis(A, "2026-12-20T13:00Z", 700.0), analysis(A, "2026-12-20T15:00Z", 800.0; version=2), analysis(B, "2026-12-20T14:00Z", 9974.0), analysis(B, "2026-12-20T14:30Z", nothing), analysis(B, "2026-12-20T16:00Z", 974.0; number=9)]
     sims = [run_of("WSA/1", "2026-12-20T14:10Z", "2026-12-23T01:00Z", [input(A, 700.0)]; gb=true), run_of("WSA/1", "2026-12-20T14:10Z", "2026-12-23T01:00Z", [input(A, 700.0)]), run_of("WSA/2", "2026-12-20T17:00Z", nothing, [input(A, 800.0), input(B, 974.0)])]
@@ -217,6 +233,10 @@ end
     # of several analyses the marked one counts, then the leading edge before the shock front, then the newest
     speed(list) = CMEStormOdds.cone_at(read_donki(list, []).cmes[1], DateTime(2026, 12, 21)).speed; one = analysis(A, "2026-12-20T13:00Z", 700.0; number=1); two(; changes...) = analysis(A, "2026-12-20T15:00Z", 900.0; number=2, changes...)
     @test speed([one, two()]) == 900 && speed([one, two(marked=false)]) == 700 && speed([one, two(feature="SH")]) == 700
+    # one version on file for the shock front and for the leading edge: the order of the list does not matter, and the leading edge counts
+    edge, front = two(), merge(two(feature="SH"), Dict{Symbol,Any}(:speed => 950.0)); @test speed([one, edge, front]) == speed([one, front, edge]) == speed([front, edge, one]) == 900
+    # a newer version without a longitude leaves the one before it in force
+    @test speed([one, two(version=2), two(version=3, lon=nothing)]) == 900
     # a cone that misses the Earth by nine degrees does not point to it, unless a run predicts an arrival
     miss = merge(one, Dict{Symbol,Any}(:longitude => 49.0)); near(runs) = CMEStormOdds.qualifies(read_donki([miss], runs).cmes[1], DateTime(2026, 12, 21)); @test !near([]) && near([run_of("r", "2026-12-20T14:10Z", "2026-12-23T01:00Z", [input(A, 700.0)])])
     # lost entries are counted: a run without readable inputs, an entry that is no record, a CME of which nothing can be read; a bad entry of a CME that is known otherwise is no loss

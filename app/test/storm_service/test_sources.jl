@@ -7,6 +7,7 @@ include("common.jl")
     calls[] = 0; @test_throws S.SourceError("HTTP status 404") S.download("u"; pause=0, request=answers([(404, "", S.NEVER)])); @test calls[] == 1          # asking again is useless
     calls[] = 0; @test_throws S.SourceError("HTTP status 503") S.download("u"; pause=0, request=answers([(503, "", S.NEVER)])); @test calls[] == 2
     calls[] = 0; @test S.download("u"; pause=0, complete=S.complete_json, request=answers([(200, "[1, 2", S.NEVER), (200, "[1, 2]\n", S.NEVER)]))[1] == "[1, 2]\n"
+    calls[] = 0; @test S.download("u"; pause=0, complete=S.complete_json, request=answers([(200, "[1, 2]\0\0", S.NEVER)]))[1] == "[1, 2]" && calls[] == 1       # NOAA sometimes adds NUL bytes
     @test S.server_time(["Date" => "Tue, 22 Dec 2026 21:56:12 GMT", "Age" => "18"]) == DateTime(2026, 12, 22, 21, 56, 30)
     @test S.server_time(["content-type" => "text"]) == S.NEVER
     r = S.run_jobs([() -> 1, () -> error("bad"), () -> (sleep(20); 3)], 1.0)

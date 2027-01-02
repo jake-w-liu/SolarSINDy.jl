@@ -72,6 +72,7 @@ function download(url::AbstractString; timeout::Real=25, pause::Real=3, complete
             remaining = stop - time()
             remaining > 0 || throw(SourceError("the request deadline has passed"))
             status, body, server = request(url, min(timeout, remaining))
+            body = String(rstrip(body, '\0'))          # NOAA sometimes adds NUL bytes after the end of a file
             time() <= stop || throw(SourceError("the request deadline has passed"))
             status == 200 && complete(body) && return body, server
             problem = SourceError(status == 200 ? "the answer is not complete" : "HTTP status $status")

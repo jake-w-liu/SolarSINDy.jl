@@ -1,6 +1,8 @@
 # Real-time storm monitoring loop with display
 
 const BOX_W = 58  # inner width between │ and │
+# After this time a storm has changed too much for its last known level to be a start value.
+const START_CARRY = Hour(6)
 
 """
     _boxline(content::String)
@@ -23,9 +25,10 @@ function _fmt(x::Float64, w::Int=7; digits::Int=1)
     return lpad(string(round(x, digits=digits)), w)
 end
 
-function _refresh_dst_feed(previous, fetch::Function=fetch_swpc_dst)
+function _refresh_dst_feed(previous, fetch::Function=fetch_swpc_dst; failures::Ref{Int}=Ref(0))
     return try
         next = fetch()
+        failures[] = 0
         times, values = next
         isempty(times) && return previous
         length(times) == length(values) && all(isfinite, values) || return previous
@@ -35,6 +38,10 @@ function _refresh_dst_feed(previous, fetch::Function=fetch_swpc_dst)
         next
     catch error_value
         error_value isa InterruptException && rethrow()
+        failures[] += 1
+        if failures[] == 1 || failures[] % 10 == 0
+            @warn "Kyoto Dst is unavailable, the monitor keeps the values it has" failures=failures[] exception=(error_value, catch_backtrace())
+        end
         previous
     end
 end
@@ -47,9 +54,9 @@ function _monitor_wind(fetch,clock)
     return (; kwargs...) -> fetch(; kwargs...,utc_clock=clock)
 end
 
-function _monitor_dst(previous,fetch,clock)
+function _monitor_dst(previous,fetch,clock;failures::Ref{Int}=Ref(0))
     source = fetch === fetch_swpc_dst ? ()->fetch_swpc_dst(;utc_clock=clock) : fetch
-    next = _refresh_dst_feed(previous,source)
+    next = _refresh_dst_feed(previous,source;failures)
     if next !== nothing && !isempty(next[1])
         maximum(next[1]) <= clock() || throw(ArgumentError("Dst timestamp follows receipt"))
     end
@@ -69,7 +76,7 @@ The model advances by the elapsed number of hourly driver bins. Repeated
 polls refresh the projection and alerts when wind values change. A newer
 or revised Dst* observation that can be carried to the current hour also
 replaces the current estimate, without advancing the clock. The log keeps
-the first successfully recorded estimate for each hour.
+the first successfully recorded estimate for each hour, also after a restart.
 
 `history_cap` bounds the retained per-step forecast history (the monitor never
 reads it back, so it is a rolling window sized for daemon memory safety, about
@@ -77,7 +84,9 @@ reads it back, so it is a rolling window sized for daemon memory safety, about
 rotation of `log_file` so the append-only log cannot grow without bound; set it
 to `0` to disable rotation.
 
-The first usable poll warms the model with 48 hours of wind. A stale or future
+The first usable poll warms the model with 48 hours of wind. After a gap in the
+wind the model starts again from the newest Dst* observation, or from its own last
+estimate, when one of them is at most $(Dates.value(START_CARRY)) hours older than the wind. A stale or future
 measurement, an outdated driver interval or a feed that goes backwards cannot
 advance the model, deliver alerts or write a forecast. The default maximum age
 is three hours. Freshness uses raw measurement time before L1 propagation.
@@ -130,7 +139,8 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
     # delivery failed is still due. Both are settled on the next poll, without a new bin.
     needs_evaluation = true
     projected_wind = last_arrival = nothing
-    last_logged::Union{Nothing,DateTime} = nothing
+    last_logged::Union{Nothing,DateTime} = _last_logged_hour(log_file)
+    dst_failures = Ref(0)
     consecutive_failures = 0
     cycle_failures = 0
     println("Monitor started. Polling every $(poll_interval_min) min. Ctrl-C to stop.\n")
@@ -139,7 +149,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
         for cycle in 1:max_cycles
             cycle > 1 && pause(poll_interval_min * 60)
             swd_new, t_new, t_fresh, t_measured = try
-                dst_feed = _monitor_dst(dst_feed,fetch_dst,clock)
+                dst_feed = _monitor_dst(dst_feed,fetch_dst,clock;failures=dst_failures)
                 data = if isnothing(state)
                     _fetch_with_retry(; hours=48, dst=dst_feed, fetch_wind, pause)
                 else
@@ -241,7 +251,7 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
                 try
                     state, last_result, last_obs_time, last_forecast = _rewarm_monitor(
                         initialize, swd_new, t_new, V, Bz, By, n_val, Pdyn;
-                        history_cap=history_cap, forecast_horizon_hr=forecast_horizon_hr)
+                        history_cap=history_cap, forecast_horizon_hr=forecast_horizon_hr, previous=state)
                     last_obs_value = _warm_anchor_value(swd_new, t_new, last_obs_time)
                     last_arrival = t_fresh
                     last_alarm = nothing
@@ -314,13 +324,25 @@ function _run_monitor(initialize::Function; poll_interval_min::Int=5,
     end
 end
 
+# Hour of the last line of an existing log, so that a restart within the hour adds no second estimate for it.
+function _last_logged_hour(path)
+    isfile(path) || return nothing
+    line = ""
+    for row in eachline(path)
+        isempty(strip(row)) || (line = row)
+    end
+    return tryparse(DateTime, String(first(split(line, ','))), dateformat"yyyy-mm-dd HH:MM")
+end
+
 """
     _warmup_and_init_monitor(swd, t_tags; coefficients_csv, ensemble_csv, history_cap)
 
 Warm the forecaster over the newest strictly-hourly contiguous driver block and
 return `(state, last_result, last_obs_time)`. When the block contains an observed
-Dst*, the state is anchored on the first such observation; otherwise it starts from
-`Dst*=0` (unanchored free-run). Row `k` (the average over `[t[k], t[k+1])`) advances
+Dst*, the state is anchored on the first such observation. Otherwise it starts from
+the newest observation before the block, or from the estimate of the state `previous`,
+when that is at most $(Dates.value(START_CARRY)) hours older than the block: a storm does not end because the
+wind data had a gap. Without either it starts from `Dst*=0` (unanchored free-run). Row `k` (the average over `[t[k], t[k+1])`) advances
 the state from `t[k]` to `t[k+1]`, so the transition into row `i` uses driver row
 `i-1`. Shared by the initial start-up and by the daemon's per-cycle recovery path.
 """
@@ -333,8 +355,11 @@ function _warmup_and_init_monitor(swd::SolarWindData,
 end
 
 function _warmup_and_init_monitor(initialize::Function, swd::SolarWindData,
-                                  t_tags::AbstractVector{DateTime}; history_cap::Int)
+                                  t_tags::AbstractVector{DateTime}; history_cap::Int,
+                                  previous::Union{Nothing,ForecastState}=nothing)
     warm_start, warm_end, anchor_idx = _monitor_warmup_window(swd, t_tags)
+    begins = t_tags[warm_start]
+    carried = findlast(i -> isfinite(swd.Dst_star[i]) && begins - t_tags[i] <= START_CARRY, 1:warm_start-1)
     if anchor_idx !== nothing
         state = initialize(t_tags[anchor_idx], swd.Dst_star[anchor_idx])
         observed = swd.Dst_star[anchor_idx]
@@ -342,6 +367,18 @@ function _warmup_and_init_monitor(initialize::Function, swd::SolarWindData,
             t_tags[anchor_idx], observed, observed, observed, observed, observed)
         last_obs_time::Union{Nothing,DateTime} = t_tags[anchor_idx]
         first_step = anchor_idx + 1
+    elseif carried !== nothing
+        println("  [WARN] No observed Dst* since the wind returned; starting from the value of $(t_tags[carried]).")
+        state = initialize(begins, swd.Dst_star[carried])
+        last_result = nothing
+        last_obs_time = t_tags[carried]
+        first_step = warm_start + 1
+    elseif previous !== nothing && isfinite(previous.dst_current) && abs(begins - previous.t_current) <= START_CARRY
+        println("  [WARN] No observed Dst* since the wind returned; starting from the estimate for $(previous.t_current).")
+        state = initialize(begins, previous.dst_current)
+        last_result = nothing
+        last_obs_time = nothing
+        first_step = warm_start + 1
     else
         println("  [WARN] No observed Dst* in the contiguous driver window; initial Dst*=0 (unanchored free-run).")
         state = initialize(t_tags[warm_start], 0.0)
@@ -407,9 +444,10 @@ end
 function _rewarm_monitor(initialize::Function, swd::SolarWindData,
                          t_tags::AbstractVector{DateTime}, V::Float64, Bz::Float64,
                          By::Float64, n_val::Float64, Pdyn::Float64;
-                         history_cap::Int, forecast_horizon_hr::Int)
+                         history_cap::Int, forecast_horizon_hr::Int,
+                         previous::Union{Nothing,ForecastState}=nothing)
     state, last_result, last_obs_time = _warmup_and_init_monitor(
-        initialize, swd, t_tags; history_cap)
+        initialize, swd, t_tags; history_cap, previous)
     forecast = forecast_ahead(state, V, Bz, By, n_val, Pdyn, forecast_horizon_hr)
     return state, last_result, last_obs_time, forecast
 end

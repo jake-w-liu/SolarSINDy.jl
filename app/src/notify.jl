@@ -14,7 +14,8 @@
 # staleness, never as quiet. The same holds for a storm service that is in use and fails: the hourly
 # forecast then stands in, but its quiet is no all-clear. A NOAA or ground input, the ground forecast or the outlook keeps
 # an alert level for `INPUT_HOLD` after its last reading at that level. This ends the messages of a value
-# that swings around its limit. If there is no current reading after that time, the state is unknown.
+# that swings around its limit. If there is no current reading after that time, the state is unknown. After
+# `INPUT_FORGET` the old reading says nothing about the present, and the other sources decide alone.
 #
 # The last delivered state (level + stale flag + what was told) and a first-data marker are persisted under var/ so
 # a restart across a threat escalation still delivers the transition instead of silently
@@ -82,7 +83,8 @@ compose_alert_state(status, upstream_status, dbdt, outage, notice=nothing, ahead
 # - `stale`: the primary forecast feed has gone blind (see `_forecast_blind`) or the storm service has failed, with the `cause` of the latter;
 # - `named`: the storm class or band that each source names (an expected storm, a watch and a notice of one class count differently in the level);
 # - `inputs`: the level of each NOAA and ground input, of the ground forecast and of the outlook (`nothing` without a current one);
-# - `remarks`: what makes the storm forecast weaker than usual;
+# - `remarks`: what makes the storm forecast weaker than usual, and a ground station that stands in for another one;
+# - `forecast`: whether there is a forecast of Dst at all;
 # - `incomplete`: the newest cycle of the hourly forecast is not complete and the one before it stands in. It can raise an alert but not end one;
 # - `hourly_issue`: time of issue when the hourly forecast is the one in use. A record that has jumped back to an older cycle cannot end an alert either.
 function compute_alert_state(status, upstream_status, dbdt, notice=nothing, ahead=nothing)
@@ -99,9 +101,10 @@ function compute_alert_state(status, upstream_status, dbdt, notice=nothing, ahea
     notice !== nothing && notice.class > expected_class(status) && name!(:notice, notice.class, notice.level, notice.reason)
     # The storm forecast already contains the field and the speed at L1. A single reading of them is then no reason of its own.
     counts(name) = !(storm_forecast && name in (:bz, :speed)); readings = get(something(upstream_status, (;)), :inputs, (;))
-    raised = [name for (name, value) in pairs(readings) if value === 1]
+    raised = [name for (name, value) in pairs(readings) if something(value, 0) >= 1]
     texts = [reason for (name, reason) in zip(raised, get(something(upstream_status, (;)), :reasons, ())) if counts(name)]
-    isempty(texts) || name!(:noaa, 1, 1, texts...)
+    strongest = maximum((readings[name] for name in raised if counts(name)); init=0)
+    isempty(texts) || name!(:noaa, strongest, strongest, texts...)
     ground = nothing
     if dbdt !== nothing && getproperty(dbdt, :available) == true
         # The largest value of 30 minutes: an evaluation every five minutes would miss most peaks in the newest minute.
@@ -112,10 +115,13 @@ function compute_alert_state(status, upstream_status, dbdt, notice=nothing, ahea
             "ground dB/dt of $(dbdt.max30_dbdt) nT/min at $(dbdt.station)$(haskey(dbdt, :stands_in_for) ? ", which stands in for $(dbdt.stands_in_for)," : "") within 30 minutes ($(lowercasefirst(dbdt.max30_tier.label)))")
     end
     ahead !== nothing && ahead.class >= 1 && name!(:ground_ahead, ahead.class, ahead.level, ahead.reason)
+    remarks = storm_forecast ? String[status.remarks...] : String[]
+    ground === nothing || !haskey(dbdt, :stands_in_for) || push!(remarks, "$(dbdt.station) stands in for the ground station $(dbdt.stands_in_for), which has no current data.")
     inputs = merge((; (name => counts(name) ? value : 0 for (name, value) in pairs(readings))...),
                    (ground = ground, ground_ahead = ahead === nothing ? nothing : ahead.level, outlook = notice === nothing ? nothing : notice.level))
     return (level = level, reasons = reasons, stale = _forecast_blind(status) || haskey(status, :lost), cause = get(status, :lost, ""),
-            named = named, inputs = inputs, remarks = storm_forecast ? String[status.remarks...] : String[],
+            named = named, inputs = inputs, remarks = remarks,
+            forecast = getproperty(status, :available) == true,
             incomplete = get(status, :superseded_cycle_incomplete, false) === true,
             hourly_issue = storm_forecast || getproperty(status, :available) != true ? nothing : _issue_time(status))
 end
@@ -136,6 +142,7 @@ const _LATEST_HOURLY_ISSUE = Ref{Union{Nothing,DateTime}}(nothing)
 # this level). Persisted with this time, so a restart does not renew the hold.
 const _RAISED_INPUTS = Dict{Symbol,Tuple{Int,DateTime}}()
 const INPUT_HOLD = Hour(3)      # the age at which a forecast cycle also counts as stale
+const INPUT_FORGET = Hour(24)
 const INPUT_NAMES = (scales = "the NOAA storm scale", kp = "Kp", bz = "Bz at L1", speed = "the wind speed at L1",
                      ground = "ground dB/dt", ground_ahead = "the ground forecast", outlook = "the outlook for the next days")
 _input_name(name) = get(INPUT_NAMES, name, String(name))
@@ -147,9 +154,12 @@ function _follow_clock!(held, at::DateTime)
 end
 
 # Record the current readings in `raised`. Returns the raised inputs whose current reading is lower or missing: `held` while
-# their last level still counts, `lost` when it no longer does and there is no reading.
+# their last level still counts, `lost` when it no longer does and there is no reading, `gone` when they have been lost for so
+# long that they are forgotten now.
 function _track_inputs!(inputs, at::DateTime, raised=_RAISED_INPUTS)
     _follow_clock!(raised, at)
+    gone = sort!([name for (name, (_, seen)) in raised if at - seen > INPUT_FORGET && get(inputs, name, nothing) === nothing])
+    foreach(name -> delete!(raised, name), gone)
     for (name, level) in pairs(inputs)
         level === nothing && continue
         highest, seen = get(raised, name, (0, at))
@@ -158,7 +168,7 @@ function _track_inputs!(inputs, at::DateTime, raised=_RAISED_INPUTS)
     end
     below = sort!([name for (name, (level, _)) in raised if something(get(inputs, name, nothing), -1) < level])
     recent = [at - last(raised[name]) <= INPUT_HOLD for name in below]
-    return (held = below[recent], lost = below[.!recent])
+    return (held = below[recent], lost = below[.!recent], gone)
 end
 
 # Level, staleness and reasons together with the readings that are still held. The page and the messages use this one rule.
@@ -166,7 +176,7 @@ end
 function _with_held_inputs(state, at::DateTime, raised=lock(() -> copy(_RAISED_INPUTS), _ALERT_STATE_LOCK))
     below = _track_inputs!(hasproperty(state, :inputs) ? state.inputs : (;), at, raised)
     earlier(name) = ((level, seen) = raised[name]; "$(_input_name(name)) was at alert level $level $(round(Int, (at - seen) / Minute(1))) minutes ago")
-    return (level = maximum((first(raised[name]) for name in below.held); init=state.level), lost = below.lost,
+    return (level = maximum((first(raised[name]) for name in below.held); init=state.level), lost = below.lost, gone = below.gone,
             stale = (hasproperty(state, :stale) && state.stale == true) || !isempty(below.lost), reasons = String[state.reasons; earlier.(below.held)])
 end
 
@@ -181,7 +191,11 @@ _told_class(source) = first(get(_TOLD, source, (0, DateTime(0))))
 function _anything_new!(named, level, at::DateTime)
     _follow_clock!(_TOLD, at)
     for (source, (class, seen)) in collect(_TOLD)
-        get(named, source, 0) >= class ? (_TOLD[source] = (class, at)) : at - seen > TOLD_HOLD && delete!(_TOLD, source)
+        present = get(named, source, 0)
+        if present >= class; _TOLD[source] = (class, at)
+        elseif at - seen > TOLD_HOLD    # a weaker class that the source still names was told together with the stronger one
+            present > 0 ? (_TOLD[source] = (present, at)) : delete!(_TOLD, source)
+        end
     end
     return any(class >= level && class > _told_class(source) for (source, class) in named)
 end
@@ -314,10 +328,10 @@ _default_post(url, headers, body; http_post::Function=HTTP.post) =
               retries=1, status_exception=true)
 
 # Compose the operator-facing message for a delivered transition. `remarks` names missing data, which make a quiet
-# forecast less certain. `only_notice`: all that was told was the notice for the next days.
+# forecast less certain. `only_notice`: all that was told was the notice for the next days. `forecast`: whether any forecast of Dst exists.
 function _alert_message(kind::Symbol, level::Int, reasons::Vector{String}, prev_level::Int;
                         cause::AbstractString="the forecast feed has stopped updating",
-                        remarks::Vector{String}=String[], only_notice::Bool=false)
+                        remarks::Vector{String}=String[], only_notice::Bool=false, forecast::Bool=true)
     joined = isempty(reasons) ? "" : join(reasons, "; ")
     doubt = isempty(remarks) ? "" : " This is less certain than usual. " * join(remarks, " ")
     if kind === :stale_onset
@@ -331,6 +345,8 @@ function _alert_message(kind::Symbol, level::Int, reasons::Vector{String}, prev_
         return level == 0 ?
             "Space-weather monitoring restored; a fresh forecast cycle shows quiet conditions." * doubt :
             "Space-weather monitoring restored — alert L$(level): $(joined)"
+    elseif kind === :allclear && !forecast
+        return "The readings of NOAA and of the ground stations are below their limits again. There is no forecast of Dst yet, so this is no all-clear."
     elseif kind === :allclear
         return (only_notice ? "The notice for the next days has ended, and no storm is expected within the next hours." :
                               "Space weather returned to quiet (all clear).") * doubt
@@ -348,7 +364,7 @@ and (optionally) the further fields of `compute_alert_state`. The transition sem
 - the first evaluation without a saved state fires only when it finds a danger;
 - a forecast feed going stale fires a distinct "monitoring data stale" alert, never an all-clear;
 - a raised NOAA or ground input, the ground forecast or the outlook keeps its level for `INPUT_HOLD`; if it has no data after that, the
-  state is stale;
+  state is stale until `INPUT_FORGET` has passed;
 - while stale, only a strict escalation of the live-layer level or a new danger fires again;
 - a fresh cycle after staleness fires a "monitoring restored" transition;
 - otherwise the webhook fires once per level change, and the all-clear text is emitted only from a
@@ -448,7 +464,8 @@ function _notify_once!(state; url::AbstractString = get(ENV, "SWM_WEBHOOK_URL", 
 
     cause = !isempty(stands_in) ? stands_in : !isempty(field(:cause, "")) ? state.cause : forecast_stale || isempty(now_held.lost) ? "the forecast feed has stopped updating" :
         "no current data from $(join(_input_name.(now_held.lost), ", ")), last seen at an alert level"
-    msg = _alert_message(kind, cur_level, reasons, prev_level; cause = cause, remarks = field(:remarks, String[]),
+    forgotten = String["$(uppercasefirst(_input_name(name))) gave its last reading, at an alert level, more than $(Dates.value(INPUT_FORGET)) hours ago." for name in now_held.gone]
+    msg = _alert_message(kind, cur_level, reasons, prev_level; cause = cause, remarks = [field(:remarks, String[]); forgotten], forecast = field(:forecast, true),
                          only_notice = !isempty(_TOLD) && all(==(:notice), keys(_TOLD)))
     payload = Dict("text" => msg, "level" => cur_level, "reasons" => reasons,
                    "stale" => cur_stale, "kind" => string(kind),

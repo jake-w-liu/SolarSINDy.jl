@@ -569,7 +569,7 @@ end
                   best_density=0, look_ahead=true)
 
 One series from several spacecraft. `series` holds the results of [`checked_means`](@ref). In each five-minute bin a value is left out when its mean over the hour before
-and the hour after, as far as it is known, disagrees with two or more others that agree with each other. The limits are 20% for the speed, 40% of the field
+and the hour after, as far as it is known, disagrees with two or more others that have a value in the same bin and agree with each other. The limits are 20% for the speed, 40% of the field
 strength, at least 5 nT, for the strength and for Bz, and a factor of eight for the density. A field that is turned against the others is left out too; see [`turned_fields`](@ref). That comparison needs hours of data to notice a new
 fault, the one of Bz needs less than an hour while the field is strong.
 
@@ -633,7 +633,9 @@ function merge_sensors_since(series::AbstractVector, first_output::Int; field_or
     for j in start:bins
         for k in 1:n
             s = series[k]
-            speeds[k] = around(s.v, j)
+            # A spacecraft without a value in this bin has no vote. The mean of its last hour would speak for the time before its
+            # silence, and two silent spacecraft would reject a shock that only the third one sees.
+            speeds[k] = isfinite(s.v[j]) ? around(s.v, j) : NaN
             newest[k] = isfinite(s.v[j]) ? trailing_mean(s.v, NEWEST_SPEED_BINS, 0, 0.3, j) : NaN
         end
         speed_ok(k) = isfinite(series[k].v[j]) && !outvoted(k, speeds, speed_difference, scratch, plasma_settled)
@@ -641,9 +643,9 @@ function merge_sensors_since(series::AbstractVector, first_output::Int; field_or
         j >= first_output || continue
         for k in 1:n
             s = series[k]
-            strengths[k] = around(s.b, j)
-            norths[k] = around(s.bz, j)
-            densities[k] = log(around(s.n, j))
+            strengths[k] = isfinite(s.b[j]) ? around(s.b, j) : NaN
+            norths[k] = isfinite(s.bz[j]) ? around(s.bz, j) : NaN
+            densities[k] = isfinite(s.n[j]) ? log(around(s.n, j)) : NaN
         end
         if c > 0; plasma_from[j] = c; out.v[j] = series[c].v[j]; out.t[j] = series[c].t[j]; end
         empty!(scratch)

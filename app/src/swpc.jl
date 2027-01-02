@@ -104,7 +104,8 @@ function _upstream_json(http_get, url, limit; readtimeout, connect_timeout, allo
         error("expected an upstream JSON text or byte response")
     end
     isvalid(body) || error("invalid upstream UTF-8")
-    return JSON.parse(body; allownan, duplicate_keys=:error)
+    # NOAA sometimes adds NUL bytes after the end of a file.
+    return JSON.parse(String(rstrip(body, '\0')); allownan, duplicate_keys=:error)
 end
 
 # Limits of one request in seconds. The requests run in one background task and no page waits for
@@ -203,7 +204,7 @@ end
 # Newest physically-valid RTSW record: schema-validated (all `reqkeys` present, finite, within
 # `bounds`), preferring the currently-active source and falling back to any valid source. Records
 # are documented newest-first but we select by parsed time_tag so ordering is not assumed.
-function _rtsw_latest(arr, reqkeys::Vector{Symbol};
+function _rtsw_latest(arr, reqkeys::Vector{Symbol}; compare::Vector{Symbol}=Symbol[],
                       bounds::Dict{Symbol,Tuple{Float64,Float64}} = Dict{Symbol,Tuple{Float64,Float64}}(),
                       reference::DateTime = now(UTC))
     arr isa Union{AbstractVector,Tuple} || return nothing
@@ -248,7 +249,7 @@ function _rtsw_latest(arr, reqkeys::Vector{Symbol};
         (j == i || j == 0) && continue
         prior = arr[j]
         if _rtsw_active(prior) != _rtsw_active(obj) ||
-           any(k -> _rtsw_field(prior, k) != _rtsw_field(obj, k), reqkeys)
+           any(k -> _rtsw_field(prior, k) != _rtsw_field(obj, k), [reqkeys; compare])
             seen[key] = (0,time)
         elseif t < time || (t == time && isnothing(_primary_flag(prior)) &&
                             !isnothing(_primary_flag(obj)))
@@ -288,14 +289,15 @@ function swpc_solar_wind(; fetch_product=_swpc_get, reference::Union{Nothing,Dat
         sw[:available]    = true
     end
     # Solar-wind speed spans ~200-1000 km/s in quiet-to-storm conditions, up to ~3000 in extreme
-    # events; density is a few to a few hundred cm^-3. Bounds gate obvious non-physical fills.
-    plsrow = _rtsw_latest(pls, [:proton_speed, :proton_density]; reference=instant,
-                          bounds = Dict(:proton_speed => (50.0, 5.0e3), :proton_density => (0.0, 1.0e3)))
+    # events; density is a few to a few hundred cm^-3. Bounds gate obvious non-physical fills. The
+    # warning needs the speed alone, so a record without a usable density still counts.
+    plsrow = _rtsw_latest(pls, [:proton_speed]; compare=[:proton_density], reference=instant,
+                          bounds = Dict(:proton_speed => (50.0, 5.0e3)))
     if plsrow !== nothing
         sw[:plasma_active]   = _primary_flag(plsrow)
         sw[:available]       = true
         sw[:speed_kms]       = _rtsw_field(plsrow, :proton_speed)
-        sw[:density_cm3]     = _rtsw_field(plsrow, :proton_density)
+        sw[:density_cm3]     = _bounded_reading(get(plsrow, :proton_density, nothing), 0.0, 1.0e3)
         sw[:plasma_time_utc] = jdt(_swpc_dt(plsrow[:time_tag]))
         sw[:plasma_source]   = _rtsw_name(plsrow)
     end
@@ -557,6 +559,11 @@ function solar_wind_input_freshness(sw; reference::DateTime=now(UTC))
             mag = mag, plasma = plasma)
 end
 
+# Alert level of a storm that the planetary index Kp shows. Kp is measured, so a great storm in it counts even when the Dst
+# forecast has not seen it. G1 to G5 of the NOAA scale stand for Kp of 5 to 9.
+planetary_level(kp) = kp >= 9 ? 4 : kp >= 8 ? 3 : kp >= 7 ? 2 : kp >= 5 ? 1 : 0
+scale_level(g) = (n = parse(Int, g); n == 0 ? 0 : planetary_level(n + 4))
+
 function upstream_assessment(snap; reference::DateTime=now(UTC))
     (snap === nothing || !get(snap, :available, false)) && return (available = false,)
     reasons = String[]
@@ -572,14 +579,14 @@ function upstream_assessment(snap; reference::DateTime=now(UTC))
     kpf = _source_freshness(kp === nothing ? nothing : get(kp, :time_utc, nothing),
                             KP_MAX_AGE_MIN; reference=reference)
     swf = solar_wind_input_freshness(sw; reference=reference)
-    # Level of each input: 1 elevated, 0 quiet, `nothing` without a current reading.
+    # Level of each input: 1 or more elevated, 0 quiet, `nothing` without a current reading.
     level(value, freshness, alerting) =
         value === nothing || freshness.stale ? nothing : Int(alerting(value))
-    inputs = (scales = level(g, scf, !=("0")), kp = level(kpv, kpf, >=(5)),
+    inputs = (scales = level(g, scf, scale_level), kp = level(kpv, kpf, planetary_level),
               bz = level(bz, swf.mag, <(-10)), speed = level(sp, swf.plasma, >(600)))
     # One reason for each raised input, in the order of `inputs`: `compute_alert_state` relies on it.
-    inputs.scales === 1 && push!(reasons, "NOAA G$g geomagnetic storm")
-    inputs.kp === 1 && push!(reasons, "Kp $(kpv) (storm level)")
+    something(inputs.scales, 0) >= 1 && push!(reasons, "NOAA G$g geomagnetic storm")
+    something(inputs.kp, 0) >= 1 && push!(reasons, "Kp $(kpv) (storm level)")
     inputs.bz === 1 && push!(reasons, "L1 Bz $(round(bz; digits=1)) nT southward")
     inputs.speed === 1 && push!(reasons, "L1 wind $(round(Int, sp)) km/s")
     return (available = any(!isnothing, inputs), elevated = !isempty(reasons), reasons = reasons,
