@@ -1,6 +1,5 @@
-# Julia implementation of gradient-boosted scalar regression trees. This
-# trainer has its own fit and uses only the serving tree format in common
-# with the reference trainer.
+# Gradient-boosted scalar regression trees. The trainer writes the tree
+# format that the forecaster reads.
 module JuliaBoost
 
 using Random: Xoshiro, shuffle!

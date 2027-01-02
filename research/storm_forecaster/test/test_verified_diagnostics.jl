@@ -81,7 +81,8 @@ function example(dir,folder)
             for k in 1:levels,i in 1:targets
                 name = levels==1 ? "$(prefix)_$i" : "$(prefix)_$(i)_$k"
                 value = levels==1 ? .5 : k-4
-                R.write_forest(io,name,("Tree=0\nnum_leaves=1\nleaf_value=$value\n",))
+                leaf = R.JuliaBoost.Tree(R.JuliaBoost.Node[],Float32[value])
+                R.JuliaBoost.write_ensemble(io,name,[R.JuliaBoost.Model(1,[leaf])])
             end
         end
     end

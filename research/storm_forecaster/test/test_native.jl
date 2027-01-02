@@ -1,4 +1,4 @@
-using Test, Random, Dates, Libdl
+using Test, Random, Dates
 include(joinpath(@__DIR__,"..","storm.jl"))
 const R = StormResearch
 
@@ -57,8 +57,6 @@ end
     @test R.draws(10,1,1)[:,1] == [5,6,8,10,1,2,9,10,3,4]
     @test R.percentile([1.,2.,3.],.75)==2.5
     @test R.percentile([4.],.7)==4
-    @test R.threshold32(1-1e-9) == prevfloat(1f0)
-    @test R.threshold32(-1-1e-9) == prevfloat(-1f0)
     # Loss 1 at slope 3 after the first component saturates. At 2 the loss is 2.
     @test R.slope_fit([(2.,1.,1.,1.),(4.,1.,3.,1.)])≈3.
     @test R.slope_fit([(2.,1.,4.,4.),(5.,1.,4.,1.)])≈4.
@@ -330,12 +328,7 @@ include("test_interval_features.jl")
 include("test_issued_versions.jl")
 include("test_fit_reproducibility.jl")
 
-if R.tree_engine() === :julia
-    include("test_julia_boost.jl")
-    @test !any(p->occursin(r"(?i)(libpython|numpy|lightgbm)",p),Libdl.dllist())
-else
-    include("test_lightgbm.jl")
-end
+include("test_julia_boost.jl")
 
 @testset "A loss is checked after leaving out each week" begin
     d = (;issue=60 .* [1,2,169], y=zeros(7,3), point=fill(2.,8,3), refs=ones(7,4,3), last_level=ones(3))

@@ -32,7 +32,6 @@ include("intervals.jl")
     saved = read(state)
     try
         data = R.JSON.parse(String(copy(saved)); dicttype=Dict{String,Any})
-        engine = string(R.tree_engine())
         @test data["inputs"]["policy"]["hourly_curve"]=="midpoints"
         @test data["inputs"]["policy"]["wind_scales"]=="float64-v1"
         for name in ("wind_scales.f64","wind_scales.toml")
@@ -42,24 +41,10 @@ include("intervals.jl")
         @test R.SF.load_storm_model(joinpath(home,"model")).hourly_curve==R.SF.Midpoints
         delete!(data["inputs"]["policy"],"hourly_curve")
         write(state,R.JSON.json(data))
-        @test_throws "training inputs, library or policy" R.chain("synthetic",(720,43608))
+        @test_throws "training inputs or policy" R.chain("synthetic",(720,43608))
         @test_throws "interpolation" R.verified_package(dirname(state),joinpath(home,"model"))
         write(state,saved)
         data["inputs"]["policy"]["hourly_curve"] = "midpoints"
-        @test data["inputs"]["policy"]["STORM_TREE_ENGINE"] == engine
-        if engine=="julia"
-            @test !haskey(data["inputs"]["files"],R.LIBRARY)
-            @test !any(p->occursin(r"(?i)(libpython|numpy|lightgbm)",p),R.Libdl.dllist())
-        else
-            @test haskey(data["inputs"]["files"],R.LIBRARY)
-        end
-        withenv("STORM_TREE_ENGINE"=>(engine=="julia" ? "lightgbm" : "julia")) do
-            entered = Ref(false)
-            stagefn = (_...) -> (entered[] = true)
-            @test_throws ErrorException R.chain("synthetic",(720,43608);stagefn)
-            @test !entered[]
-            @test read(state)==saved
-        end
         data["steps"][end]["outputs"]["references.f32"] = repeat("0",64)
         write(state,R.JSON.json(data))
         @test_throws "unverified references outputs" R.chain("synthetic",(720,43608);stagefn=(_...)->error("unexpected rerun"))

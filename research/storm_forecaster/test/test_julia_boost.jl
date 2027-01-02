@@ -1,5 +1,5 @@
 module JuliaTreeTests
-using Test, Random, Statistics, SHA, Libdl
+using Test, Random, Statistics, SHA
 include(joinpath(@__DIR__,"..","native","julia_boost.jl"))
 const J = JuliaBoost
 module Portable
@@ -516,7 +516,6 @@ end
         @test_throws ErrorException portable([t,J.fit(d,J.Options(),2)])
     end
     @test d.bins==saved.bins && d.cuts==saved.cuts && d.y==saved.y && d.w==saved.w
-    @test !any(p->occursin(r"(?i)(libpython|numpy|lightgbm)",p),Libdl.dllist())
 end
 
 @testset "Reject malformed trees before traversal or export" begin

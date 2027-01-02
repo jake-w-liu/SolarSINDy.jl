@@ -1,5 +1,5 @@
 const RFOLDS = 3
-const QUANTILE_SETTINGS = "$COMMON objective=quantile learning_rate=0.07 num_leaves=16 min_data_in_leaf=250 feature_fraction=0.3 bagging_fraction=0.6 lambda_l2=5"
+quantile_options(p) = JuliaBoost.Options(;leaves=16,min_leaf=250,eta=.07,penalty=5.,rows=.6,features=.3,quantile=p)
 
 function point_array(dir,n)
     stored = matrix(dir,"final",8,n)
@@ -96,38 +96,29 @@ function fit_quantiles(dir, d, rounds=150)
     qo = fill(NaN,7,8,length(own))
     qu = fill(NaN,7,8,length(use))
     qt = zeros(7,8,length(test))
-    engine = tree_engine()
-    trees = Array{model_type(engine)}(undef,RFOLDS,7,8)
+    trees = Array{JuliaBoost.Model}(undef,RFOLDS,7,8)
     Threads.@threads for h in 1:8
         X = IntervalFeatures(d.x,view(d.value,h,:),d.zero,d.level)
         for f in 0:RFOLDS-1
             train = [j for j in eachindex(use) if d.fold[use[j]] != f && isfinite(d.z[h,j])]
             r = findall(==(f),d.fold[use])
             o = findall(==(f),d.fold[own])
-            idx = engine === :julia ? vcat(own[o], use[r]) : vcat(own[o], use[r], test)
-            fitting_data(engine,X[:,use[train]], d.z[h,train], d.wt[train], TREE_DATA) do data
-                for (k,p) in pairs(PROBS)
-                    t, v = boost(data, "$QUANTILE_SETTINGS alpha=$p", rounds, X, idx)
-                    trees[f+1,k,h] = t
-                    a, b = length(o), length(o)+length(r)
-                    qo[k,h,o] = v[1:a]
-                    qu[k,h,r] = v[a+1:b]
-                    if engine !== :julia
-                        qt[k,h,:] .+= v[b+1:end] ./ RFOLDS
-                    end
-                end
+            idx = vcat(own[o], use[r])
+            data = JuliaBoost.data(X[:,use[train]],d.z[h,train],d.wt[train])
+            for (k,p) in pairs(PROBS)
+                trees[f+1,k,h], v = boost(data, quantile_options(p), rounds, X, idx)
+                qo[k,h,o] = v[1:length(o)]
+                qu[k,h,r] = v[length(o)+1:end]
             end
         end
-        if engine === :julia
-            for k in 1:7
-                qt[k,h,:] = held_prediction(trees[:,k,h], X, test)
-            end
+        for k in 1:7
+            qt[k,h,:] = held_prediction(trees[:,k,h], X, test)
         end
     end
     open(joinpath(dir,"range.trees"),"w") do io
         write(io,"STORMTR1")
         for h in 1:8, k in 1:7
-            write_forest(io,"range_$(h)_$k",trees[:,k,h])
+            JuliaBoost.write_ensemble(io,"range_$(h)_$k",trees[:,k,h])
         end
     end
     for q in (qo,qu,qt)

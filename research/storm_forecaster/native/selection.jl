@@ -205,3 +205,20 @@ function wind_mask(m)
             !any(@view m.protected[a+1:b+1]) && !any(!iszero, @view m.left[a+1:b+1])
     end
 end
+
+# PCG XSL RR 128/64. These starting states fix the sampling streams used
+# by the published wind, pressure, correction and quantile experiments.
+const STREAMS = (
+    (UInt128(207833532711051698738587646355624148094), UInt128(194290289479364712180083596243593368443)),
+    (UInt128(139756322654377766727085075210351969228), UInt128(121863417007658695389390353187995180015)),
+    (UInt128(323726261719206589602543583274561722519), UInt128(222003063171874261427395693950637096479)))
+function uniforms(seed, n)
+    state, increment = STREAMS[seed]
+    values = Vector{Float64}(undef, n)
+    for i in eachindex(values)
+        state = state * 0x2360ed051fc65da44385df649fccf645 + increment
+        bits = bitrotate((state ⊻ (state >> 64)) % UInt64, -Int(state >> 122))
+        values[i] = (bits >> 11) * 0x1.0p-53
+    end
+    return values
+end

@@ -4,9 +4,6 @@ function truth(n)
 end
 
 const WIND_LEAVES = (300, 1000, 2000, 2000, 6000, 6000, 6000)
-# Do not time two histogram layouts during a reproducible fit.
-const TREE_DATA = "num_threads=1 max_bin=63 verbose=-1 deterministic=true force_col_wise=true"
-const COMMON = "$TREE_DATA seed=1 bagging_freq=1"
 
 # A one-ulp change in this penalty can reverse the default branch at a
 # threshold with no missing samples. Sum the binary weights exactly
@@ -50,7 +47,6 @@ function regress(dir, stage)
     n = s.n
     wind, pressure = stage == :wind, stage == :pressure
     steps = wind || pressure ? 200 : 300
-    parms = "$COMMON objective=regression feature_fraction=0.35 bagging_fraction=0.7"
     if wind || pressure
         names, X = features(table(), "wind_", n)
         scale = wind ? Float64.(column(table(), "wind_size.f32", Float32, n)) :
@@ -61,8 +57,7 @@ function regress(dir, stage)
         keep = wind ? clamp.(scale ./ 4, .15, 1.) : clamp.(sqrt.(ifelse.(valid, scale, 0.)) ./ 5, .06, .6)
         use = s.train .& valid .& wind_mask(s) .& (s.kind .<= (wind ? 2 : 1)) .& (uniforms(1,n) .< keep)
         weights = (wind ? clamp.(scale, .3, 30.) : scale) ./ keep
-        l2 = wind ? 10.0 : pressure_penalty(weights[use])
-        parms *= " learning_rate=0.05 num_leaves=31 lambda_l2=$l2"
+        settings = (;leaves=31,eta=.05,penalty=wind ? 10. : pressure_penalty(weights[use]))
         base = nothing
     elseif stage == :mean
         names, X = features(dir, "", n)
@@ -71,13 +66,12 @@ function regress(dir, stage)
         scale = Float64.(column(dir, "level.f32", Float32, n))
         valid = trues(n)
         use, weights = mean_sample(s,scale,base)
-        parms *= " learning_rate=0.07 num_leaves=48 lambda_l2=5"
+        settings = (;leaves=48,eta=.07,penalty=5.)
     else
         error("unknown regression stage")
     end
-    engine = tree_engine()
     exact = false
-    if engine === :julia && (wind || pressure)
+    if wind || pressure
         measured = held_scale(names,X,wind,scale)
         exact = measured !== scale
         if exact
@@ -104,31 +98,28 @@ function regress(dir, stage)
             end
         end
     end
-    held_rows = engine === :julia ? findall(valid .& s.test) : Int[]
-    models = Matrix{model_type(engine)}(undef, FOLDS, size(Y,1))
+    held_rows = findall(valid .& s.test)
+    models = Matrix{JuliaBoost.Model}(undef, FOLDS, size(Y,1))
     # Each target has a separate result row. Sum folds in a fixed order.
     Threads.@threads for h in axes(Y,1)
-        leaves = wind ? WIND_LEAVES[h] : pressure ? 300 : 1500
-        settings = "$parms min_data_in_leaf=$leaves"
-        accum = zeros(n)
+        min_leaf = wind ? WIND_LEAVES[h] : pressure ? 300 : 1500
+        options = JuliaBoost.Options(;settings...,min_leaf,rows=.7,features=.35)
+        predicted = zeros(n)
         for fold in 0:FOLDS-1
             rows = filter(i -> s.fold[i] != fold && isfinite(Y[h,i]), train)
-            idx = filter(i -> s.train[i] ? s.fold[i] == fold : engine !== :julia, serve)
+            idx = filter(i -> s.train[i] && s.fold[i] == fold, serve)
             label = map(rows) do i
                 y = Float64(Y[h,i])
                 wind ? clamp(y/scale[i], 0., 5.) : pressure ? clamp(y/sqrt(scale[i]), 0., 4.) : y-base[h,i]
             end
-            model, v = fitting_data(engine,X[:,rows], label, weights[rows], settings) do data
-                boost(data, settings, steps, X, idx)
-            end
-            models[fold+1,h] = model
-            accum[idx] .+= v
+            data = JuliaBoost.data(X[:,rows],label,weights[rows])
+            models[fold+1,h], predicted[idx] = boost(data, options, steps, X, idx)
         end
         if !isempty(held_rows)
-            accum[held_rows] = held_prediction(models[:,h], X, held_rows)
+            predicted[held_rows] = held_prediction(models[:,h], X, held_rows)
         end
         for i in serve
-            p = s.train[i] || engine === :julia ? accum[i] : accum[i] / FOLDS
+            p = predicted[i]
             result[h,i] = wind ? scale[i]*max(0.,p) : pressure ? scale[i]*max(0.,p)^2 : p+base[h,i]
         end
     end
@@ -136,7 +127,7 @@ function regress(dir, stage)
     open(joinpath(dir, stage == :mean ? "corrections.trees" : "$prefix.trees"), "w") do io
         write(io, "STORMTR1")
         for h in axes(Y, 1)
-            write_forest(io, "$(prefix)_$h", models[:,h])
+            JuliaBoost.write_ensemble(io, "$(prefix)_$h", models[:,h])
         end
     end
     # Pressure can remain available when the total field is missing.

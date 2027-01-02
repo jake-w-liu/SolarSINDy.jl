@@ -129,24 +129,6 @@ value with `wind_inputs_v2` in `model.txt`. Older readers require
 retain the rule used for that fit. Verification checks the choice against
 the training record. To change it, fit in a new run directory.
 
-### Reproducing the reference trainer
-
-To fit with the reference engine, set `STORM_TREE_ENGINE=lightgbm` for setup, training
-and resumption. This uses Julia with the LightGBM 4.7.0 shared library. Keep the same
-environment setting for the reference tests.
-
-```sh
-export STORM_TREE_ENGINE=lightgbm
-julia --startup-file=no "$F/setup_training.jl"
-julia --project="$F/native" --check-bounds=yes "$F/test/test_native.jl"
-```
-
-The setup script checks the SHA-256 of the upstream [LightGBM release](https://github.com/microsoft/LightGBM/releases/tag/v4.7.0)
-before installing the library under the Julia depot on x86-64 Linux, Windows or macOS. For other machines
-or an existing build, set `STORM_LIGHTGBM_LIBRARY` to the absolute path of the trusted shared library.
-The setup script checks the required symbols. The library path alone does not select this engine.
-Unset `STORM_TREE_ENGINE` to return to the Julia trainer.
-
 ### Reproducibility
 
 Each tree fit uses one CPU thread and a fixed seed. The reference trainer also fixes the

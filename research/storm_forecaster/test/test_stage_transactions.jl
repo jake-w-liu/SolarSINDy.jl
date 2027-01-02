@@ -1,7 +1,7 @@
 # Exercise the real stage writer with small synthetic tables. The stand-in
 # trainer writes each declared file and can simulate a mid-fit interruption.
 module StageFixture
-using ..StormResearch: tree_engine, root, table, specification, preflight, digest, JSON, InputStore, verify_archive_axis, ARCHIVE_MARKER, ARCHIVE_TIMING
+using ..StormResearch: root, table, specification, preflight, digest, JSON, InputStore, verify_archive_axis, ARCHIVE_MARKER, ARCHIVE_TIMING
 using ..StormResearch: FIRST_TEST_HOUR, required_archive_hours
 using ..StormResearch: archive_choice, verify_wind_axis, WIND_AXIS_MARKER, ARCHIVE_REFERENCE, paired_archive
 # This fixture's test interval ends at zero-based hour 400.
@@ -13,33 +13,22 @@ for k in 1:10
 end
 const REALTIME_STORE = STORE
 const SHOWN_STORE = STORE
-check_engine() = joinpath(root(),"engine")
 include(joinpath(@__DIR__,"..","native","chain.jl"))
 end
 
-@testset "Explicit Julia tree parameters" begin
+@testset "A fitted ensemble returns its labels through the model file" begin
     X = reshape(Float32[0,0,0,1,1,1],1,:)
     y = Float64[-2,-2,-2,4,4,4]
-    w = ones(6)
-    p = R.COMMON * " objective=regression learning_rate=1.0 num_leaves=2 min_data_in_leaf=2 feature_fraction=1 bagging_fraction=1 lambda_l2=0"
-    R.fitting_data(:julia,X,y,w,R.TREE_DATA) do data
-        @test data isa R.JuliaBoost.Data
-        model,v = R.boost(data,p,3,X,1:6)
+    data = R.JuliaBoost.data(X,y,ones(6))
+    options(quantile) = R.JuliaBoost.Options(;leaves=2,min_leaf=2,eta=1.,quantile)
+    for quantile in (nothing,.75)
+        model,v = R.boost(data,options(quantile),3,X,1:6)
         @test v == y
-        tmp = IOBuffer()
-        R.write_forest(tmp,"fit",[model])
-        ensemble = R.SF.read_ensemble(IOBuffer(take!(tmp)))
-        @test map(ensemble,eachcol(X)) == v
-        q = replace(p,"regression"=>"quantile") * " alpha=0.75"
-        @test last(R.boost(data,q,3,X,1:6)) == y
-        @test_throws "unknown training settings" R.boost(data,p*" missing=42",3,X,1:6)
-        @test_throws "repeated training option" R.boost(data,p*" num_threads=2",3,X,1:6)
-        @test_throws "invalid training option" R.boost(data,p*" no_value",3,X,1:6)
-        @test_throws "unsupported setting" R.boost(data,replace(p,"bagging_freq=1"=>"bagging_freq=10"),3,X,1:6)
-        @test_throws "unsupported objective" R.boost(data,replace(p,"regression"=>"poisson"),3,X,1:6)
-        @test_throws "changed histogram size" R.boost(data,replace(p,"max_bin=63"=>"max_bin=31"),3,X,1:6)
+        file = IOBuffer()
+        R.JuliaBoost.write_ensemble(file,"fit",[model])
+        @test map(R.SF.read_ensemble(IOBuffer(take!(file))),eachcol(X)) == v
     end
-    @test_throws "unknown training engine" R.fitting_data(identity,:other,X,y,w,R.TREE_DATA)
+    @test [R.quantile_options(p).quantile for p in R.PROBS] == R.PROBS
 end
 
 @testset "Training records commit only verified stages" begin
@@ -48,7 +37,6 @@ end
         mktempdir() do root
             d = mkpath(joinpath(root,"runs","case"))
             tab = mkdir(joinpath(root,"table"))
-            write(joinpath(root,"engine"),"unchanged")
             write(joinpath(d,"split.json"),"""{"train":[0,100],"test":[276,400]}""")
             for (name,content) in (("issues.i64",Int64[60]),("arrived.i64",Int64[60]),
                                   ("views.i8",Int8[1]),("kinds.i8",Int8[0]),
@@ -106,7 +94,7 @@ end
         fit(clean;stop="spread")
         record = joinpath(d,".julia-completed.json")
         conflict = replace(read(record,String),"\"policy\":{"=>
-            "\"policy\":{\"STORM_TREE_ENGINE\":\"invalid\",";count=1)
+            "\"policy\":{\"hourly_curve\":\"invalid\",";count=1)
         write(record,conflict)
         @test_throws R.JSON.DuplicateKeyError R.training_record(d)
         @test_throws R.JSON.DuplicateKeyError fit(clean)
@@ -115,36 +103,20 @@ end
         mv(record,joinpath(d,".completed.json"))
         @test_throws R.JSON.DuplicateKeyError R.training_record(d)
     end
-    # A saved partial run must never continue with a different trainer.
-    for first in ("julia","lightgbm")
-        other = first == "julia" ? "lightgbm" : "julia"
-        fixture() do d,input
-            file = joinpath(d,".julia-completed.json")
-            withenv("STORM_TREE_ENGINE"=>first) do
-                @test_throws "STOP_AFTER" fit(clean;stop="wind")
-                @test !ispath(file)
-                fit(clean;stop="spread")
-                saved,_ = C.training_record(d)
-                @test saved["inputs"]["policy"]["STORM_TREE_ENGINE"] == first
-                @test haskey(saved["inputs"]["files"],joinpath(C.root(),"engine")) == (first=="lightgbm")
-            end
-            before = read(file)
-            withenv("STORM_TREE_ENGINE"=>other) do
-                @test_throws "inputs" fit(clean)
-                @test read(file) == before
-                @test !ispath(joinpath(d,"inputs.f32"))
-            end
-            withenv("STORM_TREE_ENGINE"=>first) do
-                fit(clean)
-                @test isnothing(R.verify_replay_files(d))
-            end
-        end
-    end
+    # A saved partial run must never continue under another policy.
     fixture() do d,input
-        withenv("STORM_TREE_ENGINE"=>"unrecognized") do
-            @test_throws "STORM_TREE_ENGINE" fit(clean)
-            @test !ispath(joinpath(d,".julia-completed.json"))
+        file = joinpath(d,".julia-completed.json")
+        @test_throws "STOP_AFTER" fit(clean;stop="wind")
+        @test !ispath(file)
+        fit(clean;stop="spread")
+        before = read(file)
+        withenv("HOLD_SCORES"=>"another") do
+            @test_throws "policy changed" fit(clean)
+            @test read(file) == before
+            @test !ispath(joinpath(d,"inputs.f32"))
         end
+        fit(clean)
+        @test isnothing(R.verify_replay_files(d))
     end
     for name in ("history.bin","10.f64")
         fixture() do d,input

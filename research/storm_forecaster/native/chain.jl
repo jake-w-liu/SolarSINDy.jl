@@ -31,9 +31,7 @@ end
 
 function chain_inputs(dir;hours=FIRST_TEST_HOUR)
     verify_archive_axis(STORE;hours)
-    engine = tree_engine()
     files = [joinpath(dir,"split.json")]
-    engine === :lightgbm && push!(files,check_engine())
     for folder in (RESEARCH, @__DIR__(), joinpath(RESEARCH,"..","..","src","storm_forecaster"))
         append!(files,filter(p -> endswith(p,".jl") || endswith(p,".csv") || endswith(p,".toml"),
                              readdir(folder;join=true)))
@@ -47,7 +45,6 @@ function chain_inputs(dir;hours=FIRST_TEST_HOUR)
     policy = Dict(k => get(ENV,k,"0") for k in ("HOLD_SCORES","STORM_ALLOW_POST2019"))
     scales.exact && (policy["wind_scales"] = "float64-v1")
     policy["STORM_ARCHIVE_AXIS"] = string(archive_choice())
-    policy["STORM_TREE_ENGINE"] = string(engine)
     policy["hourly_curve"] = "midpoints"
     return Dict("files"=>hashes, "policy"=>policy, "julia"=>string(VERSION))
 end
@@ -65,9 +62,9 @@ function checked_run(name)
     return dir
 end
 
-# A replay can move to another machine and does not require the trainer,
-# source checkout or shared library. Check the local files it consumes,
-# never open paths supplied by a training record.
+# A replay can move to another machine and does not require the trainer
+# or its source checkout. Check the local files it consumes, never open
+# paths supplied by a training record.
 verify_archive_inputs(inputs,store) = verify_source_group(inputs,store,"history.bin",["history.bin","10.f64"],"full-hour")
 
 function verify_source_group(inputs,store,marker,sources,label)
@@ -236,7 +233,7 @@ function chain(name,bounds; stagefn=train_stage, stop=get(ENV,"STOP_AFTER",""), 
         done = Any[]
         if isfile(state)
             saved = JSON.parsefile(state;dicttype=Dict{String,Any},duplicate_keys=:error)
-            saved["inputs"] == before || error("training inputs, library or policy changed")
+            saved["inputs"] == before || error("training inputs or policy changed")
             append!(done,saved["steps"])
         end
         length(done) <= length(STAGES) || error("invalid stage count")

@@ -1,20 +1,3 @@
-@testset "The native Julia design leaves the reference engine unloaded" begin
-    # Run this even when the optional library is installed for the
-    # independent comparison later in the suite.
-    function julia_design(engine)
-        x = reshape(collect(Float32,1:1200),2,600)
-        R.fitting_data(engine,x,collect(1.:600.),ones(600),"max_bin=32") do data
-            data isa R.JuliaBoost.Data
-        end
-    end
-    loaded() = any(path->occursin("lightgbm",lowercase(basename(path))),Libdl.dllist())
-    @test !loaded()
-    withenv("STORM_TREE_ENGINE"=>"julia") do
-        @test julia_design(R.tree_engine())
-    end
-    @test !loaded()
-end
-
 @testset "Pressure training uses a single rounded penalty" begin
     # The halfway mean itself rounds to 1.0. Scaling before rounding
     # preserves the next bit that decides a near-tied missing branch.
@@ -78,7 +61,7 @@ end
     end
     mktempdir() do home
         tab = mkdir(joinpath(home,"table"))
-        withenv("STORM_HOME"=>home,"STORM_TABLE"=>tab,"STORM_TREE_ENGINE"=>"julia") do
+        withenv("STORM_HOME"=>home,"STORM_TABLE"=>tab) do
             # A compact synthetic pressure design over five training folds.
             anchors = [1000+y*8766+t for y in 0:4 for t in 0:60]
             held = length(anchors)+1:length(anchors)+4
@@ -133,29 +116,27 @@ end
 
 @testset "Exported quantile predictions and leave-one-fold-out rows" begin
     S = R.SF
-    withenv("STORM_TREE_ENGINE"=>"julia") do
-        mktempdir() do home
-            x = zeros(Float32,2,8)
-            x[1,end] = NaN32
-            y = repeat(reshape([-2.,.25,-1.87,1.,3.3,4.51],1,:),8,1)
-            d = (;selected=collect(1:6),own=collect(1:6),test=collect(7:8),x,
-                 value=zeros(8,8),zero=zeros(8),level=zeros(8),fold=[0,1,2,0,1,2,0,1],
-                 z=y,wt=[1.,4.,1.,4.,1.,4.])
-            dir = mkdir(joinpath(home,"original"))
-            scores = R.fit_quantiles(dir,d,3)
-            @test scores.qo == scores.qu
-            trees = S.read_tree_file(joinpath(dir,"range.trees"))
-            for i in d.test, h in 1:8
-                values = [x[:,i];0f0;0f0]
-                expected = sort!([trees["range_$(h)_$k"](values) for k in 1:7])
-                @test scores.qt[:,h,i-6] == expected
-            end
-            # Replacing labels in fold 0 cannot affect its own predictions.
-            changed = copy(y)
-            changed[:,[1,4]] .= 8
-            newer = R.fit_quantiles(mkdir(joinpath(home,"new")),merge(d,(z=changed,)),3)
-            @test scores.qu[:,:,[1,4]] == newer.qu[:,:,[1,4]]
-            @test scores.qt != newer.qt
+    mktempdir() do home
+        x = zeros(Float32,2,8)
+        x[1,end] = NaN32
+        y = repeat(reshape([-2.,.25,-1.87,1.,3.3,4.51],1,:),8,1)
+        d = (;selected=collect(1:6),own=collect(1:6),test=collect(7:8),x,
+             value=zeros(8,8),zero=zeros(8),level=zeros(8),fold=[0,1,2,0,1,2,0,1],
+             z=y,wt=[1.,4.,1.,4.,1.,4.])
+        dir = mkdir(joinpath(home,"original"))
+        scores = R.fit_quantiles(dir,d,3)
+        @test scores.qo == scores.qu
+        trees = S.read_tree_file(joinpath(dir,"range.trees"))
+        for i in d.test, h in 1:8
+            values = [x[:,i];0f0;0f0]
+            expected = sort!([trees["range_$(h)_$k"](values) for k in 1:7])
+            @test scores.qt[:,h,i-6] == expected
         end
+        # Replacing labels in fold 0 cannot affect its own predictions.
+        changed = copy(y)
+        changed[:,[1,4]] .= 8
+        newer = R.fit_quantiles(mkdir(joinpath(home,"new")),merge(d,(z=changed,)),3)
+        @test scores.qu[:,:,[1,4]] == newer.qu[:,:,[1,4]]
+        @test scores.qt != newer.qt
     end
 end
