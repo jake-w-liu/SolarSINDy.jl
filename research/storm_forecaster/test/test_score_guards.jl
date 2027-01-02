@@ -224,7 +224,7 @@ end
     for value in (-0.125,NaN)
         bad = deepcopy(d)
         bad.y[7,41] = value
-        for report in (service,R.outage_check,R.outage_warnings,R.outage_watches)
+        for report in (service,R.outage_check)
             io = IOBuffer()
             @test_throws "inconsistent outage" report(bad;io)
             @test position(io)==0
@@ -246,7 +246,6 @@ end
         a = service(x)
         @test !a.passed && a.small_lost==2 && a.stability[:reverses]==2
         @test a.score7≈256/sqrt(8)
-        @test R.warning_limits(x,R.outage_groups(x),1:7,devnull).losses==2
         T==Int16 && continue
         x.point[7:8,41] .= 0
         x.point[1,41] = 1
@@ -268,7 +267,7 @@ end
     @test !service(d).passed
     repeated = subset([1:n;n])
     io = IOBuffer()
-    for report in (service,R.outage_check,R.outage_warnings,R.outage_watches,R.service_counts)
+    for report in (service,R.outage_check)
         @test_throws "duplicate outage" report(repeated;io)
         @test position(io)==0
     end
@@ -276,26 +275,4 @@ end
     @test_throws "outage" service(merge(d,(;view=true)))
     @test_throws "outage" service(merge(d,(;issue=[0;issue[2:end]])))
     @test_throws "outage" service(merge(d,(;kind=Float64.(kind))))
-
-    g = R.outage_groups(d)
-    @test !R.score_outage_groups(d,g;io=devnull).passed
-    label = R.LOSS_NAMES[1]
-    for (k,rows) in ((label,[41,n,n]),(label,[n+1]),(label,[n]),("quarter 1",[2,3]))
-        changed = copy(g)
-        changed[k] = rows
-        @test_throws "outage" R.score_outage_groups(d,changed;io)
-        @test position(io)==0
-    end
-    for (k,rows) in (("unassigned",[n]),("second assignment",[46]))
-        @test_throws "joint outage" R.score_outage_groups(d,merge(g,Dict(k=>rows));io)
-        @test position(io)==0
-    end
-    for sd in (-0.5,Inf)
-        @test_throws "uncertainty" R.outage_watches(merge(d,(;error_sd=[zeros(n-1);sd]));io)
-        @test position(io)==0
-    end
-    for tail in (-1.,NaN)
-        @test_throws "tail" R.outage_watches(merge(d,(;tail));io)
-        @test position(io)==0
-    end
 end

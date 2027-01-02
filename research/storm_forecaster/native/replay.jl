@@ -396,37 +396,6 @@ function check_outage_observations(issue,y)
     end
 end
 
-joint_age_label(label) = startswith(label,"storm level silent through ") ||
-                         startswith(label,"all data silent through ")
-
-# Clock diagnostics replace only the age split of the joint ground
-# interruptions. They must retain the original parents and other controls.
-function checked_outage_groups(d,supplement)
-    groups = outage_groups(d)
-    isnothing(supplement) && return groups
-    supplement isa AbstractDict || error("invalid supplementary outage groups")
-    for (label,rows) in supplement
-        label isa AbstractString && !isempty(label) && rows isa AbstractVector &&
-            all(i->i isa Integer && !(i isa Bool) && 1<=i<=length(d.issue),rows) ||
-            error("misaligned supplementary outage group")
-        allunique(rows) || error("duplicate outage index in group $label")
-    end
-    for (label,rows) in groups
-        joint_age_label(label) && continue
-        haskey(supplement,label) && issetequal(rows,supplement[label]) ||
-            error("changed outage group $label")
-    end
-    joint = Int[]
-    for (label,rows) in supplement
-        haskey(groups,label) && !joint_age_label(label) && continue
-        !isempty(rows) && !(label in LOSS_NAMES || startswith(label,"quarter")) ||
-            error("invalid additional outage group $label")
-        append!(joint,rows)
-    end
-    sort!(joint)==findall(==(6),d.kind) || error("incomplete or repeated joint outage split")
-    return supplement
-end
-
 # Direct callers can retain a replay after assessment is put on hold.
 # Inspect every issue. A fractional last lead can use the next clock hour.
 require_outage_assessment(d) =
@@ -434,18 +403,14 @@ require_outage_assessment(d) =
 
 "Score the six study leads by default, or every hourly service forecast with all_leads=true."
 function outage_check(d; io=stdout, all_leads::Bool=false)
-    return score_outage_groups(d,nothing;io,all_leads)
-end
-
-function score_outage_groups(d,supplement;io=stdout,all_leads::Bool=false)
     # A late numerical failure invalidates the entire comparison.
     report = IOBuffer()
-    summary = write_outage_groups(d,supplement,report,all_leads)
+    summary = write_outage_groups(d,report,all_leads)
     write(io,take!(report))
     return summary
 end
 
-function write_outage_groups(d,supplement,io,all_leads)
+function write_outage_groups(d,io,all_leads)
     require_outage_assessment(d)
     leads = all_leads ? (1:SF.FORECAST_HOURS) : LEADS
     nrows = length(d.issue)
@@ -460,7 +425,7 @@ function write_outage_groups(d,supplement,io,all_leads)
         d.q[k,h,j]<d.q[k+1,h,j] || error("unordered outage quantiles")
     end
     check_outage_observations(d.issue,d.y)
-    groups = checked_outage_groups(d,supplement)
+    groups = outage_groups(d)
     all_leads && println(io,"Outage checks for all ",SF.FORECAST_HOURS," service hours")
     stability = Dict(:single=>0,:reverses=>0,:persists=>0)
     small = large = small_lost = large_lost = coverage = missing = quarters = 0

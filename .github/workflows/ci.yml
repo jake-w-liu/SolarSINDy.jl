@@ -153,7 +153,7 @@ jobs:
           for name in additional constants fetch_constants; do
             check "$F/native" "$C/test_$name.jl"
           done
-          for name in reference months anchor_reference trial_cases later_wind annual_counts error_size ace_clock collection regimes trial_details tail_fraction fit_components assessment_limits annual_clocks trial_replay archive_axis archive_pair archive_prefix archive_chain wind_axis station_harmonic outage_clocks verified_diagnostics; do
+          for name in reference months anchor_reference trial_cases later_wind annual_counts error_size ace_clock collection regimes trial_details tail_fraction fit_components assessment_limits annual_clocks trial_replay archive_axis archive_pair archive_prefix archive_chain wind_axis station_harmonic verified_diagnostics; do
             check "$F/native" "$F/test/test_$name.jl"
           done
       - name: Check that tracked source files are unchanged

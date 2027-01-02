@@ -67,8 +67,6 @@ end
 include("test_receipt.jl")
 
 include("test_wind_clocks.jl")
-include("test_outage_warnings.jl")
-include("test_outage_watches.jl")
 include("test_score_guards.jl")
 
 @testset "Calendar folds, holdouts and embargo" begin
@@ -229,7 +227,6 @@ end
     # A cached replay must respect the current assessment setting.
     # A late row can be anywhere in the input, and five more minutes
     # would use the first sealed hour to interpolate the last target.
-    reports = (R.outage_check,R.outage_warnings,R.outage_clocks,R.outage_watches)
     withenv("STORM_ALLOW_POST2019"=>nothing) do
         last_ok = 60*(R.FIRST_TEST_HOUR-7)
         edge = deepcopy(d)
@@ -237,16 +234,13 @@ end
         edge.arrived[41] = last_ok
         @test service(edge).passed
         edge.issue[41] += 5
-        for report in reports
-            sink = IOBuffer()
-            @test_throws "post-2019 assessment is sealed" report(edge;io=sink)
+        sink = IOBuffer()
+        @test_throws "post-2019 assessment is sealed" R.outage_check(edge;io=sink)
+        @test position(sink)==0
+        withenv("HOLD_SCORES"=>"1") do
+            @test_throws "disables assessment" R.outage_check(d;io=sink)
             @test position(sink)==0
-            withenv("HOLD_SCORES"=>"1") do
-                @test_throws "disables assessment" report(d;io=sink)
-                @test position(sink)==0
-            end
         end
-        @test_throws "post-2019 assessment is sealed" R.score_outage_groups(edge,Dict();io=devnull)
     end
     points = copy(d.point)
     points[5,43] = 10
