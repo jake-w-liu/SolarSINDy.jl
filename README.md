@@ -19,9 +19,7 @@ operational monitor and web dashboard. It has two layers:
 ## Seven-hour Dst training in Julia
 
 The [storm forecaster guide](research/storm_forecaster/README.md) covers raw wind and station inputs,
-training, packaging and historical evaluation. New runs fit and export the trees in Julia.
-The reference trainer is available with `STORM_TREE_ENGINE=lightgbm` for historical comparisons.
-Both use the same Julia forecast reader. No Python installation is required.
+training, packaging and historical evaluation. All of these programs are written in Julia.
 To run one offline forecast, save the [example packet](docs/src/storm-receipts.md#forecast-from-a-packet-of-observations)
 as `snapshot.json` and run `julia --project=. examples/storm_snapshot.jl snapshot.json`.
 Use `--stream -` to process one JSON packet per line from standard input.

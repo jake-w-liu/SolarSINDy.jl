@@ -40,9 +40,10 @@ The table lists what the new libraries do differently and how the package keeps 
 `Pkg.test()` runs every test file in a module of its own and shares the files out to several processes. This takes five
 minutes with five processes. The tests of 26 December took 70 minutes in one process.
 
-## Retired parts (27 December 2026)
+## Retired parts
 
-These programs were neither served nor used by a paper. They are removed, and commit `9b35acb` is the last one with them:
+These programs were neither served nor used by a paper. They were removed on 27 December 2026, and commit `9b35acb` is the last one
+with them:
 
 - the archival chains for forecasts from completed minute data, with their duration models, point fits, artifact formats and
   certificates;
@@ -51,6 +52,12 @@ These programs were neither served nor used by a paper. They are removed, and co
 - the programs that archived receipts from L1, with their entries in the service files;
 - the first collector for coronal mass ejections in `tools/cme_prospective`. `research/cme_storm_odds` holds the rules of the
   test that follows it.
+
+At the end of 2026 the storm forecaster had nearly twenty optional corrections, all of them off by default. They concerned lost plasma
+data, late Dst, missing minute indices, station estimates without wind, quiet periods and the order of storm onsets. They were removed on
+2 January 2027 with their fits, tests and replay modes, and so were the experiments with start values from the stations alone, the LightGBM
+engine and the Python programs of the training. Each correction changed the errors by a few thousandths of a nT, and it had been chosen on
+the same storms that judged it. A tool for real facilities needs one tested method. The last commit with these parts is `e58aa95`.
 
 ## Storm odds of coronal mass ejections (26 December 2026)
 

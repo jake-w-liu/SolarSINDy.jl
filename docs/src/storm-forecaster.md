@@ -97,48 +97,21 @@ shows the present level and its course over the day. The runs of the forecast st
 6. **Slow correction in live use.** With `RangeControl`, update each target once its observation is available.
    A miss increases its requested width. An observation inside the interval decreases it.
 
-Let ``S`` be the sum of the seven hourly probabilities at a threshold and
-``B`` the larger of the fitted probability for the minimum and the largest
-hourly probability. At the four standard thresholds and the earliest
-of the eight quantiles at each of 1, 5, 25, 50, 75, 95 and 99 percent,
-we subtract the running maximum of ``S-B`` (starting at zero) from ``S``.
-This retains as much of ``B`` as the hourly increments allow.
-For other thresholds we interpolate ``B`` linearly in ``S``, apply the
-same bound on the increase and retain the largest hourly probability
-as a lower bound. No independence assumption is needed.
+The curve of these chances starts from the fitted distribution of the minimum, or from the largest hourly chance where that one is
+larger. It is lowered only as far as the limit on the increase demands. This needs no assumption that the hours are independent.
 
-The eighth width scales the distances from the median of this curve to
-its fifth and 95th percentiles. It leaves the seven hourly forecasts
-alone. A requested endpoint can go only as far as the hourly
-probabilities allow. For example, if the probability at the lower end
-already equals the sum of the hourly probabilities, widening the range
-can move only the upper end.
-
-Let ``C`` be the curve before this adjustment, ``m`` its median and
-``S_m=S(m)``. To widen one side we mix ``C`` with the line
-``1/2+0.45(S-S_m)/7`` until the requested endpoint has its target
-probability. We keep the larger probability on the left and the smaller
-on the right. To narrow a side we translate ``C`` vertically until it
-meets the target, subject to the bound from the median. The probability
-must stay at least ``S-S_m+1/2`` on the left and at most that value on
-the right. Both operations keep the slope with respect to ``S`` between
-zero and one. The bounds from the largest hourly probability and the
-hourly sum still apply. The starting observation contributes its own
-uncertainty independently of these width factors.
+The eighth width of the slow correction stretches or narrows the 90% range of the minimum about its median. It leaves the seven hourly
+forecasts alone, and it moves an end of the range only as far as the hourly chances allow. If the chance at the lower end already equals
+the sum of the hourly ones, for example, a wider range can move only its upper end. The uncertainty of the start value is added
+independently of all widths.
 
 The training also contains hours in which the wind, the plasma data, the minute index or the newest Dst values were taken away, or all of them together. One model therefore serves
 all these situations, and its ranges know what a loss of data costs.
 
-For pressure and for runs driven by the predicted mean field, the equations
-need a value every five minutes. New fits place the mean for hour ``h``
-at minute ``60h-30`` after the last observation and interpolate linearly
-between those midpoints. The 64 sampled winds have their own within-hour
-profiles.
-The curve reaches the seventh mean at minute 390, holds it until minute
-420 and then relaxes toward quiet wind. An exact midpoint needs only
-its own value. The older fitted model retains the interpolation used to
-train its trees, including a contribution of 0.1% from hour six at the
-end of the curve.
+The equations need a value of the wind every five minutes, whereas the trees predict means of an hour. The mean of each hour is placed at
+its middle, and straight lines join these points. The last mean holds until minute 420, and then the wind relaxes to its ordinary value. The
+included model is older and keeps the slightly different curve with which its trees were trained. The 64 drawn winds have a course within the
+hour of their own.
 
 ## Several spacecraft and faulty sensors
 
@@ -244,6 +217,15 @@ quiet reading or a zero probability.
 The lower-level `forecast` function still computes estimates for longer
 gaps so that tests can measure errors across the entire outage record.
 
+Both functions take the same keywords.
+
+| Keyword | Meaning |
+|---|---|
+| `known` | what had arrived at the time of issue, from `known_at` or `KnownUntil`. Without it the usual delays count. |
+| `widths` | eight factors for the ranges, from `range_widths` of a `RangeControl` |
+| `estimated_dst` | `true` if the newest hourly Dst is an estimate with the standard error `known.level_error` |
+| `wind_run`, `workspace` | the run over the past wind and the working memory. Reuse them for many issues of one unchanged history. |
+
 The trained model is loaded with `S.load_storm_model("deploy/storm_forecaster")`. The equation alone needs no files. The trained ranges know how old the data are. The equation alone has a simpler rule: its ranges
 grow with the age of the storm level, and with the hours for which the wind is missing as well.
 
@@ -272,7 +254,7 @@ mismatch in a present file still stops loading.
 ### API reference
 
 The [storm forecast API](storm-forecast-api.md) lists the forecast types,
-models, options, range controller and probability queries.
+models, range controller and probability queries.
 
 ## Development results
 
