@@ -1062,11 +1062,11 @@ end
     @test_throws "duplicate --plasma-injection" R.cli(["outages";bad;flag;flag])
     @test_throws "forecast scores" R.cli(["watches";bad;flag])
 
-    options = ["--station","station.txt",flag,"--quiet-bias","--delay-consensus"]
+    options = ["--station","station.txt",flag,"--delay-consensus"]
     active,rest = R.score_flag(options,"outages",flag,"plasma injection")
-    @test active && rest==["--station","station.txt","--quiet-bias","--delay-consensus"]
+    @test active && rest==["--station","station.txt","--delay-consensus"]
     @test R.score_flag(rest,"outages",flag,"plasma injection")==(false,rest)
-    @test length(options)==5
+    @test length(options)==4
 
     names = last(S.input_name_lists())
     cols = S.injection_columns(names)

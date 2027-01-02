@@ -64,12 +64,6 @@ end
             tab = mkdir(joinpath(root,"table"))
             trial_replay_fixture(R,dir,tab,view)
             withenv("STORM_TABLE"=>tab) do
-                # A short split cannot supply a complete issue day.
-                plain = R.replay(dir,2014,2014,view,:default)
-                quiet = R.replay(dir,2014,2014,view,:default;quiet_bias=true)
-                @test quiet.point==plain.point && quiet.q==plain.q
-                @test_throws "chronological" R.replay(dir,2014,2014,view,:default;quiet_bias=true,use_clock=false)
-                @test_throws "quiet feedback" R.replay(dir,2014,2014,view,:trial;quiet_bias=true)
                 for mode in (:default,:recovery,:clock,:adaptive,:trial)
                     d = R.replay(dir,2014,2014,view,mode)
                     lag = view==0 && mode in (:adaptive,:trial)
@@ -123,38 +117,6 @@ end
     absent = assess(inputs=["level_error"=>NaN,"v_60b"=>NaN,"p_max180"=>NaN])
     lo,hi,_ = R.interval_replay(absent,1)
     @test (lo[1],hi[1])==(-2.,2.)
-end
-
-@testset "Quiet feedback respects the receipt clock and the day-nine reference" begin
-    R = StormResearch
-    minute(t) = div(R.Dates.value(t-R.EPOCH),60_000)
-    a = minute(R.DateTime(2014,3,8,21))
-    b = minute(R.DateTime(2014,3,14,9))
-    @test R.feedback_available(a,1,1) && !R.feedback_available(a,2,1)
-    times = [a,a+5,b,b]
-    # Compare two rows at the same issue. The first has a page cutoff
-    # that excludes March 8. The other can use the entire day.
-    arrived = [a,a+5,b-5*1440-5,b]
-    raw = zeros(Float32,7,4)
-    raw[1,1] = 5
-    reference = zeros(7,4)
-    ages = fill((5,5,5,5),4)
-    function adjust(v, future)
-        y = fill(future,7,4)
-        y[:,1] .= [10.,-13.,0.,NaN,0.,0.,0.]
-        point = zeros(8,4)
-        R.replay_quiet!(point,raw,reference,reference,zeros(4),zeros(4),ages,times,
-                        arrived,[1,4],y,v)
-        point
-    end
-    for v in 0:1
-        p = adjust(v,500.)
-        @test p==adjust(v,-500.)
-        @test all(iszero,p[:,1:3])
-        @test p[1,4]==5/505
-        @test p[2,4]==p[8,4]==(v==1 ? 0. : -13/505)
-        @test all(iszero,p[3:7,4])
-    end
 end
 
 @testset "Hourly station start when the minute index is unavailable" begin

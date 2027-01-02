@@ -178,7 +178,7 @@ spacecraft Wind had in common, that of DSCOVR 0.24 mV/m, and the mean of ACE and
 See [forecasts from recorded observations](storm-receipts.md) for the
 JSON packet, sensor checks and commands to capture and replay NOAA
 responses. The guide also shows how to update forecast ranges from
-delayed hourly Dst and how to test a correction for persistent errors in quiet periods.
+delayed hourly Dst.
 
 ## Use from Julia
 

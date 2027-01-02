@@ -8,7 +8,7 @@
             SS.save_receipt(dir,product,t,JSON.json(rows))
         end
         model = load_snapshot_model()
-        state = forecast_receipts(RangeReplay(model;quiet_bias=true),dir,t).replay
+        state = forecast_receipts(RangeReplay(model),dir,t).replay
         checkpoint = save_replay_checkpoint(state,folder)
         req = receipt_request(dir,T)
         snapshot = prepare_snapshot(model,req)
@@ -38,7 +38,7 @@
         @test_throws "model changed" forecast_receipts(state,dir,T)
         @test_throws "model changed" RangeReplay(model)
         @test_throws "model changed" save_replay_checkpoint(state,folder)
-        @test_throws "model changed" restore_replay(model,dir,folder,checkpoint.sha256;quiet_bias=true)
+        @test_throws "model changed" restore_replay(model,dir,folder,checkpoint.sha256)
         copyto!(tree.leaf,saved)
         # Reject changes to traversal order as well as leaf values before
         # entering the fast tree evaluator. Check each fitted component.

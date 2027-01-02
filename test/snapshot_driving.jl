@@ -97,25 +97,23 @@
         t = floor(T,Day)
         body = JSON.json([(time_tag=SS.stamp(t-Hour(k)),dst=-20-k) for k in 1:5])
         SS.save_receipt(dir,:dst,t,body)
-        for quiet_bias in (false,true)
-            a = RangeReplay(standard;quiet_bias)
-            b = RangeReplay(detailed;quiet_bias)
-            @test a.sha256!=b.sha256
-            first = forecast_receipts(a,dir,t)
-            next = forecast_receipts(b,dir,t)
-            @test first.result.receipts==next.result.receipts
-            @test first.result.feedback.sha256!=next.result.feedback.sha256
-            @test next.result.forecast.driving.source=="quiet"
-            @test next.result.forecast.hourly==first.result.forecast.hourly
-            @test_throws "expected sequence" forecast_receipts(b,dir,t;
-                expected_replay_sha256=first.result.feedback.sha256)
-            saved = save_replay_checkpoint(next.replay,folder)
-            @test_throws "mode changed" restore_replay(standard,dir,folder,saved.sha256;quiet_bias)
-            restored = restore_replay(detailed,dir,folder,saved.sha256;quiet_bias)
-            @test forecast_receipts(restored,dir,t).result==next.result
-            @test forecast_receipts(restored,dir,t+Minute(5)).result==
-                forecast_receipts(next.replay,dir,t+Minute(5)).result
-        end
+        a = RangeReplay(standard)
+        b = RangeReplay(detailed)
+        @test a.sha256!=b.sha256
+        first = forecast_receipts(a,dir,t)
+        next = forecast_receipts(b,dir,t)
+        @test first.result.receipts==next.result.receipts
+        @test first.result.feedback.sha256!=next.result.feedback.sha256
+        @test next.result.forecast.driving.source=="quiet"
+        @test next.result.forecast.hourly==first.result.forecast.hourly
+        @test_throws "expected sequence" forecast_receipts(b,dir,t;
+            expected_replay_sha256=first.result.feedback.sha256)
+        saved = save_replay_checkpoint(next.replay,folder)
+        @test_throws "mode changed" restore_replay(standard,dir,folder,saved.sha256)
+        restored = restore_replay(detailed,dir,folder,saved.sha256)
+        @test forecast_receipts(restored,dir,t).result==next.result
+        @test forecast_receipts(restored,dir,t+Minute(5)).result==
+            forecast_receipts(next.replay,dir,t+Minute(5)).result
         run = StormReceiptsCLI.execute
         flag = "--report-driving"
         @test run([flag,"forecast",dir,SS.stamp(t)];output=out)==0

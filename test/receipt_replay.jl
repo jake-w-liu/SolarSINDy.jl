@@ -396,7 +396,7 @@ end
             SS.save_receipt(dir,product,m,JSON.json(rows))
         end
         model = load_snapshot_model(;stations=nothing)
-        firststep = forecast_receipts(RangeReplay(model;quiet_bias=true),dir,m)
+        firststep = forecast_receipts(RangeReplay(model),dir,m)
         checkpoint = save_replay_checkpoint(firststep.replay,folder)
         expected = forecast_receipts(model,dir,T)
         expected_sha256 = expected.result.receipts.sha256
@@ -413,7 +413,7 @@ end
         @test_throws "cache changed in memory" forecast_receipts(firststep.replay,dir,m)
         @test_throws "cache changed in memory" forecast_receipts(firststep.replay,dir,T;expected_sha256)
         @test_throws "cache changed in memory" save_replay_checkpoint(firststep.replay,folder)
-        restored = restore_replay(model,dir,folder,checkpoint.sha256;quiet_bias=true)
+        restored = restore_replay(model,dir,folder,checkpoint.sha256)
         @test restored.sha256==firststep.replay.sha256
         firststep.cache.dst.values[h] = (value,clock)
         @test forecast_receipts(firststep.replay,dir,T).result==forecast_receipts(restored,dir,T).result

@@ -574,11 +574,11 @@ Base.@noinline function forecast(m::StormModel, h::StormHistory, issue::Integer;
                   wind_run::WindRun=WindRun(m.equation, h), workspace::Workspace=Workspace(), plasma_recovery::Bool=false,
                   station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                   ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
-                  ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+                  ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false)
     s = prepare!(workspace, h, m.equation, wind_run, issue, known; fitted_inputs=!isempty(m.corrections))
     predict_wind!(workspace, m, s)
     return complete_forecast(m,h,wind_run,s,widths,workspace;plasma_recovery,
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,dst_offset,ground_decline,short_decline,estimated_dst,quiet)
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,index_gap,plasma_partition,delay_consensus,plasma_injection,index_trend,silence_alignment,dst_offset,ground_decline,short_decline,estimated_dst)
 end
 
 const CURRENT_LIMIT_MINUTES = 6 * 60
@@ -620,7 +620,7 @@ end
 function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s::IssueState, widths::AbstractVector{<:Real}, ws::Workspace; plasma_recovery::Bool=false,
                            station_model::Union{Nothing,StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false,
                            ground_model::Union{Nothing,GroundModel}=nothing, index_gap::Bool=false, plasma_partition::Bool=false, delay_consensus::Bool=false, plasma_injection::Bool=false, index_trend::Bool=false, silence_alignment::Bool=false, dst_offset::Bool=false,
-                           ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false,quiet::Union{Nothing,QuietRequest}=nothing)
+                           ground_decline::Bool=false, short_decline::Bool=false, estimated_dst::Bool=false)
     short_decline && isempty(m.corrections) &&
         throw(ArgumentError("short decline requires a fitted model"))
     ground_decline && isempty(m.corrections) &&
@@ -635,9 +635,6 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         throw(ArgumentError("plasma injection requires a fitted model"))
     delay_consensus && isempty(m.corrections) &&
         throw(ArgumentError("delay consensus requires a fitted model"))
-    if !isnothing(quiet) && (isempty(m.quantiles) || isempty(m.corrections))
-        throw(ArgumentError("quiet feedback requires a fitted model"))
-    end
     plasma_partition && !plasma_relaxation &&
         throw(ArgumentError("plasma partition requires plasma relaxation"))
     Base.require_one_based_indexing(widths)
@@ -667,11 +664,6 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         for k in 1:FORECAST_HOURS
             other = Float64(Float32(ws.second[k]))
             fitted[k] += opinion_weight(m.second, k, depth) * (other - fitted[k])
-        end
-        # Use the same Float32 values as final.f32, before clipping,
-        # optional corrections or any feedback from earlier issues.
-        if !isnothing(quiet)
-            quiet.raw = ntuple(k->Float64(fitted[k]),FORECAST_HOURS)
         end
         clamp!(fitted, LOWEST_DST_NT, HIGHEST_DST_NT)
         fitted[end] = minimum(fitted)
@@ -811,11 +803,6 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
             partition_point!(value,h,s.known.field,s.known.index,s.level,lower,reference[7],ages[3])
         end
     end
-    if !isnothing(quiet)
-        quiet.shifts = quiet_shifts(quiet.history,instant,ages,something(quiet.cutoff,instant))
-        quiet_point!(value,equation,ws.runs.spread,s.level,s.now.driver,ages,quiet.shifts)
-        identity *= "+quiet-bias"
-    end
     if delay_consensus
         instant >= DELAY_CONSENSUS_AVAILABLE ||
             throw(ArgumentError("delay consensus is unavailable before 2014 UTC"))
@@ -856,8 +843,8 @@ function complete_forecast(m::StormModel, h::StormHistory, wind_run::WindRun, s:
         gap = silence_minutes(s.issue,s.limits,ages,s.level,s.now.driver,s.now.travel_minutes)
         if gap>0 && instant-Minute(gap)>=SILENCE_ALIGNMENT_AVAILABLE
             # Reissue from identical absolute receipt limits. Do not
-            # reuse the caller's workspace, adaptive widths or quiet
-            # feedback from the later issue. Alignment is off by default.
+            # reuse the caller's workspace or adaptive widths from the
+            # later issue. Alignment is off by default.
             previous = forecast(m,h,s.issue-gap;known=s.limits,wind_run,
                                 plasma_recovery,station_model,station_response,ground_model,
                                 plasma_relaxation,plasma_partition,dst_lag,estimated_dst,dst_offset)
