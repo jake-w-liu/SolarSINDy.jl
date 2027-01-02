@@ -17,6 +17,12 @@ include("native/exclusion.jl")
 include("native/watches.jl")
 include("native/fallback.jl")
 
+function run_names(list::AbstractString)
+    names = String.(split(list,','))
+    allunique(names) || error("a run was named twice")
+    return names
+end
+
 function cli(args)
     if length(args)==4 && args[1]=="train"
         chain(args[2],(parse(Int,args[3]),parse(Int,args[4])))
@@ -38,7 +44,9 @@ function cli(args)
         annual = stage in ("full","assess")
         length(args)==(annual ? 7 : 6) ||
             error(annual ? "provide the baseline CSV root for full or assess" : "$stage takes no baseline CSV root")
-        d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]))
+        names = run_names(args[2])
+        parts = [replay(checked_run(name),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5])) for name in names]
+        d = length(parts)==1 ? only(parts) : join_replays(parts;hourly=stage!="outages" && stage!="outages-all")
         if stage=="watches"
             watch_rates(d)
             return true
@@ -57,7 +65,8 @@ function cli(args)
             storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW default
             storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW default BASELINE_ROOT
             storm.jl exclusion NAME default
-            VIEW is 0 for archive or 1 for received.""")
+            VIEW is 0 for archive or 1 for received. NAME can list several runs, such
+            as y2020,y2021, whose test years are then judged as one series.""")
     end
     return true
 end

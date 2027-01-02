@@ -8,6 +8,7 @@ function R.replay(x::ReportProbe,first,last,view,mode;kwargs...)
     push!(x.calls,(first:last,view,mode))
     return x
 end
+R.run_names(x::ReportProbe) = [x]
 function R.outage_check(x::ReportProbe;all_leads=false)
     push!(x.calls,(:outages,all_leads,x.fail_gaps ? "C8" : ""))
     (;passed=!x.fail_gaps)
@@ -70,4 +71,9 @@ S.chance_of_lowest(v::Vector{<:CurveProbe},x) = first(v).value
         @test_throws "invalid window probability" R.storm_odds(OddsProbe(1:3,:default,bad))
     end
     @test all(==(.5),R.storm_odds(OddsProbe(1:3,:default,.5)))
+end
+
+@testset "Names of several runs" begin
+    @test R.run_names("norm")==["norm"] && R.run_names("y2020,y2021")==["y2020","y2021"]
+    @test_throws "named twice" R.run_names("y2020,y2020")
 end

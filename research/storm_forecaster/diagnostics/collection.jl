@@ -15,43 +15,7 @@ end
 Base.getproperty(d::Series,key::Symbol) = getproperty(getfield(d,:rows),key)
 Base.propertynames(d::Series) = propertynames(getfield(d,:rows))
 
-# Keep original row IDs and run IDs. The ordinary curves have their own
-# (shorter) axis and are sorted on exactly the corresponding full hours.
-function combine(parts;hourly=true)
-    !isempty(parts) || error("no runs")
-    firstpart = first(parts)
-    all(p->p.mode==:default && p.view==firstpart.view && p.years==firstpart.years,parts) ||
-        error("inconsistent views, modes or periods")
-    all(p->hourly ? !isempty(p.full) : length(p.full)<length(p.issue),parts) ||
-        error("run without eligible rows")
-    issue = reduce(vcat,[p.issue for p in parts])
-    ord = sortperm(issue)
-    full_issue = reduce(vcat,[p.issue[p.full] for p in parts])
-    fullord = sortperm(full_issue)
-    ids = reduce(vcat,[fill(j,length(p.r)) for (j,p) in pairs(parts)])[ord]
-    vals(k) = reduce(vcat,[getproperty(p,k) for p in parts])[ord]
-    mat(k) = reduce(hcat,[getproperty(p,k) for p in parts])[:,ord]
-    cube(k) = cat((getproperty(p,k) for p in parts)...;dims=3)[:,:,ord]
-    r,kind = vals(:r),vals(:kind)
-    allunique(r) && allunique(full_issue) || error("overlapping assessment periods")
-    issue = issue[ord]
-    full = findall((kind.==0) .& (issue.%60 .==0))
-    issue[full]==full_issue[fullord] || error("misaligned ordinary intervals")
-    nominal = cat((p.nominal for p in parts)...;dims=3)[:,:,fullord]
-    gap = reduce(hcat,[p.gap for p in parts])[:,fullord]
-    histories = [(;p.dir,p.s,p.view) for p in parts]
-    tail = [p.tail for p in parts][ids]
-    data = (;firstpart.dir,firstpart.view,firstpart.mode,firstpart.years,ids,histories,
-             issue,r,kind,full,nominal,gap,tail,level=vals(:level),last_level=vals(:last_level),
-             ages=vals(:ages),arrived=vals(:arrived),driver=vals(:driver),pressure=vals(:pressure),
-             speed=vals(:speed),error_sd=vals(:error_sd),point=mat(:point),equation=mat(:equation),
-             refs=cube(:refs),q=cube(:q),y=mat(:y))
-    return Series(data)
-end
-
-function R.replay_distribution(d::Series,h,i)
-    R.SF.ErrorDistribution(R.ZSCORE,d.q[:,h,i],d.tail[i])
-end
+combine(parts;hourly=true) = Series(R.join_replays(parts;hourly))
 
 # The native single-run C4 report uses one training residual distribution.
 # Select its counterpart for each run before averaging any losses.

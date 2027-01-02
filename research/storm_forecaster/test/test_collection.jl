@@ -79,6 +79,22 @@ const T = ScoreTables
                 (;failures,lines=filter(startswith("C4 "),split(String(take!(io)),'\n')))
             end
             @test outputs[1]==outputs[2]
+
+            # The scoring command judges the joined runs without the extra tables and gets the same
+            # numbers. Each run compares with the past errors of its own training years.
+            c = (;old=cat(old,old;dims=4),t=merged.issue.÷60 .- 1)
+            plain = R.join_replays([second,first])
+            lines = map((plain,merged)) do p
+                io = IOBuffer()
+                failures = R.odds_checks(io,p,c,1,p.y[1,:],1:100,R.storm_odds(p))
+                (;failures,lines=filter(startswith("C4 "),split(String(take!(io)),'\n')))
+            end
+            @test lines[1]==lines[2]
+            swapped = (;plain...,histories=reverse(plain.histories))
+            io = IOBuffer()
+            R.odds_checks(io,swapped,c,1,plain.y[1,:],1:100,R.storm_odds(plain))
+            @test filter(startswith("C4 "),split(String(take!(io)),'\n'))!=lines[1].lines
+            @test length(R.runs_of(plain))==2 && R.runs_of(first)==(first,)
         end
     end
 end

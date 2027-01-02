@@ -288,6 +288,9 @@ julia --project="$F/native" "$F/storm.jl" fallback norm
 julia --project="$F/native" "$F/storm.jl" exclusion NAME default
 ```
 
+When every test year has a model of its own, name the runs with commas, for example `y2020,y2021`. Their forecasts are then judged as
+one series in the order of time, and the slow correction of the ranges goes on from one run to the next.
+
 `VIEW` is `0` for the archive and `1` for the data as received. `default` means the forecasts as they were stored, and it
 is the only choice.
 

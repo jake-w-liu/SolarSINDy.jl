@@ -160,9 +160,14 @@ function check_control_hours(d,c)
     return nothing
 end
 
+# The runs behind a series: one, or the yearly ones of `join_replays`.
+runs_of(d) = hasproperty(d,:histories) ? d.histories : (d,)
+
 function controls(d,folder)
     t = ordinary_hours(d)
-    verify_control_inputs(d.dir,d.view,STORE,SHOWN_STORE)
+    for run in runs_of(d)
+        verify_control_inputs(run.dir,d.view,STORE,SHOWN_STORE)
+    end
     old = older_forecasts(folder,d.years,t)
     firsthour = number(STORE,"history.bin")
     now = column(STORE,"10.f64",Float64)[t .- firsthour .+ 1]
@@ -420,7 +425,8 @@ function odds_checks(io,d,c,h,y,pick,odds)
             return 1
         end
     end
-    errors = past_errors(d,h)
+    # The equation gets its past errors from the training years of the run with which it is compared.
+    errors = [past_errors(run,h) for run in runs_of(d)]
     ranked = zeros(4)
     brier = zeros(4,3)
     # Retain the reference probabilities for a strict comparison before
@@ -431,7 +437,8 @@ function odds_checks(io,d,c,h,y,pick,odds)
         dist = replay_distribution(d,h,i)
         target = y[j]
         f = d.refs[h,2,i]
-        obs = get(errors,error_class(f,d.last_level[i]),errors[-1])
+        known = length(errors)==1 ? only(errors) : errors[d.ids[i]]
+        obs = get(known,error_class(f,d.last_level[i]),known[-1])
         for (k,p) in pairs(GRID_P)
             ranked[1] += pinball(target-SF.quantile_of(dist,p),p)/length(GRID_P)
             ranked[4] += pinball(target-(f+obs[k]),p)/length(GRID_P)
