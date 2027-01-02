@@ -34,7 +34,6 @@ include("ground_model.jl")
 include("plasma_relaxation.jl")
 include("plasma_partition.jl")
 include("crossing.jl")
-include("wind_gap.jl")
 include("forecaster.jl")
 include("range_control.jl")
 

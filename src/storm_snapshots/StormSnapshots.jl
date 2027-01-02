@@ -42,26 +42,24 @@ end
 
 """
     load_snapshot_model(folder=DEFAULT_STORM; stations=DEFAULT_STATIONS,
-                        on_missing=:error, wind_gap=nothing, report_driving=false)
+                        on_missing=:error, report_driving=false)
 
 Check and load a fixed forecast model and station estimator. Pass `nothing` for
 the model folder to use the equations alone, or for `stations` to omit stations.
 Missing files fail by default. Explicit `on_missing=:fallback` uses the equations
 when model files are absent, and hourly Dst when station parameters are absent.
-Invalid files fail in either mode. An optional `wind_gap` path requires the
-corresponding fitted model even with fallback. Reload after a model update.
+Invalid files fail in either mode. Reload after a model update.
 
 With `report_driving=true`, every issued forecast includes the source,
 reason and seven solar wind inputs to the primary equation in
 `forecast.driving`. Use the same choice to restart a range replay.
 """
 function load_snapshot_model(folder=DEFAULT_STORM; stations=DEFAULT_STATIONS, on_missing=:error,
-                             wind_gap=nothing, report_driving::Bool=false)
+                             report_driving::Bool=false)
     on_missing in (:error, :fallback) || throw(ArgumentError("unknown missing-file policy"))
     fallback = on_missing == :fallback
     digest = nothing
     if isnothing(folder)
-        isnothing(wind_gap) || throw(ArgumentError("a wind gap fit requires its original storm model"))
         model = S.equation_only_model()
     else
         folder isa AbstractString && !isempty(strip(folder)) || throw(ArgumentError("invalid model path"))
@@ -70,12 +68,8 @@ function load_snapshot_model(folder=DEFAULT_STORM; stations=DEFAULT_STATIONS, on
             # Bind the identity to the bytes parsed, regardless of manifest order.
             lines = [bytes2hex(sha256(files[name])) * "  " * name * "\n" for name in sort!(collect(keys(files)))]
             digest = bytes2hex(sha256(join(lines)))
-            model = S.parse_storm_model!(files;wind_gap)
-            if !isnothing(model.wind_gap)
-                digest = bytes2hex(sha256(digest * "\n" * model.wind_gap.checksum))
-            end
+            model = S.parse_storm_model!(files)
         else
-            isnothing(wind_gap) || throw(ArgumentError("a wind gap fit requires its original storm model"))
             model = S.missing_model_fallback(folder, absent)
         end
     end

@@ -3379,7 +3379,6 @@ end
     end
 end
 
-include("wind_gap.jl")
 include("driver_forecast.jl")
 include("test_stored_storm.jl")
 @testset "training versus Julia on a stored storm" begin

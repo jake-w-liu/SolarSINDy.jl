@@ -677,39 +677,6 @@ scale can keep a forecast current. Plasma alone cannot. These counts show
 when the service would withhold a forecast. They do not remove cases or
 change the result of any comparison.
 
-### Continue a Julia fit for missing wind
-
-Use a completed chronological run with the default Julia trainer. Keep the
-later assessment sealed. The command reads the verified training files and
-creates a new file. It checks the original tree bytes and the held-fold
-predictions for each of hours two through seven. The first issue allowed
-is one hour plus the embargo after the final training target. The output
-directory must support hard links so a concurrent job cannot overwrite
-a finished file.
-
-```sh
-julia --project="$F/native" "$F/storm.jl" wind-gap norm "$STORM_HOME/wind-gap.model"
-julia --project="$F/native" "$F/test/check_wind_gap.jl" norm "$STORM_HOME/station-carry.txt" "$STORM_HOME/wind-gap.model"
-julia --project="$F/native" "$F/storm.jl" outages norm 2014 2019 1 recovery --station "$STORM_HOME/station-carry.txt" --station-response --dst-lag --index-gap --wind-gap "$STORM_HOME/wind-gap.model"
-```
-
-Use the station file fitted with `--carry` on this run. The paired check
-keeps the original recovery, station and delayed-input options on both
-sides. It compares the received examples with both wind feeds removed,
-including unchanged forecasts. For each lead, the study leads together
-and all seven leads together, it reports the errors before and after,
-a 95% interval for their RMSE difference from 4,000 draws of 27-day
-blocks and the range after dropping one week at a time. Blocks begin
-on 1 January 2014. Sparse groups may have only one occupied block.
-
-The strict outage command still counts every loss against the five
-references. Run `outages-all` as well to include hour five. The
-`--wind-gap FILE` option works in chronological `default` and `recovery`
-forecast replays. It rejects storm exclusion splits, other trainers and
-a file from a different parent. To use the continuation in the forecast
-API, pass its path as `wind_gap` when loading the same packaged fit.
-See the [forecast guide](../../docs/src/storm-forecaster.md).
-
 ### Check the first forecast after loading
 
 Run this check in a fresh Julia process with the package environment

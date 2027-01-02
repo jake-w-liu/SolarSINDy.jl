@@ -30,7 +30,7 @@ end
 
 function cache_part!(ctx,x::Union{NamedTuple,Tuple,S.SensorRecords,S.SnapshotSensor,
                                  S.SensorChecks,Position,DailyCounts,S.TreeEnsemble,
-                                 S.WindSpread,S.StormHistory,S.WindGapModel})
+                                 S.WindSpread,S.StormHistory})
     for k in 1:fieldcount(typeof(x))
         cache_part!(ctx,getfield(x,k))
     end
@@ -139,7 +139,7 @@ cache_part!(ctx,::Nothing) = cache_part!(ctx,0)
 # Coefficients of the equations and the scalar fields are immutable.
 function model_digest(m)
     cache_digest(m.wind,m.pressure,m.spread,m.corrections,m.quantiles,
-                 m.probabilities,m.widening,m.wind_gap)
+                 m.probabilities,m.widening)
 end
 
 station_digest(::Nothing) = nothing

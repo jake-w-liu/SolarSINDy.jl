@@ -39,7 +39,7 @@ function add_station_error!(q,sd,tail)
     return q
 end
 
-function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, plasma_partition::Bool=false, wind_gap=nothing)
+function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, station_model::Union{Nothing,SF.StationModel}=nothing, plasma_relaxation::Bool=false, dst_lag::Bool=false, station_response::Bool=false, ground_model::Union{Nothing,SF.GroundModel}=nothing, plasma_partition::Bool=false)
     view in (0,1) && mode in MODES && 1995 <= firstyear <= lastyear <= 9998 || error("invalid assessment request")
     dst_lag && mode in (:adaptive,:trial) && error("these modes already adjust delayed Dst")
     station_response && !(mode in (:default,:recovery)) &&
@@ -52,16 +52,12 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
         error("use the ground fit only with archive default or recovery")
     ground && !isnothing(ground_model.activity) && !plasma_relaxation &&
         error("second-hour ground model requires plasma relaxation")
-    has_gap = !isnothing(wind_gap)
-    has_gap && !(mode in (:default,:recovery)) &&
-        error("wind gap correction requires default or recovery")
-    (has_gap || ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
+    (ground || mode in (:clock,:adaptive,:trial) || !isnothing(station_model) || plasma_relaxation || dst_lag || station_response) && allow_post2019() &&
         error("development trials require a sealed assessment")
     last = 24Dates.value(Date(lastyear+1)-Date(1995))-1
     require_assessment(last)
     verify_replay_files(dir;ground,activity=plasma_partition)
     s = masks_for(dir)
-    has_gap && held(s.spec) && error("wind gap replay requires a chronological split")
     ground && held(s.spec) && error("ground replay requires a chronological split")
     plasma_partition && held(s.spec) && error("plasma partition requires a chronological split")
     history = clock_history(s.spec, use_clock)
@@ -87,7 +83,6 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     refs = reshape(Float64.(matrix(dir,"references",28,s.n)[:,r]),7,4,:)
     equation = Float64.(matrix(dir,"base",8,s.n)[1:7,r])
     point = point_array(dir,s.n)[:,r]
-    initial = has_gap ? copy(point) : nothing
     y = Float64.(matrix(table(),"targets",7,s.n)[:,r])
     q = permutedims(Float64.(z["q"][pos,:,:]),(3,2,1))
     all(t -> all(isfinite,t),(level,last_level,refs,equation,point,q)) &&
@@ -194,9 +189,6 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
             SF.ground_point!(@view(point[:,j]),ground_model,h,issue[j],level[j],error_sd[j],ages[j];plasma_relaxation)
         end
     end
-    gap_checksum = if has_gap
-        replay_wind_gap!(point,initial,dir,wind_gap,s,names,x,r,issue,level,error_sd,ages)
-    end
     # Preserve the original extrapolation of the lowest knot for every
     # adjusted column. Rebuilding the tail from the new 5% value changes odds.
     lag_slopes = Dict{Int,Float64}()
@@ -219,7 +211,7 @@ function replay(dir, firstyear, lastyear, view, mode; use_clock::Bool=true, stat
     gap = permutedims(z["gap_nt"][ord,:])
     (; dir, s, r, issue, kind, view, arrived, level, last_level, refs, equation, point, y, q,
        full, ages, error_sd, range_sd, driver, speed, pressure, nominal,
-       gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, trial_ranges, mode, years=firstyear:lastyear, gap_checksum)
+       gap, tail=Float64(z["tail"]), lag_slopes, lag_inputs, trial_ranges, mode, years=firstyear:lastyear)
 end
 
 function prior_errors(issue,view,y,point)

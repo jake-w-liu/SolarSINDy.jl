@@ -13,7 +13,6 @@ include("native/ranges.jl")
 include("native/chain.jl")
 include("native/verification.jl")
 include("native/station.jl")
-include("native/wind_gap.jl")
 include("native/activity.jl")
 include("native/ground.jl")
 include("native/score_errors.jl")
@@ -58,19 +57,6 @@ function replay_options(args)
     return station_model, plasma_relaxation, dst_lag, station_response, ground_model, plasma_partition
 end
 
-function score_path(options,stage,flag,label,expected)
-    i = findfirst(==(flag),options)
-    isnothing(i) && return nothing,options
-    count(==(flag),options)==1 || error("duplicate $flag")
-    stage=="watches" && error("use $label for forecast scores")
-    i<length(options) && !startswith(options[i+1],"--") && !isempty(strip(options[i+1])) ||
-        error("provide $expected")
-    return abspath(options[i+1]),vcat(options[1:i-1],options[i+2:end])
-end
-
-wind_gap_option(options,stage) =
-    score_path(options,stage,"--wind-gap","wind gap correction","a wind gap file")
-
 function cli(args)
     if length(args)==4 && args[1]=="train"
         chain(args[2],(parse(Int,args[3]),parse(Int,args[4])))
@@ -84,9 +70,6 @@ function cli(args)
         model = fit_station(checked_run(args[2]);carry=length(args)==4)
         write_station(model,abspath(args[3]))
         println("Fitted ",model.rows," station rows. First eligible issue ",model.available," UTC")
-    elseif length(args)==3 && args[1]=="wind-gap"
-        gap = fit_wind_gap(checked_run(args[2]),abspath(args[3]))
-        println("Wind gap fit ",gap.checksum,". First eligible issue ",gap.available," UTC")
     elseif length(args)==4 && args[1]=="package"
         dir = checked_run(args[2])
         bounds = Tuple(specification(dir)["train"])
@@ -111,11 +94,9 @@ function cli(args)
         n = outages_only || stage=="watches" ? 6 : 7
         length(args)>=n && (n==6 || !startswith(args[7],"--")) ||
             error("provide the baseline CSV root for full or assess")
-        wind_gap,options = wind_gap_option(args[n+1:end],stage)
-        station_model,plasma_relaxation,dst_lag,station_response,ground_model,plasma_partition = replay_options(options)
+        station_model,plasma_relaxation,dst_lag,station_response,ground_model,plasma_partition = replay_options(args[n+1:end])
         d = replay(checked_run(args[2]),parse(Int,args[3]),parse(Int,args[4]),parse(Int,args[5]),Symbol(args[6]);
-                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,plasma_partition,wind_gap)
-        isnothing(wind_gap) || println("Wind gap model ",d.gap_checksum)
+                   station_model,plasma_relaxation,dst_lag,station_response,ground_model,plasma_partition)
         isnothing(ground_model) || println("Ground model ",ground_model.checksum)
         station_response && println("Station response enabled")
         dst_lag && println("Delayed Dst calibration enabled for ",length(d.lag_slopes)," issues")
@@ -141,15 +122,14 @@ function cli(args)
             storm.jl package NAME NEW_FOLDER IDENTITY
             storm.jl verify NAME MODEL_FOLDER
             storm.jl station NAME NEW_FILE [--carry]
-            storm.jl wind-gap NAME NEW_FILE
             storm.jl ground NAME NEW_FILE [--activity]
             storm.jl fallback NAME
             storm.jl watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl outage-clocks|outage-clocks-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
             storm.jl outage-watches NAME FIRST_YEAR LAST_YEAR VIEW default|recovery [replay options]
             storm.jl outage-warnings NAME FIRST_YEAR LAST_YEAR VIEW MODE [replay options]
-            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--plasma-partition] [--wind-gap FILE]
-            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--plasma-partition] [--wind-gap FILE]
+            storm.jl outages|outages-all NAME FIRST_YEAR LAST_YEAR VIEW MODE [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--plasma-partition]
+            storm.jl full|assess NAME FIRST_YEAR LAST_YEAR VIEW MODE BASELINE_ROOT [--station FILE] [--plasma-relaxation] [--dst-lag] [--station-response] [--ground FILE] [--plasma-partition]
             storm.jl sensitivity NAME MODE BASELINE_ROOT
             storm.jl exclusion NAME MODE
             storm.jl blocks PAIRED_CSV BASELINE_ROOT

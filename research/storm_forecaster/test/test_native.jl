@@ -2,39 +2,6 @@ using Test, Random, Dates, Libdl
 include(joinpath(@__DIR__,"..","storm.jl"))
 const R = StormResearch
 
-@testset "Wind gap training and replay options" begin
-    mktempdir() do dir
-        path = joinpath(dir,"fit")
-        @test R.wind_gap_option(String[],"assess")== (nothing,String[])
-        @test R.wind_gap_option(["--station","a","--wind-gap",path,"--dst-lag"],"assess")==
-              (path,["--station","a","--dst-lag"])
-        for args in (["--wind-gap"],["--wind-gap",""],["--wind-gap","--dst-lag"],
-                     ["--wind-gap","a","--wind-gap","b"])
-            @test_throws ErrorException R.wind_gap_option(args,"assess")
-        end
-        @test_throws ErrorException R.wind_gap_option(["--wind-gap",path],"watches")
-        for mode in setdiff(collect(R.MODES),[:default,:recovery])
-            @test_throws "default or recovery" R.replay("absent",2014,2019,1,mode;wind_gap=path)
-        end
-        withenv("STORM_ALLOW_POST2019"=>"1") do
-            @test_throws "sealed" R.fit_wind_gap("absent",path)
-            @test_throws "sealed" R.replay("absent",2014,2019,1,:default;wind_gap=path)
-        end
-        write(path,"existing")
-        @test_throws "new wind gap" R.fit_wind_gap("absent",path)
-        @test read(path,String)=="existing"
-        # A second writer wins between validation and publication.
-        mktemp(dir) do tmp,io
-            write(io,"second")
-            close(io)
-            @test_throws Base.IOError R.publish_wind_gap(tmp,path)
-            @test read(path,String)=="existing"
-            @test R.publish_wind_gap(tmp,path*".new")==path*".new"
-        end
-        @test read(path*".new",String)=="second"
-    end
-end
-
 @testset "Normal scores at the stored calibration knots" begin
     fitted = R.calibration_score.(R.PROBS)
     @test isequal(R.ZSCORE,fitted)

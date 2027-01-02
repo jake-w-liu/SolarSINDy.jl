@@ -37,8 +37,8 @@ function held_scale(names,X,wind,scale)
     return values[wind ? 1 : 2,:]
 end
 
-# The parent mean fit and both continuations must select identical
-# training rows, including the inverse sampling weights for quiet hours.
+# Quiet hours enter the mean fit with a share of 35 percent and the
+# inverse weight.
 function mean_sample(s,level,base)
     keep = [level[i] <= -25 || base[8,i] <= -30 || abs(base[8,i]-level[i]) >= 12 ||
             level[i] >= 15 ? 1.0 : .35 for i in 1:s.n]
