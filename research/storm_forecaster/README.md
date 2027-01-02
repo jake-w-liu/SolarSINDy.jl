@@ -371,6 +371,16 @@ julia --project="$F/native" "$F/test/anchor_reference.jl" "$STORM_HOME/archive" 
 | `later_wind.jl` | how the wind went on after strong driving |
 | `annual_counts.jl`, `anchor_reference.jl` | rows and time labels of the files of the earlier mixtures |
 
+Four programs beside `storm.jl` try the forecaster itself under unusual conditions. Each of them states its arguments in its
+first lines.
+
+| Program | Content |
+|---|---|
+| `extremes.jl` | invented storms beyond all measured ones, and impossible single values |
+| `old_storms.jl` | great storms before 1995, for which only hourly data exist |
+| `wrong_level.jl` | forecasts when all shown Dst values are wrong by the same amount for weeks |
+| `stored_storm.jl` | writes the storm with which the package tests its model |
+
 `diagnostics/input_quality.jl` belongs to the environment `ingestion`. It prints the coverage and the gaps of one input
 before 2020. Its arguments are the name of the input (`ace`, `spacecraft`, `stations`, `shown` or `latitude`) and the folder
 or file of step 1 or 2. `shown` also needs the folder with `ql_offset.csv` and `ql_jump.csv`.

@@ -1,4 +1,4 @@
-# Match test_chain.py's cases by name. These exercise the native readers and
+# The cases keep the names of the first tests of this fit. They exercise the readers and
 # window builders on files prepared independently from their indexing code.
 function window_checks(raw,m,cat,data)
     @testset "window_by_hand" begin
