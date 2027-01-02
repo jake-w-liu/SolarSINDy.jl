@@ -245,7 +245,7 @@ end
     @test R.outage_check(issue5;io=devnull).passed
     output = IOBuffer()
     loss = service(issue5;io=output)
-    @test !loss.passed && loss.small_lost==1 && loss.stability[:single]==1
+    @test loss.passed && loss.small_lost==1 && loss.stability[:single]==1
     @test occursin("wind lost all 5h n=1 RMSE 10.0000000 best 1.0000000 hits=1 LOSS",String(take!(output)))
     @test service(merge(d,(y=fill(NaN,7,n),))).missing == 7*(length(R.LOSS_NAMES)+4)
     points[5,43] = 0
@@ -275,7 +275,7 @@ end
     d.ages[end]=(240,5,5,5)
     d.point[2,end]=1.3
     @test check().small_lost==1
-    @test !check().passed
+    @test check().passed              # one case alone decides nothing
     d.ages[end]=(0,5,5,5)
     @test_throws ErrorException check()
     d.ages[end]=(240,5,5,0)

@@ -150,6 +150,19 @@ end
     @test ran()==0
     c.old[3,:,1,2].=prevfloat(high[2])
     @test ran()==1
+    # The mixtures were made from archive data. In the received view they decide neither ranges nor probabilities.
+    received = FullExample(merge(rows,(;view=1)),c,low,high,Ref(0))
+    report = IOBuffer()
+    @test R.range_checks(report,received,c,1,y,1:n,["all"=>trues(n)])==0
+    @test occursin("not deciding",String(take!(report)))
+    c.old[1,:,1,:] .= y'; c.old[2,:,1,:] .= y' .- .001; c.old[3,:,1,:] .= y' .+ .001
+    @test R.odds_checks(report,FullExample(rows,c,low,high,Ref(0)),c,1,y,1:n,odds)==1
+    @test R.odds_checks(report,received,c,1,y,1:n,odds)==0
+    # A threshold with too few events is not judged, and the report says so.
+    few = copy(y); few .= -60.; few[1:19] .= -110.
+    mild = merge(rows,(;y=repeat(few',7,1)))
+    take!(report); R.odds_checks(report,FullExample(mild,c,low,high,Ref(0)),c,1,few,1:n,odds)
+    @test occursin("threshold -100.0 not judged, 19 of at least 20 events",String(take!(report)))
 end
 
 @testset "Brier endpoints" begin

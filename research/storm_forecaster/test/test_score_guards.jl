@@ -243,7 +243,7 @@ end
         x.arrived[end] = x.issue[end]
         x.point[7:8,41] .= -256
         a = service(x)
-        @test !a.passed && a.small_lost==2 && a.stability[:reverses]==2
+        @test a.passed && a.small_lost==2 && a.stability[:reverses]==2
         @test a.score7≈256/sqrt(8)
         T==Int16 && continue
         x.point[7:8,41] .= 0
@@ -263,7 +263,7 @@ end
     # The two errors 1.6 and 0 lose to a reference RMSE of 1.
     # Counting the zero twice would make that same comparison pass.
     d.point[1,41] = 1.6
-    @test !service(d).passed
+    @test service(d).small_lost>0
     repeated = subset([1:n;n])
     io = IOBuffer()
     for report in (service,R.outage_check)

@@ -218,6 +218,11 @@ end
 require_outage_assessment(d) =
     require_assessment(maximum(last_target_hour,d.issue;init=-1))
 
+# A cell with fewer cases than this cannot show which of five references is the
+# best one. C2 uses the same number. All smaller cells of a lead are joined: each
+# case that lies in one of them counts once, and the joined cases decide together.
+const DECIDING_CASES = 50
+
 "Score the six study leads by default, or every hourly service forecast with all_leads=true."
 function outage_check(d; io=stdout, all_leads::Bool=false)
     # A late numerical failure invalidates the entire comparison.
@@ -245,7 +250,8 @@ function write_outage_groups(d,io,all_leads)
     groups = outage_groups(d)
     all_leads && println(io,"Outage checks for all ",SF.FORECAST_HOURS," service hours")
     stability = Dict(:single=>0,:reverses=>0,:persists=>0)
-    small = large = small_lost = large_lost = coverage = missing = quarters = 0
+    small = large = small_lost = large_lost = joined_lost = coverage = missing = quarters = 0
+    joined = Dict(h=>BitSet() for h in leads)
     allnames = union(keys(groups),LOSS_NAMES,["quarter $k" for k in 1:4])
     for name in sort!(collect(allnames))
         quarter = startswith(name,"quarter")
@@ -266,8 +272,9 @@ function write_outage_groups(d,io,all_leads)
             if quarter
                 quarters += lost || !(85n<=100hits<=95n)
             else
-                if n < 30
+                if n < DECIDING_CASES
                     small += 1
+                    union!(joined[h],rows)
                     if lost
                         small_lost += 1
                         stability[weekly_loss(d,h,rows)] += 1
@@ -282,11 +289,21 @@ function write_outage_groups(d,io,all_leads)
                     lost ? " LOSS" : "")
         end
     end
+    for h in leads
+        rows = collect(joined[h])
+        isempty(rows) && continue
+        (;model,best,order) = outage_comparison(d,h,rows)
+        decides = length(rows) >= DECIDING_CASES
+        lost = decides && order>0
+        joined_lost += lost
+        @printf(io,"smaller cells joined %dh n=%d RMSE %.7f best %.7f%s\n",h,length(rows),model,best,
+                lost ? " LOSS" : decides ? "" : " too few to decide")
+    end
     loss = findall(!iszero,d.kind)
     valid = filter(i->isfinite(d.y[7,i]),loss)
     score7 = isempty(valid) ? NaN : score_rmse(d.point[7,valid],d.y[7,valid])
-    passed = iszero(small_lost+large_lost+coverage+missing+quarters)
-    summary = (; view=d.view,mode=d.mode,issues=length(loss),score7,small_lost,small,large_lost,large,coverage,missing,quarters,stability,passed)
+    passed = iszero(large_lost+joined_lost+coverage+missing+quarters)
+    summary = (; view=d.view,mode=d.mode,issues=length(loss),score7,small_lost,small,large_lost,large,joined_lost,coverage,missing,quarters,stability,passed)
     println(io,summary)
     return summary
 end

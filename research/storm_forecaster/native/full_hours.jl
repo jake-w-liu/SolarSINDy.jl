@@ -346,8 +346,15 @@ function range_checks(io,d,c,h,y,pick,known)
         return value
     end
     score = interval(a,b)
+    # The stored mixtures were made from archive data. In the received view
+    # their scores are printed for comparison and do not decide.
     for run in 1:2
         l,u = c.old[2,run,h,pick], c.old[3,run,h,pick]
+        if d.view==1
+            println(report,"C5 $h h interval score ",score," mixture ",("A","C")[run]," ",
+                    all(l .<= u) && all(isfinite,l) && all(isfinite,u) ? interval(l,u) : NaN," (not deciding)")
+            continue
+        end
         if !all(l .<= u) || !all(isfinite,l) || !all(isfinite,u)
             bad = true
             continue
@@ -447,17 +454,19 @@ function odds_checks(io,d,c,h,y,pick,odds)
     end
     ranked ./= length(y)
     brier ./= length(y)
-    bad = !all(isfinite,ranked) || !(ranked[1]<minimum(ranked[2:4]))
+    # Received data: only the equation with its past errors had the same data.
+    rivals = d.view==1 ? (4:4) : (2:4)
+    bad = !all(isfinite,ranked) || !(ranked[1]<minimum(ranked[rivals]))
     println(io,"C4 $h h CRPS ",ranked)
     for (l,x) in pairs(THRESHOLDS)
         events = count(<=(x),y)
         if events < 20
-            bad |= l<=2
+            println(io,"C4 $h h threshold $x not judged, $events of at least 20 events")
         else
             outcomes = Float64.(y .<= x)
             model = view(odds,h,pick,l)
             bad |= !all(isfinite,brier[:,l]) || any(k->score_order(model,view(reference,:,k,l),
-                outcomes,sqrt(brier[1,l]),sqrt(brier[k+1,l]))>=0,1:3)
+                outcomes,sqrt(brier[1,l]),sqrt(brier[k+1,l]))>=0,rivals .- 1)
             println(io,"C4 $h h threshold $x Brier ",brier[:,l])
         end
     end

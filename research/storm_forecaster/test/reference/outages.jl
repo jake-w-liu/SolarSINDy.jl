@@ -48,6 +48,30 @@ end
     @test first(outage_report(d)).coverage==1
 end
 
+@testset "Cells with fewer than 50 cases decide together" begin
+    # Four kinds of loss with 15 cases each. The references miss every outcome by 1 nT.
+    d = outage_case(60 .* (1:60),repeat(1:4;inner=15))
+    a,report = outage_report(d)
+    @test (a.small_lost,a.large,a.joined_lost)==(0,0,0)
+    # Each case lies in the cell of its kind and, for wind and plasma, in one of its age. It counts once.
+    @test occursin("smaller cells joined 1h n=60 RMSE 0.0000000 best 1.0000000\n",report)
+    d.point[1,1:15] .= 2.                 # one kind is lost, and all four together are as good as the references
+    a,report = outage_report(d)
+    @test a.small_lost==2 && a.joined_lost==0
+    d.point[1,16] = .1
+    a,report = outage_report(d)
+    @test a.joined_lost==1 && !a.passed && occursin(r"smaller cells joined 1h n=60 .* LOSS\n",report)
+    # A missing outcome leaves 49 cases, which are too few.
+    d.y[1,50:60] .= NaN
+    a,report = outage_report(d)
+    @test a.joined_lost==0 && occursin(r"smaller cells joined 1h n=49 .* too few to decide\n",report)
+    # With 50 cases a cell decides alone and no longer enters the joined ones.
+    e = outage_case(60 .* (1:60),[fill(3,50);fill(4,10)])
+    e.point[1,1:50] .= 1.5
+    a,report = outage_report(e)
+    @test (a.large_lost,a.small_lost,a.joined_lost)==(1,0,0) && occursin(r"smaller cells joined 1h n=10 .* too few to decide\n",report)
+end
+
 @testset "Quarter coverage, strict improvement and paired rows" begin
     m = 2001
     n = 4m+1
@@ -135,7 +159,7 @@ end
     check(data) = R.outage_check(data;io=devnull)
     @test check(d).passed
     z = outage_grid(1)
-    @test check(z).small_lost==1 && !check(z).passed
+    @test check(z).small_lost==1 && check(z).passed
     for (row,index,value) in ((48,1,0.),(42,2,0.),(46,3,0.),(46,4,0.),
                               (48,1,NaN),(48,1,-5.),(48,3,2.5))
         damaged = deepcopy(z)

@@ -89,15 +89,13 @@ marks(folder,k) = read(joinpath(folder,"$k.u8"))
             @test marks(path,"field_late")[1429:1432]==[0,1,1,0]
             @test marks(path,"field_good")[1429:1432]==[1,0,0,0]
         end
-        for err in (:date,:subminute,:units,:day,:coverage,:duplicate,:tie,:empty)
+        for err in (:date,:subminute,:units,:day,:coverage,:tie,:empty)
             mktempdir() do d
                 b = magnetic()
                 if err==:day
                     b["time"] .-= 86_400_000
                 elseif err==:subminute
                     b["time"][2] += 1
-                elseif err==:duplicate
-                    b["time"][2] = b["time"][1]
                 elseif err==:tie
                     product(d,m1m,b;extra="other")
                 elseif err==:empty
@@ -109,6 +107,14 @@ marks(folder,k) = read(joinpath(folder,"$k.u8"))
                 @test_throws ErrorException build(d,"DSCOVR")
                 @test !isdir(joinpath(d,"minutes"))
             end
+        end
+        # Two different records of one minute cost this minute and no other.
+        mktempdir() do d
+            b = magnetic()
+            b["time"][2] = b["time"][1]
+            product(d,m1m,b)
+            x = values32((@test_logs (:warn,r"records with the same time") match_mode=:any build(d,"DSCOVR")),"bx")
+            @test all(isnan,x[1:1430]) && x[1431:end]==3:12
         end
         mktempdir() do d
             b = magnetic()
@@ -157,7 +163,9 @@ marks(folder,k) = read(joinpath(folder,"$k.u8"))
                 s[k][1] = s[k][2]
             end
             product(d,l2,s)
-            @test_throws "conflicting" build(d)
+            # Two different sweeps end at the same time. Neither counts, and the others do.
+            n = values32((@test_logs (:warn,r"records with the same time") match_mode=:any build(d)),"n")
+            @test all(isnan,n[1:2]) && n[3]==3
         end
         mktempdir() do d
             b = repeat([4.,3.,0.],1,12)

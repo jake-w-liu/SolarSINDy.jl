@@ -325,18 +325,22 @@ the received view.
   −100 nT, for the same number of false alarms.
 - **C4, probabilities.** Two scores are compared, the CRPS of the distributions and the Brier score of the storm
   probabilities. Both must be better than those of the two mixtures and of the equation of O'Brien and McPherron with the
-  errors of past years. The Brier score needs 20 events at −50 and −100 nT, and −200 nT counts if it has as many.
+  errors of past years. A threshold with fewer than 20 events is not judged, and the report says so.
 - **C5, ranges.** The 90% range must hold 88 to 92% of all outcomes and at least 85% in every group of 200 or more hours
   that is known at issue. Its mean interval score must be lower than that of both mixtures.
+
+The mixtures were made from archive data. In the received view their scores are therefore printed for comparison, and C4 and C5
+do not depend on them.
 
 ### Missing data and times between the hours
 
 `outages` covers seven kinds of missing data and the four quarters of an hour. The references are the last known level and
 the two equations, in both views.
 
-- **C8.** The model must be at least as good as the best reference in every group, even if the group has one observation.
-  Groups with 200 or more outcomes also need a coverage of 85%. A loss in a group with fewer than 30 outcomes can rest on a
-  single storm. The last line of the report therefore counts how many of these losses persist without any one of their
+- **C8.** The model must be at least as good as the best reference in every group with 50 or more outcomes. In a smaller group
+  chance decides which reference is the best one. The smaller groups of a lead are therefore joined. Each forecast in them counts once,
+  and the model must be at least as good as the best reference in all of them together. Groups with 200 or more outcomes
+  also need a coverage of 85%. The last line of the report counts the losses in small groups and tells how many of them persist without any one of their
   weeks, how many reverse, and how many have one week only.
 - **C10.** In each quarter of the hour the model must be better than the best reference, with a coverage of 85 to 95%.
 

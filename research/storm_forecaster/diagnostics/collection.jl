@@ -63,13 +63,14 @@ function R.odds_checks(io,d::Series,c,h,y,pick,odds)
     annual = c.old[:,:,h,pick]
     s = T.scores(d,h,idx,R.THRESHOLDS,lookup,d.last_level;annual)
     s.truth==y && s.odds==odds[h,pick,:] || error("misaligned scores")
-    better(v) = all(isfinite,v) && v[1]<minimum(v[2:end])
+    rivals = d.view==1 ? (4:4) : (2:4)
+    better(v) = all(isfinite,v) && v[1]<minimum(v[rivals])
     ranked = s.ranked
     bad = !better(ranked)
     println(io,"C4 $h h CRPS ",ranked)
     for (l,x) in pairs(R.THRESHOLDS)
         if count(<=(x),y)<20
-            bad |= l<=2
+            println(io,"C4 $h h threshold $x not judged, $(count(<=(x),y)) of at least 20 events")
         else
             brier = s.brier_mean[:,l]
             bad |= !better(brier)

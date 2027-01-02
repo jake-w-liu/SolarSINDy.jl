@@ -317,6 +317,15 @@ function merge_product!(data,flags,r,start,day=start)
     delayed = Set{Int}()
     stamp = isnothing(r.finished) ? r.t : r.finished
     seen = Dict{eltype(stamp),Int}()
+    # Nothing shows which of two different records with the same time is right.
+    # This time stays without a reading, as in the live reader.
+    conflicts = Set{eltype(stamp)}()
+    for (j,t) in pairs(r.t)
+        t<0 && continue
+        prev = get!(seen,stamp[j],j)
+        all(v->isequal(v[prev],v[j]),(r.vals...,r.late,r.ok,r.sent)) || push!(conflicts,stamp[j])
+    end
+    empty!(seen)
     priority(j) = (!r.late[j] && all(v->isfinite(v[j]) && v[j]>0,r.vals),!r.late[j],stamp[j])
     spill = 0
     for (j,t) in pairs(r.t)
@@ -326,17 +335,14 @@ function merge_product!(data,flags,r,start,day=start)
             continue
         end
         i = base+(t-offset)÷60+1
-        prev = get!(seen,stamp[j],j)
-        if prev!=j
-            all(v->isequal(v[prev],v[j]),(r.vals...,r.late,r.ok,r.sent)) ||
-                error("conflicting $part records at $day minute $(i-base-1)")
-            continue
-        end
+        stamp[j] in conflicts && continue
+        get!(seen,stamp[j],j)==j || continue
         r.late[j] && push!(delayed,i)
         old = get!(chosen,i,j)
         old!=j && priority(j)>priority(old) && (chosen[i]=j)
     end
     spill>0 && @warn "Ignored spacecraft records outside their UTC day" day part spill
+    isempty(conflicts) || @warn "Ignored different spacecraft records with the same time" day part times=length(conflicts)
     length(chosen)>=10 || return false
     for i in delayed
         flags[part*"_late"][i] = 1
