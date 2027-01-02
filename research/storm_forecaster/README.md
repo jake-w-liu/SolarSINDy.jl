@@ -59,15 +59,15 @@ export STORM_ARCHIVE="$STORM_HOME/omni"
 
 ## Data
 
-Every forecast is made twice, because a service never has the corrected data of an archive. The *archive view* takes the
-wind and the indices from the final data. The *received view* takes what a user had at the time of issue.
+The tables hold the forecasts in two views, because a service never has the corrected data of an archive. The *archive
+view* takes the wind and the indices from the final data. The *received view* takes what a user had at the time of issue.
 
 | Data | Source |
 |---|---|
 | Solar wind and SYM-H every five minutes, hourly solar wind and Dst | OMNI, <https://spdf.gsfc.nasa.gov/pub/data/omni/> |
 | Wind of the spacecraft ACE as it was received in real time, one-minute values from August 2001 | <https://sohoftp.nascom.nasa.gov/sdb/goes/ace/daily/> |
 | Predicted positions of ACE, one file for each month, `YYYYMM_ace_loc_1h.txt` | <https://sohoftp.nascom.nasa.gov/sdb/goes/ace/monthly/> |
-| The same of the spacecraft DSCOVR (August 2016 to June 2026) and SOLAR-1 (from June 2026) | <https://archive.data.noaa.gov/satellite-spaceweather/>, products `m1m`, `f1m`, `mag-l3`, `swips-l3` and `swips-l2` |
+| Wind of the spacecraft DSCOVR (August 2016 to June 2026) and SOLAR-1 (from June 2026) as it was received, one-minute values | <https://archive.data.noaa.gov/satellite-spaceweather/>, products `m1m`, `f1m`, `mag-l3`, `swips-l3` and `swips-l2` |
 | Minutes of seven magnetic stations and the index Dst4 | USGS Geomagnetism Program, INTERMAGNET, World Data Center for Geomagnetism in Kyoto |
 | Dst that was computed later, one line `2004-01-01T00:29:30Z,-31,10` for each hour | World Data Center for Geomagnetism in Kyoto |
 | Zero level of the Dst that was shown in real time: `ql_offset.csv`, `ql_jump.csv` | this folder, February 2011 to November 2026 |
